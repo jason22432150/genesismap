@@ -4,6 +4,7 @@ const AtlasView = preload("res://atlas_view.gd")
 const WorldAtlas = preload("res://world_atlas.gd")
 const ContinuousAtlasSmoke = preload("res://continuous_atlas_smoke.gd")
 const ResidentModelsSmoke = preload("res://resident_models_smoke.gd")
+const TileSelectionSmoke = preload("res://tile_selection_smoke.gd")
 const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
@@ -815,9 +816,8 @@ func _refresh() -> void:
 		overview.chinese = chinese
 		overview.redraw(world, selected, tribes, ui_snapshot.residents)
 	else:
-		world_atlas.point = selected
-		world_atlas.selection = selection
 		world_atlas.redraw(world, ui_snapshot.residents, tribes)
+		world_atlas.set_selection_overlay(selected, selection)
 		if follow_id != 0 and selected != INVALID and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
 			world_atlas.focus_tile(selected, false)
 	tribes_panel.redraw(tribes)
@@ -868,6 +868,7 @@ func _pick(pos: Vector2i) -> void:
 		follow_id = 0
 		_refresh()
 		return
+	var was_following := follow_id != 0
 	selected = pos
 	follow_id = 0
 	if mode != Mode.EDITOR:
@@ -875,7 +876,14 @@ func _pick(pos: Vector2i) -> void:
 			if Vector2i(int(person.x), int(person.y)) == pos:
 				follow_id = int(person.id)
 				break
-		_refresh()
+		_update_pick_overlay(pos)
+		if follow_id != 0 or was_following:
+			_refresh()
+		else:
+			# A normal ground click changes UI selection, not the simulation. Do not
+			# deserialize the world and rebuild resident/terrain views just to mark it.
+			tribes_panel._action_controls()
+			_update_readout()
 		return
 	match tool_select.selected:
 		Tool.SELECT:
@@ -913,9 +921,7 @@ func _update_pick_overlay(highlight: Vector2i) -> void:
 		atlas.selection = selection
 		atlas.redraw_overlay()
 	elif world_atlas.visible:
-		world_atlas.point = highlight
-		world_atlas.selection = selection
-		world_atlas.redraw_overlay()
+		world_atlas.set_selection_overlay(highlight, selection)
 
 func _apply_selection() -> void:
 	if not apply_button.disabled:
@@ -1204,6 +1210,8 @@ func _smoke() -> void:
 		failure = await ContinuousAtlasSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ResidentModelsSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await TileSelectionSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.exercise(self)
 	if failure.is_empty():

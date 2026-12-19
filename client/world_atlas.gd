@@ -24,8 +24,28 @@ const TERRAIN_TINT := [
 ]
 const RESOURCE_TINT := [Color.TRANSPARENT, Color("#ffdb83"), Color("#e59d63"), Color("#baaeec")]
 
-var selection := Rect2i()
-var point := Vector2i(-1, -1)
+var selection := Rect2i():
+	set(value):
+		selection = value
+		if not _overlay_batch:
+			_refresh_selection()
+var point := Vector2i(-1, -1):
+	set(value):
+		point = value
+		if not _overlay_batch:
+			_refresh_selection()
+var displayed_point: Vector2i:
+	get:
+		return _displayed_point
+var selection_draws: int:
+	get:
+		return _selection_draws
+var grid_draws: int:
+	get:
+		return _grid_draws
+var screen_selection_active: bool:
+	get:
+		return _use_screen_selection
 var focused_id := 0
 var show_grid := true
 var viewport: SubViewport
@@ -56,6 +76,16 @@ var _deposits: MultiMesh
 var _camp_marks: MultiMesh
 var _lines: ImmediateMesh
 var _grid_material: StandardMaterial3D
+var _selection_lines: ImmediateMesh
+var _selection_material: StandardMaterial3D
+var _screen_selection: Control
+var _overlay_batch := false
+var _grid_key: Array = []
+var _selection_key: Array = []
+var _displayed_point := Vector2i(-1, -1)
+var _selection_draws := 0
+var _grid_draws := 0
+var _use_screen_selection := false
 var _heights := PackedFloat32Array()
 var _grid_size := Vector2i.ZERO
 var _detail := PackedInt32Array()
@@ -73,6 +103,7 @@ var _ready_for_world := false
 
 func _ready() -> void:
 	stretch = true
+	clip_contents = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	viewport = SubViewport.new()
 	viewport.own_world_3d = true
@@ -152,6 +183,24 @@ void fragment() {
 	_grid_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_grid_material.vertex_color_use_as_albedo = true
 	_grid_material.vertex_color_is_srgb = true
+	_selection_lines = ImmediateMesh.new()
+	var selected_outline := MeshInstance3D.new()
+	selected_outline.mesh = _selection_lines
+	selected_outline.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	viewport.add_child(selected_outline)
+	_selection_material = StandardMaterial3D.new()
+	_selection_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_selection_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_selection_material.vertex_color_use_as_albedo = true
+	_selection_material.vertex_color_is_srgb = true
+	_screen_selection = Control.new()
+	_screen_selection.name = "CommittedTileOutline"
+	_screen_selection.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_screen_selection.focus_mode = Control.FOCUS_NONE
+	_screen_selection.clip_contents = true
+	add_child(_screen_selection)
+	_screen_selection.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_screen_selection.draw.connect(_draw_screen_selection)
 	resized.connect(_handle_resize)
 	visibility_changed.connect(_cancel_when_hidden)
 	_pose()
@@ -201,7 +250,8 @@ func redraw(world: Object, people: Array, tribal_sites: Array = []) -> void:
 		_refresh_detail(true)
 		_refresh_pieces()
 		if claims_changed:
-			redraw_overlay()
+			_refresh_grid()
+		_refresh_selection()
 
 func _read_claims() -> bool:
 	var next: Array[Rect2i] = []
@@ -293,6 +343,8 @@ func _pose() -> void:
 	camera.near = 0.05
 	camera.far = distance * 2.5 + 120.0
 	camera.size = zoom
+	if is_instance_valid(_screen_selection):
+		_screen_selection.queue_redraw()
 
 func _fit_zoom() -> float:
 	var basis := Basis.looking_at(-_view_offset())
@@ -314,6 +366,7 @@ func fit_world() -> void:
 	zoom = _fit_zoom()
 	_pose()
 	_refresh_detail(false)
+	_refresh_selection()
 	_refresh_pieces()
 
 func _handle_resize() -> void:
@@ -323,6 +376,7 @@ func _handle_resize() -> void:
 		fit_world()
 	else:
 		_pose()
+		_refresh_selection()
 
 func _limit_center() -> void:
 	center = center.clamp(Vector2.ZERO, Vector2(world_size - Vector2i.ONE))
@@ -335,6 +389,7 @@ func focus_tile(p: Vector2i, close: bool = true, close_zoom: float = START_DETAI
 		zoom = minf(zoom, close_zoom)
 	_pose()
 	_refresh_detail(false)
+	_refresh_selection()
 	_refresh_pieces()
 
 func pan_world(delta: Vector2) -> void:
@@ -348,6 +403,7 @@ func pan_world(delta: Vector2) -> void:
 	_fit_mode = false
 	_pose()
 	_refresh_detail(false)
+	_refresh_selection()
 	_refresh_pieces()
 	panned.emit()
 
@@ -375,6 +431,7 @@ func _zoom_at(delta: float, pos: Vector2) -> void:
 	_limit_center()
 	_pose()
 	_refresh_detail(false)
+	_refresh_selection()
 	_refresh_pieces()
 	panned.emit()
 
@@ -507,13 +564,28 @@ func _surface(at: Vector2) -> float:
 		return left + (right - left) * w.x + (down - left) * w.y
 	return diagonal + (down - diagonal) * (1.0 - w.x) + (right - diagonal) * (1.0 - w.y)
 
+func set_selection_overlay(tile: Vector2i, area: Rect2i) -> void:
+	# The controller can commit both values without drawing an intermediate frame.
+	_overlay_batch = true
+	point = tile
+	selection = area
+	_overlay_batch = false
+	_refresh_selection()
+
 func redraw_overlay() -> void:
-	if not is_instance_valid(_lines):
+	_refresh_grid()
+	_refresh_selection()
+
+func _refresh_grid() -> void:
+	if not _ready_for_world or not is_instance_valid(_lines):
 		return
+	var key := [_world_id, _revision, detail_region, show_grid, _claims]
+	if key == _grid_key:
+		return
+	_grid_key = key
+	_grid_draws += 1
 	_lines.clear_surfaces()
-	var has_point := _in_map(point)
-	var clipped := selection.intersection(Rect2i(Vector2i.ZERO, world_size))
-	if not (show_grid and detail_region.has_area()) and not clipped.has_area() and not has_point and _claims.is_empty():
+	if not (show_grid and detail_region.has_area()) and _claims.is_empty():
 		return
 	_lines.surface_begin(Mesh.PRIMITIVE_LINES, _grid_material)
 	if show_grid and detail_region.has_area():
@@ -523,11 +595,68 @@ func redraw_overlay() -> void:
 				_outline(Rect2i(p, Vector2i.ONE), Color("#263d33"), 0.018)
 	for claim: Rect2i in _claims:
 		_outline(claim, Color("#76dad0"), 0.045)
-	if clipped.has_area():
-		_outline(clipped, Color("#e3b970"), 0.070)
-	if has_point:
-		_outline(Rect2i(point, Vector2i.ONE), Color("#fff0ab"), 0.084)
 	_lines.surface_end()
+
+func _refresh_selection() -> void:
+	if not _ready_for_world or not is_instance_valid(_selection_lines):
+		return
+	var valid_point := point if _in_map(point) else Vector2i(-1, -1)
+	var clipped := selection.intersection(Rect2i(Vector2i.ZERO, world_size))
+	# Near tiles use their exact 3D geometry. At coarse scale a single cell
+	# can be smaller than a pixel, so identify its projection with a bounded frame.
+	var use_screen := valid_point.x >= 0 and not detail_region.has_point(valid_point) and size.y / maxf(zoom, 1.0) < 13.0
+	var key := [_world_id, _revision, detail_region, valid_point, clipped, use_screen]
+	if key == _selection_key:
+		return
+	_selection_key = key
+	_displayed_point = valid_point
+	_use_screen_selection = use_screen
+	_selection_draws += 1
+	_selection_lines.clear_surfaces()
+	_screen_selection.queue_redraw()
+	var draw_tile := valid_point.x >= 0 and not use_screen
+	if not clipped.has_area() and not draw_tile:
+		return
+	_selection_lines.surface_begin(Mesh.PRIMITIVE_TRIANGLES, _selection_material)
+	if clipped.has_area():
+		_selection_border(clipped, Color("#dca967"), 0.036, 0.064, 0.070)
+	if draw_tile:
+		var tile := Rect2i(valid_point, Vector2i.ONE)
+		_selection_border(tile, Color("#221d13"), 0.104, 0.111, 0.086)
+		_selection_border(tile, Color("#fff0a6"), 0.062, 0.111, 0.095)
+	_selection_lines.surface_end()
+
+func _selection_border(rect: Rect2i, tint: Color, width: float, inset: float, lift: float) -> void:
+	var lo := Vector2(rect.position) - Vector2.ONE * (0.5 - inset)
+	var hi := Vector2(rect.end) - Vector2.ONE * (0.5 + inset)
+	var polygon := [lo, Vector2(hi.x, lo.y), hi, Vector2(lo.x, hi.y)]
+	for i in 4:
+		var a: Vector2 = polygon[i]
+		var b: Vector2 = polygon[(i + 1) % 4]
+		var side := b - a
+		var offset := side.orthogonal().normalized() * width * 0.5
+		var parts := mini(64, maxi(1, ceili(side.length() / 1.5)))
+		for index in parts:
+			var p := a.lerp(b, float(index) / parts)
+			var q := a.lerp(b, float(index + 1) / parts)
+			var left := p - offset
+			var right := p + offset
+			var far_left := q - offset
+			var far_right := q + offset
+			var vertices := [left, right, far_right, left, far_right, far_left]
+			for vertex: Vector2 in vertices:
+				_selection_lines.surface_set_color(tint)
+				_selection_lines.surface_add_vertex(Vector3(vertex.x, _surface(vertex) + lift, vertex.y))
+
+func _draw_screen_selection() -> void:
+	if not _use_screen_selection or not _ready_for_world or not _in_map(_displayed_point):
+		return
+	var projected := screen_at(_displayed_point)
+	var border := Rect2(projected - Vector2(7, 7), Vector2(14, 14))
+	if not Rect2(Vector2.ZERO, size).intersects(border):
+		return
+	_screen_selection.draw_rect(border, Color("#21190c"), false, 4.0)
+	_screen_selection.draw_rect(border, Color("#fff0a6"), false, 2.0)
 
 func _outline(rect: Rect2i, tint: Color, margin: float) -> void:
 	if not rect.has_area():
