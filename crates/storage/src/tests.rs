@@ -137,3 +137,60 @@ fn restores_actual_core_snapshot() {
     let from_disk: Snapshot = serde_json::from_str(&load(&path, Slot::Current).unwrap()).unwrap();
     assert_eq!(Simulation::restore(from_disk).unwrap().snapshot(), snap);
 }
+
+#[test]
+fn v1_sqlite_generation_is_readable_after_v2_map_edit_and_save() {
+    use genesis_core::{
+        Deposit, EditArea, EditOperation, MapEdit, Resource, Simulation, Snapshot, Terrain,
+    };
+    // The P01 shape contained neither elevation nor a resource key. Seed 0
+    // has grassland at the origin, so forest is a valid terrain-only override.
+    let v1 = r#"{
+        "version": 1, "seed": 0, "tick": 4, "rng_state": 0,
+        "width": 512, "height": 512, "entities": [],
+        "edits": [{"x": 0, "y": 0, "terrain": "forest"}], "pending": []
+    }"#;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("upgrade.sqlite");
+    save(&path, v1).unwrap();
+    let reopen = |slot| {
+        let from_disk: Snapshot = serde_json::from_str(&load(&path, slot).unwrap()).unwrap();
+        Simulation::restore(from_disk).unwrap()
+    };
+    let mut sim = reopen(Slot::Current);
+    let original = sim.tile_at(0, 0).unwrap();
+    assert_eq!(original.terrain, Terrain::Forest);
+    assert!(original.deposit.is_none());
+    assert_eq!(sim.tick(), 4);
+    let area = EditArea::Brush {
+        x: 0,
+        y: 0,
+        radius: 0,
+    };
+    sim.edit(MapEdit {
+        area,
+        operation: EditOperation::SetElevation(12),
+    })
+    .unwrap();
+    let stone = Deposit {
+        resource: Resource::Stone,
+        amount: 700,
+    };
+    sim.edit(MapEdit {
+        area,
+        operation: EditOperation::SetDeposit(Some(stone)),
+    })
+    .unwrap();
+    let current = sim.snapshot();
+    assert_eq!(current.version, 2);
+    save(&path, &serde_json::to_string(&current).unwrap()).unwrap();
+    let restored = reopen(Slot::Current);
+    assert_eq!(restored.snapshot(), current);
+    let tile = restored.tile_at(0, 0).unwrap();
+    assert_eq!(
+        (tile.terrain, tile.elevation, tile.deposit),
+        (Terrain::Forest, 12, Some(stone))
+    );
+    assert_eq!(load(&path, Slot::Previous).unwrap(), v1);
+    assert_eq!(reopen(Slot::Previous).tile_at(0, 0), Some(original));
+}
