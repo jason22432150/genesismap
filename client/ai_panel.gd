@@ -247,10 +247,12 @@ func _draft_identity() -> Array[String]:
 	return [profile_id.text.strip_edges(), endpoint.text.strip_edges(), model.text.strip_edges()]
 
 func _clear_credential() -> void:
-	# Setting text discards the LineEdit undo/redo history too. A key typed
-	# before changing transports cannot be retrieved with Undo afterwards.
-	if not credential.text.is_empty() or credential.has_undo() or credential.has_redo():
+	if not credential.text.is_empty() or credential.has_undo() or credential.has_redo() or credential.has_ime_text():
 		credential.cancel_ime()
+		# Godot 4.4 seeds a fresh undo entry from the previous text.
+		# Clear again from an already empty buffer, so no historical key
+		# can be recovered even if the editor later becomes editable.
+		credential.text = ""
 		credential.text = ""
 
 func _reset_tailnet_draft() -> void:
