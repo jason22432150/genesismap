@@ -214,10 +214,10 @@ def main():
             "需確認兩台電腦登入同一 Tailnet，網址為該主機 Tailscale IPv4 加上 /v1/chat/completions。 "
             "請不要為此對外開放模型埠。普通遠端連線仍需 HTTPS；AI 預設維持離線。\n\n"
             "## 看地圖\n\n"
-            "- 預設是 2D 全圖。按「查看細節」看整個 3D 世界；在 2D 雙擊或向上滾動可直接定位。\n"
+            "- 預設在 3D 看整個世界。「顯示全圖」會在同一張 3D 地圖平順拉遠；用「2D 全圖」可另開北方朝上的平面圖。\n"
             "- 在 3D 按住中鍵或右鍵拖曳可平移；在觀察者、上帝或檢視工具也能用左鍵拖曳。"
             "使用編輯工具時，左鍵仍用於原本的選取或編輯。\n"
-            "- 在 3D 滾動滾輪會以游標位置縮放；按「全覽 3D」重設全景，按「顯示全圖」返回 2D。\n\n"
+            "- 3D 滾輪以游標下方地形平順縮放，不會重新選格。2D 可按「查看細節」或雙擊／向上滾動回到 3D。\n\n"
             "## 看居民\n\n"
             "- 按「查看細節」後，用滾輪拉近居民；或在「觀察」或「居民」選一位追蹤，直接拉近到對方。\n"
             "- 四種族近看有不同面部、髮型與衣飾；居民會依原生狀態走路、採集、工作、進食或休息。"
@@ -277,6 +277,7 @@ def main():
         start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
               ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK",
                "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
+               "GENESIS_CAMERA_MOTION_UI_OK",
                "GENESIS_RESIDENT_MODELS_UI_OK", "GENESIS_TILE_SELECTION_UI_OK",
                "GENESIS_CONTEXT_SPAWN_UI_OK", "GENESIS_BIOME_GENERATION_UI_OK",
                "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK",

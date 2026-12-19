@@ -68,6 +68,8 @@ static func _verify(app: Control) -> String:
 	app._after_world_change()
 	app._set_mode(app.Mode.OBSERVER)
 	await _settle(app)
+	if not await InputProbe._press(app, "FullMap"):
+		return "explicit 2D tab unavailable"
 	var immutable: String = world.snapshot_json()
 	var first_2d := Vector2i(253, 252)
 	var overview: Control = app.overview
@@ -76,8 +78,8 @@ static func _verify(app: Control) -> String:
 	if not app.full_map or app.selected != first_2d or overview.picked != first_2d or not _readout_contains(app, first_2d):
 		return "the first 2D click did not select and display the correct cell"
 
-	if not await InputProbe._press(app, "DetailMap"):
-		return "could not enter broad 3D through View detail"
+	if not await InputProbe._press(app, "FitDetail"):
+		return "could not enter broad 3D through Show full map"
 	var atlas: Control = app.world_atlas
 	if app.full_map or not atlas.visible or atlas.near_instances != 0:
 		return "broad selection fixture did not reach the production whole-world 3D view"
@@ -94,7 +96,7 @@ static func _verify(app: Control) -> String:
 	InputProbe._mouse(app, zoom_cursor, MOUSE_BUTTON_WHEEL_UP, true)
 	InputProbe._mouse(app, zoom_cursor, MOUSE_BUTTON_WHEEL_UP, false)
 	await _settle(app)
-	if app.full_map or not atlas.visible or atlas.near_instances <= 0 or app.selected != CLOSE:
+	if app.full_map or not atlas.visible or atlas.near_instances <= 0 or app.selected != BROAD:
 		return "wheel zoom did not enter production near 3D"
 	if not app.paused:
 		return "near Observer fixture was not paused"

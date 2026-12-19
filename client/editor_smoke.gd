@@ -72,6 +72,9 @@ static func _open_for(app: Control, id: String) -> void:
 static func _button(app: Control, id: String) -> void:
 	await _open_for(app, id)
 	await _press_visible(app, id)
+	# Legacy placement fixtures explicitly choose the retained 2D workspace.
+	if id in ["Generate", "Load", "Previous", "AutoLoad", "AutoPrevious"] and not app.full_map and not app.tutorial_active:
+		await _press_visible(app, "FullMap")
 
 static func _press_visible(app: Control, id: String) -> void:
 	var control := app.find_child(id, true, false) as Control

@@ -17,6 +17,7 @@ static func exercise(app: Control) -> String:
 		"world": app.world, "mode": app.mode, "paused": app.paused,
 		"section": app.active_section, "more": app.active_more, "tribe": app.active_tribe,
 		"title": app.world_title_code, "message": app.message, "follow": app.follow_id,
+		"follow_camera": app.follow_camera_enabled,
 		"selection": app.selection, "selected": app.selected, "region": app.region,
 		"full": app.full_map, "auto_tick": app.auto_last_tick, "auto_ms": app.auto_last_ms,
 		"camera_center": app.world_atlas.center, "camera_zoom": app.world_atlas.zoom,
@@ -43,6 +44,7 @@ static func exercise(app: Control) -> String:
 	app.selection = previous.selection
 	app.selected = previous.selected
 	app.follow_id = previous.follow
+	app.follow_camera_enabled = previous.follow_camera
 	app.auto_last_tick = previous.auto_tick
 	app.auto_last_ms = previous.auto_ms
 	app._show_more_tab(previous.more)

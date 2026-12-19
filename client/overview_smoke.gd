@@ -34,8 +34,8 @@ static func _press(app: Control, id: String) -> void:
 	await app.get_tree().process_frame
 
 static func exercise(app: Control) -> String:
-	if not app.full_map or not app.overview.visible or app.world_atlas.visible:
-		return "startup did not open the whole map overview"
+	if app.full_map or app.overview.visible or not app.world_atlas.visible:
+		return "startup did not fit the same continuous 3D map"
 	var original_window := app.get_tree().root.size
 	var original_override: String = app.archive_override
 	var original_world: Object = app.world
@@ -78,8 +78,11 @@ static func _verify(app: Control) -> String:
 	if app.full_map or not app.world_atlas.visible:
 		return "overview fixture: could not begin in detail view"
 	await _press(app, "Load")
-	if not app.full_map or not app.overview.visible or app.world_atlas.visible or app.world.map_size() != Vector2i(512, 512):
-		return "manual load did not show the entire 512² map"
+	if app.full_map or app.overview.visible or not app.world_atlas.visible or app.world.map_size() != Vector2i(512, 512):
+		return "manual load did not default to the entire 512² 3D map"
+	await _press(app, "FullMap")
+	if not app.full_map or not app.overview.visible or app.world_atlas.visible:
+		return "could not opt in to explicit 2D after loading"
 	var view: Control = app.overview
 	for dimensions: Vector2i in [Vector2i(1366, 768), Vector2i(1920, 1080)]:
 		app.get_tree().root.size = dimensions
@@ -108,11 +111,14 @@ static func _verify(app: Control) -> String:
 		var cursor: Vector2 = screen * view.tile_center(away)
 		if dimensions.x == 1366:
 			_button_event(app, cursor, MOUSE_BUTTON_WHEEL_UP, true)
+			_button_event(app, cursor, MOUSE_BUTTON_WHEEL_UP, false)
 		else:
 			_click(app, cursor, true)
 		await app.get_tree().process_frame
 		if app.full_map or not app.world_atlas.visible or app.overview.visible or app.world_atlas.center.distance_to(Vector2(away)) > 1.0:
 			return "cursor zoom did not open the correct far-away detail region at %s" % str(dimensions)
+		if app.selected != (old_selected if dimensions.x == 1366 else away):
+			return "wheel must preserve selection; explicit double click must select"
 		await _press(app, "FullMap")
 		if not app.full_map or not view.visible or app.world_atlas.visible:
 			return "FullMap button did not restore overall map"

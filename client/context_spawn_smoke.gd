@@ -115,6 +115,8 @@ static func _verify(app: Control) -> String:
 	app._set_mode(app.Mode.OBSERVER)
 	await _settle(app)
 
+	if not await InputProbe._press(app, "FullMap"):
+		return "could not opt in to 2D context testing"
 	var overview: Control = app.overview
 	var blocked_snapshot: String = world.snapshot_json()
 	await _right_click(app, _screen(overview, overview.tile_center(LAND_2D)))
@@ -146,7 +148,7 @@ static func _verify(app: Control) -> String:
 	if not failure.is_empty():
 		return "2D land: " + failure
 
-	if not await InputProbe._press(app, "DetailMap"):
+	if not await InputProbe._press(app, "FitDetail"):
 		return "could not open continuous 3D detail"
 	var atlas: Control = app.world_atlas
 	if app.full_map or not atlas.visible or atlas.near_instances != 0:

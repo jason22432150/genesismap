@@ -38,6 +38,8 @@ static func _verify(app: Control) -> String:
 	if app.ui_snapshot.residents.size() != 4:
 		return "four native residents were not created"
 	var immutable: String = world.snapshot_json()
+	if not await InputProbe._press(app, "FullMap") or not app.full_map:
+		return "could not open the intentional 2D map for the wheel entry test"
 	var screen: Vector2 = app.overview.get_global_transform_with_canvas() * app.overview.tile_center(CENTER)
 	InputProbe._mouse(app, screen, MOUSE_BUTTON_WHEEL_UP, true)
 	InputProbe._mouse(app, screen, MOUSE_BUTTON_WHEEL_UP, false)
@@ -111,6 +113,7 @@ static func _verify(app: Control) -> String:
 	var view_snapshot: String = world.snapshot_json()
 	if not await InputProbe._press(app, "FitDetail") or app.full_map:
 		return "could not reach far 3D resident LOD through the header"
+	await app.get_tree().create_timer(0.46).timeout
 	counts = layer.render_diagnostics()
 	if counts.characters != 0 or counts.markers != 4 or counts.nodes > 32 or world.snapshot_json() != view_snapshot:
 		return "far camera did not show four batched markers safely: %s" % str(counts)
