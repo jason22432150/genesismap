@@ -3,6 +3,8 @@ extends RefCounted
 const AtlasView = preload("res://atlas_view.gd")
 
 static func _screen(app: Control, p: Vector2i) -> Vector2:
+	if app.full_map:
+		return app.overview.get_global_transform_with_canvas() * app.overview.tile_center(p)
 	var local: Vector2i = p - app.region
 	var tile: PackedInt32Array = app.world.tile_info(p.x, p.y)
 	var v := Vector3(local.x, AtlasView.top(tile[1]), local.y)
@@ -67,6 +69,10 @@ static func exercise(app: Control) -> String:
 	await _button(app, "Generate")
 	if world.map_size() != Vector2i(34, 33):
 		return "Generate button did not apply dimensions: %s %s" % [world.map_size(), app.message]
+	if not app.full_map:
+		return "generated map did not open to full overview"
+	app._focus_detail(Vector2i.ZERO)
+	await app.get_tree().process_frame
 	if not world.edit_rect(0, 0, 33, 32, 1, 3, 0).ok or not world.edit_rect(0, 0, 33, 32, 0, 0, 0).ok:
 		return "setup"
 	app._refresh()

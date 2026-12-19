@@ -160,6 +160,8 @@ def main():
                         str(tmp / "playable-test.sqlite")], "GENESIS_PLAYABLE_NATIVE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "tutorial_isolation_probe.gd"), "--",
                         str(tmp / "tutorial-isolation.sqlite3")], "GENESIS_TUTORIAL_ISOLATION_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "overview_probe.gd"), "--",
+                        str(tmp / "overview-probe.sqlite3")], "GENESIS_OVERVIEW_RESET_OK")
 
 
 if __name__ == "__main__":

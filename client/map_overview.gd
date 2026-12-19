@@ -1,0 +1,178 @@
+extends Control
+## A north-up, single-texture view of the native terrain, with no per-tile nodes.
+signal focused(tile: Vector2i)
+signal detail_requested(tile: Vector2i)
+
+const INVALID := Vector2i(-1, -1)
+const SIDE_PAD := 18.0
+const TOP_PAD := 27.0
+const BOTTOM_PAD := 27.0
+var chinese := true:
+	set(value):
+		if chinese != value:
+			chinese = value
+			queue_redraw()
+
+var world_size := Vector2i.ZERO
+var raster_size := Vector2i.ZERO
+var picked := INVALID
+var hovered := INVALID
+var texture: ImageTexture
+var cached_image: Image
+var texture_updates := 0
+var _source: Object
+var _revision := -1
+var _camps: Array[Vector2i] = []
+var _occupied := false
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	mouse_exited.connect(_clear_hover)
+
+func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array) -> void:
+	if world == null:
+		return
+	var dimensions: Vector2i = world.map_size()
+	var sample: Vector2i = world.overview_size()
+	var revision: int = world.overview_revision()
+	var changed := false
+	if _source != world or _revision != revision or world_size != dimensions or raster_size != sample or texture == null:
+		var bytes: PackedByteArray = world.overview_pixels()
+		_source = world
+		_revision = revision
+		world_size = dimensions
+		raster_size = sample
+		hovered = INVALID
+		if sample.x > 0 and sample.y > 0 and bytes.size() == sample.x * sample.y * 4:
+			var image := Image.create_from_data(sample.x, sample.y, false, Image.FORMAT_RGBA8, bytes)
+			if texture != null and texture.get_size() == Vector2(sample):
+				texture.update(image)
+			else:
+				texture = ImageTexture.create_from_image(image)
+			cached_image = image
+			texture_updates += 1
+		else:
+			texture = null
+			cached_image = null
+		changed = true
+	var next: Array[Vector2i] = []
+	for tribe: Dictionary in tribes:
+		var camp := Vector2i(int(tribe.x), int(tribe.y))
+		if _valid(camp):
+			next.append(camp)
+	if next != _camps:
+		_camps = next
+		changed = true
+	var occupied := false
+	if _valid(selection):
+		for person: Dictionary in people:
+			if Vector2i(int(person.x), int(person.y)) == selection:
+				occupied = true
+				break
+	if picked != selection or _occupied != occupied:
+		picked = selection
+		_occupied = occupied
+		changed = true
+	if changed:
+		queue_redraw()
+
+func _valid(p: Vector2i) -> bool:
+	return Rect2i(Vector2i.ZERO, world_size).has_point(p)
+
+func fit_rect() -> Rect2:
+	if world_size.x <= 0 or world_size.y <= 0:
+		return Rect2()
+	var space := size - Vector2(SIDE_PAD * 2, TOP_PAD + BOTTOM_PAD)
+	if space.x <= 0 or space.y <= 0:
+		return Rect2()
+	var dimensions := Vector2(world_size)
+	var stretch := minf(space.x / dimensions.x, space.y / dimensions.y)
+	var fitted := dimensions * stretch
+	return Rect2(Vector2(SIDE_PAD, TOP_PAD) + (space - fitted) / 2.0, fitted)
+
+func screen_to_tile(pos: Vector2) -> Vector2i:
+	if texture == null:
+		return INVALID
+	var fitted := fit_rect()
+	if not fitted.has_point(pos):
+		return INVALID
+	var normalized := (pos - fitted.position) / fitted.size
+	var tile := Vector2i((normalized * Vector2(world_size)).floor())
+	return tile.clamp(Vector2i.ZERO, world_size - Vector2i.ONE)
+
+func tile_center(tile: Vector2i) -> Vector2:
+	var fitted := fit_rect()
+	if not _valid(tile) or not fitted.has_area():
+		return Vector2(-1, -1)
+	return fitted.position + (Vector2(tile) + Vector2(0.5, 0.5)) / Vector2(world_size) * fitted.size
+
+func pixel_at(tile: Vector2i) -> Color:
+	if cached_image == null or not _valid(tile):
+		return Color.TRANSPARENT
+	var sampled := Vector2i(((Vector2(tile) + Vector2(0.5, 0.5)) * Vector2(raster_size) / Vector2(world_size)).floor())
+	sampled = sampled.clamp(Vector2i.ZERO, raster_size - Vector2i.ONE)
+	return cached_image.get_pixelv(sampled)
+
+func _draw() -> void:
+	draw_rect(Rect2(Vector2.ZERO, size), Color("#142a26"))
+	var fitted := fit_rect()
+	if texture == null or not fitted.has_area():
+		return
+	draw_texture_rect(texture, fitted, false)
+	draw_rect(fitted.grow(1), Color("#98b69f"), false, 1.0)
+	for camp in _camps:
+		var center := tile_center(camp)
+		var diamond := PackedVector2Array([center + Vector2(0, -5), center + Vector2(5, 0),
+			center + Vector2(0, 5), center + Vector2(-5, 0)])
+		draw_colored_polygon(diamond, Color("#ffeaaa"))
+		diamond.append(diamond[0])
+		draw_polyline(diamond, Color("#172d28"), 1.6, true)
+	if _valid(picked):
+		var center := tile_center(picked)
+		var radius := 8.5 if _occupied else 6.0
+		draw_arc(center, radius + 1.0, 0.0, TAU, 20, Color("#10211d"), 3.5, true)
+		draw_arc(center, radius, 0.0, TAU, 20, Color("#ecfff0"), 2.0, true)
+	var font := ThemeDB.fallback_font
+	var ink := Color("#bde0cd")
+	draw_string(font, Vector2(SIDE_PAD, 18), "↑ 北" if chinese else "↑ N", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, ink)
+	var point := hovered if _valid(hovered) else picked
+	if _valid(point):
+		var readout := "%d, %d  ·  %d × %d" % [point.x, point.y, world_size.x, world_size.y]
+		draw_string(font, Vector2(SIDE_PAD, size.y - 8), readout, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, ink)
+	else:
+		var readout := "全圖 %d × %d · 點選地塊，雙擊或向上滾動查看細節" % [world_size.x, world_size.y] if chinese else "Map %d × %d · Click to select; double-click or scroll up for detail" % [world_size.x, world_size.y]
+		draw_string(font, Vector2(SIDE_PAD, size.y - 8), readout, HORIZONTAL_ALIGNMENT_LEFT, maxf(0, size.x - 2 * SIDE_PAD), 13, ink)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED:
+		queue_redraw()
+
+func _clear_hover() -> void:
+	if hovered != INVALID:
+		hovered = INVALID
+		queue_redraw()
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		var current := screen_to_tile(event.position)
+		if current != hovered:
+			hovered = current
+			queue_redraw()
+		return
+	if not (event is InputEventMouseButton) or not event.pressed:
+		return
+	var tile := screen_to_tile(event.position)
+	if tile == INVALID:
+		return
+	if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+		detail_requested.emit(tile)
+		accept_event()
+	elif event.button_index == MOUSE_BUTTON_LEFT:
+		if event.double_click:
+			detail_requested.emit(tile)
+		else:
+			focused.emit(tile)
+		accept_event()

@@ -14,6 +14,8 @@ static func exercise(app: Control) -> String:
 	app.width_input.value = 32
 	app.height_input.value = 32
 	await UI._button(app, "Generate")
+	app._focus_detail(Vector2i.ZERO)
+	await app.get_tree().process_frame
 	if not world.edit_rect(0, 0, 31, 31, 0, 0, 0).ok or not world.edit_rect(0, 0, 31, 31, 1, 2, 0).ok:
 		return "tribe world setup"
 	app._refresh()
