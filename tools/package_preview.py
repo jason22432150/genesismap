@@ -187,15 +187,19 @@ def main():
             encoding="utf-8",
         )
         (root / "START-HERE.md").write_text(
-            "# GenesisMap P06 預覽\n\n先將整包解壓，保留資料夾結構。\n"
-            "Windows：執行 Play-GenesisMap.cmd。macOS：執行 Play-GenesisMap.command。"
-            "Linux：執行 ./play-genesismap.sh。\n"
+            "# GenesisMap P06 預覽\n\n先將整包解壓，保留資料夾結構。\n\n"
+            "- Windows：執行 Play-GenesisMap.cmd。\n"
+            "- macOS：執行 Play-GenesisMap.command。\n"
+            "- Linux：執行 ./play-genesismap.sh。\n\n"
             "不需要 Rust、Python、另裝 Godot 或伺服器。這是 Actions 測試包，不是正式簽署發行。"
             "請從對應的 GitHub Actions Run 下載並核對外部 SHA-256 檔。\n\n"
-            "第一次開啟先選「開始練習」。也可隨時按左上「新手教學」。\n"
-            "練習不改動原世界或存檔；結束後可用上帝模式開啟首版沙盒。\n"
-            "進遊戲預設顯示全圖。雙擊或向上滾動看局部 3D；按「顯示全圖」返回。"
-            "預設用離線規則；不需要模型 API Key。\n",
+            "想先學操作，按「開始練習」；也可隨時從左側「新手教學」開啟。"
+            "練習不改動原世界或存檔。預設用離線規則，不需要模型 API Key。\n\n"
+            "## 看地圖\n\n"
+            "- 預設是 2D 全圖。按「查看細節」看整個 3D 世界；在 2D 雙擊或向上滾動可直接定位。\n"
+            "- 在 3D 按住中鍵或右鍵拖曳可平移；在觀察者、上帝或檢視工具也能用左鍵拖曳。"
+            "使用編輯工具時，左鍵仍用於原本的選取或編輯。\n"
+            "- 在 3D 滾動滾輪會以游標位置縮放；按「全覽 3D」重設全景，按「顯示全圖」返回 2D。\n",
             encoding="utf-8",
         )
         save_env = safe_env(tmp / "saves")
@@ -228,7 +232,8 @@ def main():
                 archive.extractall(verify,filter="data")
         unpacked = verify / slug
         start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
-              ["GENESIS_SMOKE_OK","GENESIS_PLAYABLE_UI_OK","GENESIS_TUTORIAL_UI_OK","GENESIS_OVERVIEW_UI_OK"])
+              ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK",
+               "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

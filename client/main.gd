@@ -1,6 +1,8 @@
 extends Control
 ## The editor submits typed brushes to Rust; Godot owns only the camera and UI.
 const AtlasView = preload("res://atlas_view.gd")
+const WorldAtlas = preload("res://world_atlas.gd")
+const ContinuousAtlasSmoke = preload("res://continuous_atlas_smoke.gd")
 const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
@@ -37,11 +39,13 @@ var _practice_previous := {}
 var _tutorial_notice: Label
 var tutorial_preferences_override := "" # Headless tests only.
 var chinese := true
-var atlas: AtlasView
+var atlas: AtlasView # Dedicated tutorial view and its fixed practice tile layout.
+var world_atlas: WorldAtlas
 var overview: MapOverview
 var full_map := true
 var full_map_button: Button
 var detail_map_button: Button
+var fit_detail_button: Button
 var camera_nav: HBoxContainer
 var camera_lens: HBoxContainer
 var sidebar: VBoxContainer
@@ -223,7 +227,9 @@ func _make_layout() -> void:
 	header_row.add_child(region_label)
 	detail_map_button = _button(_tr("查看細節", "View detail"), _open_map_detail, "DetailMap")
 	full_map_button = _button(_tr("顯示全圖", "Show full map"), _show_full_map, "FullMap")
+	fit_detail_button = _button(_tr("全覽 3D", "Fit 3D world"), _fit_world_detail, "FitDetail")
 	header_row.add_child(detail_map_button)
+	header_row.add_child(fit_detail_button)
 	header_row.add_child(full_map_button)
 	tutorial_panel = TutorialPanel.new()
 	tutorial_panel.name = "TutorialPanel"
@@ -236,7 +242,17 @@ func _make_layout() -> void:
 	stage.add_child(overview)
 	overview.focused.connect(_overview_pick)
 	overview.detail_requested.connect(_focus_detail)
+	world_atlas = WorldAtlas.new()
+	world_atlas.name = "ContinuousMap"
+	world_atlas.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stage.add_child(world_atlas)
+	world_atlas.hide()
+	world_atlas.picked.connect(_pick)
+	world_atlas.dragged.connect(_drag)
+	world_atlas.released.connect(_release)
+	world_atlas.panned.connect(_detail_panned)
 	atlas = AtlasView.new()
+	atlas.hide()
 	atlas.name = "MapViewport"
 	atlas.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	stage.add_child(atlas)
@@ -361,15 +377,16 @@ func _build_sidebar() -> void:
 	var lens := _row(sidebar)
 	camera_lens = lens
 	lens.add_child(_button(_tr("轉向", "Rotate"), _rotate, "Rotate"))
-	lens.add_child(_button("−", atlas.zoom_by.bind(2.0)))
-	lens.add_child(_button("+", atlas.zoom_by.bind(-2.0)))
+	lens.add_child(_button("−", _detail_zoom.bind(2.0)))
+	lens.add_child(_button("+", _detail_zoom.bind(-2.0)))
 	var grid := CheckButton.new()
 	grid.name = "Grid"
 	grid.text = _tr("格線", "Grid")
-	grid.button_pressed = atlas.show_grid
+	grid.button_pressed = world_atlas.show_grid
 	grid.toggled.connect(func(show_lines: bool) -> void:
-		atlas.show_grid = show_lines
-		atlas.redraw_overlay())
+		world_atlas.show_grid = show_lines
+		if world_atlas.visible:
+			world_atlas.redraw_overlay())
 	lens.add_child(grid)
 	_section(_tr("08   世界與存檔", "08   WORLD AND ARCHIVE"))
 	state_label = _label("", 15)
@@ -456,6 +473,8 @@ func _set_mode(next: int) -> void:
 
 func _update_mode_controls() -> void:
 	var editor := mode == Mode.EDITOR
+	if world_atlas != null and tool_select != null:
+		_sync_pointer_tool(tool_select.selected)
 	editor_panel.visible = editor and not tutorial_active
 	god_panel.visible = mode == Mode.GOD and not tutorial_active
 	run_button.disabled = editor
@@ -496,7 +515,12 @@ func _run_tick() -> void:
 	_refresh()
 	_maybe_autosave()
 
+func _sync_pointer_tool(index: int) -> void:
+	if world_atlas != null:
+		world_atlas.pan_on_left = mode != Mode.EDITOR or index == Tool.INSPECT
+
 func _update_tool(index: int) -> void:
+	_sync_pointer_tool(index)
 	terrain_row.visible = index == Tool.PAINT or index == Tool.FILL
 	resource_row.visible = index == Tool.DEPOSIT
 	quantity_row.visible = index == Tool.DEPOSIT and resource_select.selected > 0
@@ -514,18 +538,22 @@ func _sync_world_fields() -> void:
 
 func _sync_map_presentation() -> void:
 	overview.visible = full_map and not tutorial_active
-	atlas.visible = not overview.visible
+	atlas.visible = tutorial_active
+	world_atlas.visible = not full_map and not tutorial_active
 	if atlas.viewport != null:
 		atlas.viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE if atlas.visible else SubViewport.UPDATE_DISABLED
-	detail_map_button.visible = not tutorial_active
+	if world_atlas.viewport != null:
+		world_atlas.viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE if world_atlas.visible else SubViewport.UPDATE_DISABLED
+	detail_map_button.visible = not tutorial_active and full_map
+	fit_detail_button.visible = world_atlas.visible
 	full_map_button.visible = not tutorial_active
-	detail_map_button.disabled = not full_map
 	detail_map_button.text = _tr("查看細節", "View detail")
+	fit_detail_button.text = _tr("全覽 3D", "Fit 3D world")
 	full_map_button.text = _tr("顯示全圖", "Show full map")
 	if camera_nav != null:
-		camera_nav.visible = not full_map and not tutorial_active
+		camera_nav.visible = world_atlas.visible
 	if camera_lens != null:
-		camera_lens.visible = not full_map and not tutorial_active
+		camera_lens.visible = world_atlas.visible
 
 func _show_full_map() -> void:
 	if tutorial_active:
@@ -547,9 +575,22 @@ func _overview_pick(pos: Vector2i) -> void:
 	_refresh()
 
 func _open_map_detail() -> void:
-	var dims: Vector2i = world.map_size()
-	var target := selected if selected != INVALID else Vector2i(dims.x >> 1, dims.y >> 1)
-	_focus_detail(target)
+	if tutorial_active:
+		return
+	full_map = false
+	_sync_map_presentation()
+	_fit_world_detail()
+
+func _fit_world_detail() -> void:
+	if full_map or tutorial_active:
+		return
+	follow_id = 0
+	drag_start = INVALID
+	message = _tr("整張地圖已在 3D 視窗。按住滑鼠拖曳，滾輪縮放；「顯示全圖」回到 2D。",
+		"The whole world is in 3D. Drag to pan, scroll to zoom, or use Show full map to return to 2D.")
+	_refresh()
+	world_atlas.fit_world()
+	_update_readout()
 
 func _focus_detail(pos: Vector2i) -> void:
 	if tutorial_active or world.tile_info(pos.x, pos.y).is_empty():
@@ -559,28 +600,43 @@ func _focus_detail(pos: Vector2i) -> void:
 	selected = pos
 	selection = Rect2i()
 	drag_start = INVALID
-	region = (pos - Vector2i.ONE * (EDGE >> 1)).clamp(Vector2i.ZERO, _region_limit())
-	message = _tr("已開啟這個區域。可平移或縮放，按「顯示全圖」返回。",
-		"Region opened. Pan or zoom here; use Show full map to return.")
+	message = _tr("已放大這個位置。拖曳可移動到其他地方，按「全覽 3D」看整張地圖。",
+		"Zoomed to this location. Drag anywhere in the world, or use Fit 3D world to see it all.")
 	_sync_map_presentation()
 	_refresh()
+	world_atlas.focus_tile(pos)
+	_update_readout()
 
 func _region_limit() -> Vector2i:
+	# Only the separate tutorial view uses a fixed practice region.
 	var dimensions: Vector2i = world.map_size()
 	return (dimensions - Vector2i.ONE * EDGE).max(Vector2i.ZERO)
 
+func _detail_panned() -> void:
+	if full_map or tutorial_active:
+		return
+	if follow_id != 0:
+		follow_id = 0
+		_refresh()
+	else:
+		_update_readout()
+
 func _pan(direction: Vector2i) -> void:
-	if full_map:
+	if full_map or tutorial_active:
 		return
 	follow_id = 0
-	region = (region + EDGE * direction).clamp(Vector2i.ZERO, _region_limit())
+	world_atlas.pan_world(Vector2(direction) * float(EDGE))
 	_refresh()
 
 func _rotate() -> void:
-	if full_map:
-		return
-	atlas.rotate_view()
-	_update_readout()
+	if not full_map and not tutorial_active:
+		world_atlas.rotate_view()
+		_update_readout()
+
+func _detail_zoom(delta: float) -> void:
+	if not full_map and not tutorial_active:
+		world_atlas.zoom_by(delta)
+		_update_readout()
 
 func _reset() -> void:
 	if tutorial_active:
@@ -686,10 +742,14 @@ func _set_guard(enabled: bool) -> void:
 
 func _follow_choice(index: int) -> void:
 	follow_id = resident_ids[index - 1] if index > 0 and index <= resident_ids.size() else 0
-	if follow_id != 0 and full_map:
+	var entering := follow_id != 0 and full_map and not tutorial_active
+	if entering:
 		full_map = false
 		_sync_map_presentation()
 	_refresh()
+	if entering and follow_id != 0 and selected != INVALID:
+		world_atlas.focus_tile(selected)
+		_update_readout()
 
 func _refresh_people() -> void:
 	var ids: Array[int] = []
@@ -718,7 +778,8 @@ func _refresh_people() -> void:
 		resident_select.select(resident_ids.find(follow_id) + 1)
 		var p := Vector2i(int(followed.x), int(followed.y))
 		selected = p
-		region = (p - Vector2i.ONE * (EDGE >> 1)).clamp(Vector2i.ZERO, _region_limit())
+		if tutorial_active:
+			region = (p - Vector2i.ONE * (EDGE >> 1)).clamp(Vector2i.ZERO, _region_limit())
 		var format := _tr("#%d %s · %d,%d · %s\n年齡 %d Tick｜飢餓 %d／100\n體力 %d／100｜生命 %d／100",
 			"#%d %s · %d,%d · %s\nAge %d ticks | Hunger %d/100\nEnergy %d/100 | Health %d/100")
 		resident_details.text = format % [follow_id, _species_name(str(followed.species)), p.x, p.y,
@@ -726,6 +787,7 @@ func _refresh_people() -> void:
 			followed.energy, followed.health]
 		resident_details.text += "\n" + (_tr("職責：守衛", "Duty: guard") if followed.get("combat_duty") == "guard" else _tr("職責：平民", "Duty: civilian"))
 	atlas.focused_id = follow_id
+	world_atlas.focused_id = follow_id
 
 func _activity_name(raw: String) -> String:
 	var keys := ["idle", "exploring", "seeking_food", "gathering", "eating", "resting", "working"]
@@ -742,14 +804,20 @@ func _refresh() -> void:
 	ui_snapshot = JSON.parse_string(world.view_json())
 	_refresh_people()
 	region = region.clamp(Vector2i.ZERO, _region_limit())
-	atlas.point = selected
-	atlas.selection = selection
 	var tribes: Array = ui_snapshot.get("tribes", [])
-	if full_map and not tutorial_active:
+	if tutorial_active:
+		atlas.point = selected
+		atlas.selection = selection
+		atlas.redraw(world, region, ui_snapshot.residents, tribes)
+	elif full_map:
 		overview.chinese = chinese
 		overview.redraw(world, selected, tribes, ui_snapshot.residents)
 	else:
-		atlas.redraw(world, region, ui_snapshot.residents, tribes)
+		world_atlas.point = selected
+		world_atlas.selection = selection
+		world_atlas.redraw(world, ui_snapshot.residents, tribes)
+		if follow_id != 0 and selected != INVALID and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
+			world_atlas.focus_tile(selected, false)
 	tribes_panel.redraw(tribes)
 	ai_panel.refresh()
 	campaign_panel.refresh()
@@ -759,11 +827,15 @@ func _refresh() -> void:
 func _update_readout() -> void:
 	var dimensions: Vector2i = world.map_size()
 	var last := (region + Vector2i.ONE * (EDGE - 1)).min(dimensions - Vector2i.ONE)
-	if full_map:
+	if tutorial_active:
+		region_label.text = "%s   ·   X %d–%d  Y %d–%d   /   %d × %d   ·   %d°" % [
+			_tr("練習地圖", "PRACTICE MAP"), region.x, last.x, region.y, last.y, dimensions.x, dimensions.y, atlas.turn * 90]
+	elif full_map:
 		region_label.text = _tr("全圖總覽 · %d × %d · 上方為北", "FULL MAP · %d × %d · NORTH UP") % [dimensions.x, dimensions.y]
 	else:
-		region_label.text = "%s   ·   X %d–%d  Y %d–%d   /   %d × %d   ·   %d°" % [
-			_tr("地圖", "ATLAS"), region.x, last.x, region.y, last.y, dimensions.x, dimensions.y, atlas.turn * 90]
+		var camera_tile := Vector2i(world_atlas.center.round())
+		region_label.text = _tr("3D 地圖 · %d × %d · 中心 %d,%d", "3D WORLD · %d × %d · CENTER %d,%d") % [
+			dimensions.x, dimensions.y, camera_tile.x, camera_tile.y]
 	state_label.text = "Tick %s   /   %s %d" % [ui_snapshot.tick, _tr("居民", "Residents"), ui_snapshot.residents.size()]
 	var tile: PackedInt32Array = world.tile_info(selected.x, selected.y) if selected != INVALID else PackedInt32Array()
 	if tile.size() == 4:
@@ -774,9 +846,13 @@ func _update_readout() -> void:
 			selected.x, selected.y, (TERRAIN_ZH if chinese else TERRAINS)[tile[0]],
 			_tr("高度", "Elevation"), tile[1], note]
 	else:
-		pick_label.text = _tr("點格子檢視。雙擊、向上滾動，或按「查看細節」。",
-			"Click to inspect. Double-click, scroll up, or choose View detail.") if full_map else _tr(
-			"點選地塊查看。選取工具可拖曳圈出區域。", "Click a tile to inspect; drag with Select to mark a rectangle.")
+		if full_map:
+			pick_label.text = _tr("點格子檢視。雙擊、向上滾動，或按「查看細節」。",
+				"Click to inspect. Double-click, scroll up, or choose View detail.")
+		elif not tutorial_active and not world_atlas.pan_on_left:
+			pick_label.text = _tr("左鍵編輯；按住右鍵或中鍵拖曳地圖。", "Left button edits; right or middle drag pans.")
+		else:
+			pick_label.text = _tr("點一下看地塊，拖曳地圖，滾輪縮放。", "Click a tile, drag to pan, or scroll to zoom.")
 	if selection.has_area():
 		pick_label.text += "   /   %s %d×%d" % [
 			_tr("選取", "Selection"), selection.size.x, selection.size.y]
@@ -804,8 +880,7 @@ func _pick(pos: Vector2i) -> void:
 			drag_start = pos
 			_drag(pos)
 		Tool.INSPECT:
-			atlas.point = selected
-			atlas.redraw_overlay()
+			_update_pick_overlay(selected)
 			_update_readout()
 		_:
 			_apply(pos, false)
@@ -816,9 +891,7 @@ func _drag(pos: Vector2i) -> void:
 	var a := drag_start.min(pos)
 	var b := drag_start.max(pos)
 	selection = Rect2i(a, b - a + Vector2i.ONE)
-	atlas.point = pos
-	atlas.selection = selection
-	atlas.redraw_overlay()
+	_update_pick_overlay(pos)
 	_update_tool(tool_select.selected)
 
 func _release(pos: Vector2i) -> void:
@@ -829,9 +902,18 @@ func _release(pos: Vector2i) -> void:
 func _clear_selection() -> void:
 	selection = Rect2i()
 	drag_start = INVALID
-	atlas.selection = selection
-	atlas.redraw_overlay()
+	_update_pick_overlay(selected)
 	_update_tool(tool_select.selected)
+
+func _update_pick_overlay(highlight: Vector2i) -> void:
+	if tutorial_active:
+		atlas.point = highlight
+		atlas.selection = selection
+		atlas.redraw_overlay()
+	elif world_atlas.visible:
+		world_atlas.point = highlight
+		world_atlas.selection = selection
+		world_atlas.redraw_overlay()
 
 func _apply_selection() -> void:
 	if not apply_button.disabled:
@@ -1115,6 +1197,8 @@ func _smoke() -> void:
 		return
 	tutorial_panel.hide()
 	var failure: String = await OverviewSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ContinuousAtlasSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.exercise(self)
 	if failure.is_empty():

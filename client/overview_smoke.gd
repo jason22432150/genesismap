@@ -1,6 +1,5 @@
 extends RefCounted
 ## Uses true viewport input at two desktop aspect ratios and real native save/load.
-const Atlas = preload("res://atlas_view.gd")
 const CORNERS := [Vector2i(0, 0), Vector2i(511, 0), Vector2i(0, 511), Vector2i(511, 511)]
 const CODES := [5, 4, 6, 3]
 const COLORS := [Color("#d7e4db"), Color("#c6aa75"), Color("#968caf"), Color("#5f9ea9")]
@@ -33,7 +32,7 @@ static func _press(app: Control, id: String) -> void:
 	await app.get_tree().process_frame
 
 static func exercise(app: Control) -> String:
-	if not app.full_map or not app.overview.visible or app.atlas.visible:
+	if not app.full_map or not app.overview.visible or app.world_atlas.visible:
 		return "startup did not open the whole map overview"
 	var original_window := app.get_tree().root.size
 	var original_override: String = app.archive_override
@@ -74,10 +73,10 @@ static func _verify(app: Control) -> String:
 	app._after_world_change()
 	app._focus_detail(Vector2i(20, 7))
 	await app.get_tree().process_frame
-	if app.full_map or not app.atlas.visible:
+	if app.full_map or not app.world_atlas.visible:
 		return "overview fixture: could not begin in detail view"
 	await _press(app, "Load")
-	if not app.full_map or not app.overview.visible or app.atlas.visible or app.world.map_size() != Vector2i(512, 512):
+	if not app.full_map or not app.overview.visible or app.world_atlas.visible or app.world.map_size() != Vector2i(512, 512):
 		return "manual load did not show the entire 512² map"
 	var view: Control = app.overview
 	for dimensions: Vector2i in [Vector2i(1366, 768), Vector2i(1920, 1080)]:
@@ -109,10 +108,10 @@ static func _verify(app: Control) -> String:
 		else:
 			_click(app, cursor, true)
 		await app.get_tree().process_frame
-		if app.full_map or not app.atlas.visible or app.overview.visible or not Rect2i(app.region, Vector2i.ONE * Atlas.EDGE).has_point(away):
+		if app.full_map or not app.world_atlas.visible or app.overview.visible or app.world_atlas.center.distance_to(Vector2(away)) > 1.0:
 			return "cursor zoom did not open the correct far-away detail region at %s" % str(dimensions)
 		await _press(app, "FullMap")
-		if not app.full_map or not view.visible or app.atlas.visible:
+		if not app.full_map or not view.visible or app.world_atlas.visible:
 			return "FullMap button did not restore overall map"
 	var updates: int = view.texture_updates
 	app._refresh()

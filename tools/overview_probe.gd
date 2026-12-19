@@ -24,7 +24,7 @@ func _layout_ready() -> void:
 
 func _fit_issue(app: Control, expected_world: Vector2i) -> String:
 	var overview: Control = app.get("overview")
-	var atlas: Control = app.get("atlas")
+	var atlas: Control = app.get("world_atlas")
 	var world: Object = app.get("world")
 	if world.map_size() != expected_world or not bool(app.get("full_map")) or overview == null or atlas == null:
 		return "unexpected world dimensions or full-map state"
@@ -53,18 +53,16 @@ func _fit_issue(app: Control, expected_world: Vector2i) -> String:
 func _detail_issue(app: Control, target: Vector2i) -> String:
 	var world: Object = app.get("world")
 	var overview: Control = app.get("overview")
-	var atlas: Control = app.get("atlas")
+	var atlas: Control = app.get("world_atlas")
 	if bool(app.get("full_map")) or overview.is_visible_in_tree() or not atlas.is_visible_in_tree():
 		return "focus did not switch to just the local 3D atlas"
-	var origin: Vector2i = app.get("region")
-	var local := target - origin
-	if Vector2i(app.get("selected")) != target or not Rect2i(0, 0, 16, 16).has_point(local):
-		return "selected world point falls outside its local X/Z window"
-	var index := local.y * 16 + local.x
-	var cells: Array = atlas.get("tile_data")
-	var native_cell: PackedInt32Array = world.tile_info(target.x, target.y)
-	if cells.size() != 256 or native_cell.size() != 4 or cells[index] != native_cell or atlas.call("_cell_position", index) != local:
-		return "local X/Z geometry or native terrain indexing mismatched"
+	var center: Vector2 = atlas.get("center")
+	var dimensions: Vector2i = world.map_size()
+	if Vector2i(app.get("selected")) != target or center.distance_to(Vector2(target)) > 1.0:
+		return "selected point did not become the global 3D camera's focus"
+	var screen: Vector2 = atlas.call("screen_at", target)
+	if atlas.get("world_size") != dimensions or atlas.call("at_screen", screen) != target:
+		return "global geometry and 3D picking disagree at the selected terrain"
 	return ""
 
 
@@ -113,7 +111,7 @@ func _run() -> void:
 	if not issue.is_empty():
 		_fail("starting world zoom-in: " + issue)
 		return
-	var atlas: Control = app.get("atlas")
+	var atlas: Control = app.get("world_atlas")
 	var old_rotation: int = atlas.get("turn")
 	var old_zoom: float = atlas.get("zoom")
 	app.call("_rotate")
