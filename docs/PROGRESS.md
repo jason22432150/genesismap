@@ -24,3 +24,5 @@
 ### 本機驗證（2026-12-19 Linux x86_64）
 
 Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通過；7 項獨立核心、6 項儲存測試通過。隨附的斷寫 worker 由測試部屬為子行程，不作為獨立測試執行。官方 Godot 4.4.1-stable 的正式主場景經 headless import 及啟動，原生擴充註冊、地形和居民、重播及雙世代存取斷言完成，印出 `GENESIS_SMOKE_OK`，退出碼 0。未測顯示卡畫面、手動滑鼠操作及效能；未以本機結果替代 macOS 或 Windows CI。
+
+- P01-T01-R02：Foundation #1（Run 50418934583，PR #1，HEAD `27073e4`）在 checkout 階段失敗：舊 action 未用此 repo 的 SHA-256 物件格式初始化，無法 fetch 64 位物件名。測試步驟被跳過，不能當作通過。改鎖官方 checkout v7.0.1（支援偵測 object format）和 PR 的實際 HEAD，重新執行。
