@@ -21,6 +21,7 @@ const FootprintSmoke = preload("res://building_footprints_smoke.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
 const AISmoke = preload("res://ai_smoke.gd")
+const TailnetProviderSmoke = preload("res://tailnet_provider_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignSmoke = preload("res://campaign_smoke.gd")
 const ModeContinuitySmoke = preload("res://mode_continuity_smoke.gd")
@@ -2188,6 +2189,8 @@ func _smoke() -> void:
 		failure = await TribeSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await AISmoke.exercise(self)
+	if failure.is_empty():
+		failure = await TailnetProviderSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await CampaignSmoke.exercise(self)
 	if failure.is_empty():

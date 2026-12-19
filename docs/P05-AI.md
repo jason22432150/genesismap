@@ -5,7 +5,7 @@
 GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立或連接任何服務。切到「上帝」後開啟 AI 管理：
 
 1. 試用雙部落示範。用部落或重要人物的 ID 綁定 `local`，可在不連網、不付費的情況看狀態。處理提案與讀取結果在固定 Tick 邊界。
-2. 若你要使用 OpenAI-compatible API，給連線一個別名，填入完整的 `.../chat/completions` HTTPS 網址及模型名稱。非 loopback 的 HTTPS 連線需要 API Key；本機無金鑰伺服器可用 `http://127.0.0.1:<port>/v1/chat/completions`，其他 HTTP 主機會拒絕，不使用代理或跟隨重新導向。不是所有名為「兼容」的服務都回傳此版所需欄位；沒有宣稱測過真實帳戶。
+2. 若你要使用 OpenAI-compatible API，給連線一個別名，填入完整的 `.../chat/completions` HTTPS 網址及模型名稱。非 loopback 的 HTTPS 連線需要 API Key；本機無金鑰伺服器可用 `http://127.0.0.1:<port>/v1/chat/completions`。唯一非本機例外是本預覽的 [Windows Tailscale HTTP 選項](TAILSCALE-LLAMA.md)；任何其他 HTTP 主機都會拒絕，不使用代理或跟隨重新導向。不是所有名為「兼容」的服務都回傳此版所需欄位；沒有宣稱測過真實帳戶。
 3. 需要 API Key 時，勾選後由金鑰欄寫入系統安全儲存。macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service。無法使用或被鎖定時不改用明文。輸入框清空，不提供讀回金鑰，勿把密鑰貼到網址、專案、聊天室或遊戲名稱。連線與綁定目前只保留在這次執行；重新啟動後請用相同別名及端點重新建立連線以使用已保存的金鑰。端點改變時不自動搬移原金鑰。
 4. 觀察者只能讀取經過刪減的狀態、公開處理結果與 Provider 回報的用量；上帝才能連線、綁定、要求下一次決策或編輯憑證。這是本機模式，不是遠端登入機制。
 

@@ -209,6 +209,10 @@ def main():
             "請從對應的 GitHub Actions Run 下載並核對外部 SHA-256 檔。\n\n"
             "想先學操作，按「開始練習」；也可隨時從「更多 → 教學」開啟。"
             "練習不改動原世界或存檔。預設用離線規則，不需要模型 API Key。\n\n"
+            "## Windows 自架模型\n\n"
+            "在「上帝模式 → 更多 → AI」可讓單條無金鑰連線使用 Windows Tailscale；"
+            "需確認兩台電腦登入同一 Tailnet，網址為該主機 Tailscale IPv4 加上 /v1/chat/completions。 "
+            "請不要為此對外開放模型埠。普通遠端連線仍需 HTTPS；AI 預設維持離線。\n\n"
             "## 看地圖\n\n"
             "- 預設是 2D 全圖。按「查看細節」看整個 3D 世界；在 2D 雙擊或向上滾動可直接定位。\n"
             "- 在 3D 按住中鍵或右鍵拖曳可平移；在觀察者、上帝或檢視工具也能用左鍵拖曳。"
@@ -279,7 +283,7 @@ def main():
                "GENESIS_RENEWABLE_ECOLOGY_UI_OK", "GENESIS_CLEAR_HUD_UI_OK",
                "GENESIS_ARTICULATED_RESIDENTS_UI_OK", "GENESIS_NATIVE_DISPLAY_UI_OK",
                "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK", "GENESIS_RESIDENTIAL_EXPANSION_UI_OK",
-               "GENESIS_MODE_CONTINUITY_UI_OK", "GENESIS_BUILDING_SCALE_UI_OK"])
+               "GENESIS_MODE_CONTINUITY_UI_OK", "GENESIS_BUILDING_SCALE_UI_OK", "GENESIS_TAILNET_PROFILE_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

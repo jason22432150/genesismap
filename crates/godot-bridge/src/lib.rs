@@ -1108,12 +1108,29 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn ai_tailscale_http_supported(&self) -> bool {
+        cfg!(windows)
+    }
+
+    #[func]
     fn set_ai_profile(
         &mut self,
         id: GString,
         endpoint: GString,
         model: GString,
         require_key: bool,
+    ) -> GString {
+        self.set_ai_profile_with_transport(id, endpoint, model, require_key, false)
+    }
+
+    #[func]
+    fn set_ai_profile_with_transport(
+        &mut self,
+        id: GString,
+        endpoint: GString,
+        model: GString,
+        require_key: bool,
+        allow_tailscale_http: bool,
     ) -> GString {
         if !self.session.allows_io() {
             return GString::from("tutorial uses local rules only");
@@ -1126,6 +1143,7 @@ impl GenesisWorld {
             &endpoint.to_string(),
             &model.to_string(),
             require_key,
+            allow_tailscale_http,
         ))
     }
 
