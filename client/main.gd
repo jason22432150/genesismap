@@ -12,6 +12,8 @@ const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
 const TribePanel = preload("res://tribe_panel.gd")
 const Footprints = preload("res://building_footprints.gd")
+const EcologyView = preload("res://ecology_view.gd")
+const EcologySmoke = preload("res://ecology_smoke.gd")
 const FootprintSmoke = preload("res://building_footprints_smoke.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
@@ -106,6 +108,9 @@ var pick_label: Label
 var seed_input: LineEdit
 var width_input: SpinBox
 var height_input: SpinBox
+var new_ecology_toggle: CheckButton
+var activate_ecology_button: Button
+var prefer_new_ecology := true
 var tool_select: OptionButton
 var terrain_select: OptionButton
 var species_select: OptionButton
@@ -132,7 +137,7 @@ func _ready() -> void:
 			get_tree().quit(2)
 		return
 	world = ClassDB.instantiate("GenesisWorld")
-	world.begin_world(42)
+	world.begin_ecology_world(42, 512, 512)
 	world.set_player_mode(mode)
 	timeline = Timer.new()
 	timeline.wait_time = BASE_SECONDS
@@ -496,9 +501,22 @@ func _build_sidebar() -> void:
 	var size_row := _row(sidebar)
 	width_input = _number(size_row, _tr("寬", "W"), 1, 4096, 512, "WorldWidth")
 	height_input = _number(size_row, _tr("高", "H"), 1, 4096, 512, "WorldHeight")
+	new_ecology_toggle = CheckButton.new()
+	new_ecology_toggle.name = "NewWorldEcology"
+	new_ecology_toggle.text = _tr("新世界生成自然資源", "Generate wild resources in new worlds")
+	new_ecology_toggle.button_pressed = prefer_new_ecology
+	new_ecology_toggle.toggled.connect(func(value: bool) -> void: prefer_new_ecology = value)
+	sidebar.add_child(new_ecology_toggle)
 	var generate := _button(_tr("依種子建立新世界", "Generate new world"), _reset, "Generate")
 	generate.disabled = mode == Mode.OBSERVER
 	sidebar.add_child(generate)
+	activate_ecology_button = _button(_tr("啟用此世界的自然生態", "Enable wild resources in this world"), _enable_ecology, "ActivateEcology")
+	activate_ecology_button.tooltip_text = _tr("不會移動建築、替換已配置的資源或寫入存檔。", "Does not move buildings, replace existing stockpiles, or write your save.")
+	activate_ecology_button.hide()
+	sidebar.add_child(activate_ecology_button)
+	var ecology_demo := _button(_tr("開啟生態生活示範", "Load ecology and village demo"), _start_ecology_demo, "EcologyDemo")
+	ecology_demo.tooltip_text = _tr("建立獨立示範世界，離開目前未儲存的世界；不覆寫任何存檔。", "Starts a separate demo, leaving the current unsaved world. No saved game is overwritten.")
+	sidebar.add_child(ecology_demo)
 	var demo := _button(_tr("開啟生存示範", "Load survival demo"), _start_demo, "SurvivalDemo")
 	demo.tooltip_text = _tr("建立有居民和有限資源的新世界，不覆寫存檔。", "Create a new world with residents and finite resources, without overwriting saves.")
 	sidebar.add_child(demo)
@@ -584,6 +602,11 @@ func _update_mode_controls() -> void:
 	var demo: Button = sidebar.get_node_or_null("SurvivalDemo")
 	if demo != null:
 		demo.disabled = mode == Mode.OBSERVER or not paused
+	if activate_ecology_button != null:
+		activate_ecology_button.disabled = mode == Mode.OBSERVER or not paused
+	var ecology_demo: Button = sidebar.get_node_or_null("EcologyDemo")
+	if ecology_demo != null:
+		ecology_demo.disabled = mode == Mode.OBSERVER or not paused
 	if tribes_panel != null:
 		tribes_panel.demo.disabled = mode == Mode.OBSERVER or not paused
 	if ai_panel != null:
@@ -750,12 +773,37 @@ func _reset() -> void:
 			"Enter a nonnegative integer seed, no leading zeroes (maximum 9223372036854775807).")
 		_update_readout()
 		return
-	if not world.begin_world_sized(seed, int(width_input.value), int(height_input.value)):
+	var dimensions := Vector2i(int(width_input.value), int(height_input.value))
+	var created: bool = world.begin_ecology_world(seed, dimensions.x, dimensions.y) if new_ecology_toggle.button_pressed else world.begin_world_sized(seed, dimensions.x, dimensions.y)
+	if not created:
 		message = _tr("核心拒絕此地圖尺寸。", "The core rejected those dimensions.")
 		_update_readout()
 		return
 	_after_world_change()
 	message = _tr("已建立世界。既有存檔不受影響。", "New world. Existing saves are unchanged.")
+	_update_readout()
+
+func _enable_ecology() -> void:
+	if tutorial_active or not paused or mode == Mode.OBSERVER or world.ecology_enabled():
+		return
+	if world.activate_ecology():
+		message = _tr("已啟用自然生態。既有建築、物資和存檔不受影響。", "Wild resources enabled. Existing structures, stockpiles, and saves are unchanged.")
+		_refresh()
+	else:
+		message = _tr("目前模式無法啟用自然生態。", "Wild resources cannot be enabled in this mode.")
+		_update_readout()
+
+func _start_ecology_demo() -> void:
+	if tutorial_active or mode == Mode.OBSERVER or not paused or not world.begin_ecology_demo():
+		return
+	_set_mode(Mode.OBSERVER)
+	_after_world_change()
+	var tribes: Array = ui_snapshot.get("tribes", [])
+	if not tribes.is_empty():
+		var home := Vector2i(int(tribes[0].x), int(tribes[0].y))
+		_focus_detail(home)
+		world_atlas.focus_tile(home, true, 18.0)
+	message = _tr("已開啟生態示範。按「執行」看居民採集、建屋及在工坊工作；可調高速度。", "Ecology demo ready. Press Run to watch gathering, building and work; you can speed up time.")
 	_update_readout()
 
 func _start_demo() -> void:
@@ -950,7 +998,7 @@ func _refresh() -> void:
 		overview.chinese = chinese
 		overview.redraw(world, selected, tribes, ui_snapshot.residents)
 	else:
-		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings)
+		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings, int(ui_snapshot.tick))
 		world_atlas.set_selection_overlay(selected, selection)
 		if follow_id != 0 and selected != INVALID and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
 			world_atlas.focus_tile(selected, false)
@@ -973,14 +1021,22 @@ func _update_readout() -> void:
 		region_label.text = _tr("3D 地圖 · %d × %d · 中心 %d,%d", "3D WORLD · %d × %d · CENTER %d,%d") % [
 			dimensions.x, dimensions.y, camera_tile.x, camera_tile.y]
 	state_label.text = "Tick %s   /   %s %d" % [ui_snapshot.tick, _tr("居民", "Residents"), ui_snapshot.residents.size()]
+	if activate_ecology_button != null:
+		activate_ecology_button.visible = not tutorial_active and not bool(ui_snapshot.get("ecology_enabled", false))
+		activate_ecology_button.disabled = not paused or mode == Mode.OBSERVER
 	var tile: PackedInt32Array = world.tile_info(selected.x, selected.y) if selected != INVALID else PackedInt32Array()
 	var site := _selected_site_name() if tile.size() == 4 else ""
+	var natural := ""
+	if tile.size() == 4 and not tutorial_active and bool(ui_snapshot.get("ecology_enabled", false)):
+		natural = EcologyView.describe(world.tile_ecology(selected.x, selected.y), chinese)
 	_update_footprint_overlay()
-	object_focus_button.visible = not tutorial_active and tile.size() == 4 and (tile[2] > 0 or not site.is_empty())
+	object_focus_button.visible = not tutorial_active and tile.size() == 4 and (tile[2] > 0 or not site.is_empty() or not natural.is_empty())
 	if tile.size() == 4:
 		var note := ""
 		if tile[2] > 0:
 			note = "   ·   %s %d" % [(RESOURCE_ZH if chinese else RESOURCES)[tile[2]], tile[3]]
+		if not natural.is_empty():
+			note += "   ·   " + natural
 		if not site.is_empty():
 			note += "   ·   " + site
 		pick_label.text = "%d,%d   ·   %s   ·   %s %d%s" % [
@@ -1404,6 +1460,8 @@ func _smoke() -> void:
 		failure = await ContextSpawnSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await BiomeGenerationSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await EcologySmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ObjectModelsSmoke.exercise(self)
 	if failure.is_empty():

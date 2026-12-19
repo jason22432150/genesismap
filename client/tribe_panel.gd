@@ -173,6 +173,10 @@ func _refresh() -> void:
 			if economy.get(["settlement", "warehouse", "workshop"][j], false):
 				built.append(building_labels[j])
 		var structures: String = ", ".join(built) if not built.is_empty() else app._tr("尚無建築", "No buildings")
+		var equipment: Dictionary = economy.get("equipment", {})
+		var autonomy: String = app._tr("居住 %d／%d｜工作裝備 %d｜巡守裝備 %d", "Lodging %d/%d | Work gear %d | Guard gear %d") % [
+			int(economy.get("lodging_used", 0)), int(camp.get("lodging_capacity", 0)),
+			int(equipment.get("work_kits", 0)), int(equipment.get("guard_kits", 0))]
 		var stage: String = app._tr("部落階段", "Tribal stage")
 		if economy.nation != null:
 			var nation: Dictionary = economy.nation
@@ -182,7 +186,7 @@ func _refresh() -> void:
 			var t: Dictionary = nation.territory
 			var tiles := (int(t.max_x) - int(t.min_x) + 1) * (int(t.max_y) - int(t.min_y) + 1)
 			stage = app._tr("國家｜%s｜領地 %d 格", "Nation | %s | Territory %d tiles") % [policy_name, tiles]
-		view.text = "\n".join([heading, storage, structures, stage])
+		view.text = "\n".join([heading, storage, structures, autonomy, stage])
 	var partners: Array[int] = []
 	for other: Dictionary in camps:
 		if int(other.id) != tribe_id:

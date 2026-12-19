@@ -15,7 +15,10 @@ static func exercise(app: Control) -> String:
 	app.seed_input.text = "47"
 	app.width_input.value = 64
 	app.height_input.value = 64
+	var ecology_default: bool = app.new_ecology_toggle.button_pressed
+	app.new_ecology_toggle.set_pressed_no_signal(false)
 	await UI._button(app, "Generate")
+	app.new_ecology_toggle.set_pressed_no_signal(ecology_default)
 	if world.map_size() != Vector2i(64, 64):
 		return "footprint fixture Generate"
 	if not world.edit_rect(10, 10, 38, 38, 0, 0, 0).ok or not world.edit_rect(10, 10, 38, 38, 1, 4, 0).ok:

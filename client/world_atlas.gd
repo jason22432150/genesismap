@@ -10,6 +10,8 @@ signal context_requested(tile: Vector2i, viewport_position: Vector2)
 
 const ResidentLayer = preload("res://resident_layer.gd")
 const ObjectLayer = preload("res://object_layer.gd")
+const EcologyView = preload("res://ecology_view.gd")
+const Footprints = preload("res://building_footprints.gd")
 
 const BASE_GRID := 65
 const DETAIL_EDGE := 48
@@ -71,6 +73,8 @@ var overview_builds := 0
 
 var _world: Object
 var _world_id := 0
+var _source_tick := -1
+var _source_key: Array = []
 var _revision := -1
 var _detail_revision := -1
 var _broad: MeshInstance3D
@@ -95,6 +99,7 @@ var _detail := PackedInt32Array()
 var _people: Array = []
 var _camps: Array = []
 var _buildings: Array[Dictionary] = []
+var _building_tiles: Dictionary = {}
 var _site_tiles: Dictionary = {}
 var _claims: Array[Rect2i] = []
 var _pointer := 0
@@ -218,7 +223,7 @@ func _batch(shape: PrimitiveMesh) -> MultiMesh:
 static func _top(elevation: int) -> float:
 	return elevation * 0.13 + 0.3
 
-func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: Array[Dictionary] = []) -> void:
+func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: Array[Dictionary] = [], simulation_tick: int = -1) -> void:
 	if world == null or not is_instance_valid(world) or not is_instance_valid(camera):
 		return
 	var dims: Vector2i = world.map_size()
@@ -230,9 +235,12 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 	if new_world:
 		_detail_revision = -1
 	_world = world
+	_source_tick = simulation_tick
 	_people = people
 	_camps = tribal_sites
-	_buildings = structures
+	if new_world or structures != _buildings:
+		_buildings = structures
+		_building_tiles = Footprints.index(structures)
 	world_size = dims
 	var occupied: Dictionary = {}
 	for camp: Dictionary in _camps:
@@ -251,6 +259,8 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 		_refresh_detail(true)
 		if sites_changed and detail_region.has_area():
 			_place_deposits()
+			_source_key = []
+			_sync_ecology()
 		_refresh_pieces()
 		if claims_changed:
 			_refresh_grid()
@@ -460,6 +470,7 @@ func _refresh_detail(update_live: bool) -> void:
 		near_instances = 0
 		_tiles.instance_count = 0
 		object_layer.update_deposits([], zoom)
+		_sync_ecology()
 		_detail.clear()
 		_drape.set_shader_parameter("mask_detail", false)
 		if changed:
@@ -485,6 +496,7 @@ func _refresh_detail(update_live: bool) -> void:
 				for i in 4:
 					fresh[dst + i] = cells[src + i]
 	if not changed and fresh == _detail:
+		_sync_ecology()
 		return
 	_detail = fresh
 	if changed:
@@ -495,6 +507,7 @@ func _refresh_detail(update_live: bool) -> void:
 		_drape.set_shader_parameter("mask_detail", true)
 		redraw_overlay()
 	_place_deposits()
+	_sync_ecology()
 
 func _place_tiles() -> void:
 	var target := detail_region
@@ -528,6 +541,41 @@ func _place_deposits() -> void:
 			"distance": mid.distance_squared_to(Vector2(tile)), "shared_site": _site_tiles.has(tile)})
 	object_layer.update_deposits(entries, zoom)
 
+func _sync_ecology() -> void:
+	var enabled: bool = _world.ecology_enabled()
+	var key := [_world_id, _revision, detail_region, _source_tick, enabled]
+	if key == _source_key:
+		return
+	_source_key = key
+	var entries: Array[Dictionary] = []
+	if not enabled or not detail_region.has_area():
+		object_layer.update_sources(entries, zoom)
+		return
+	# Bounded source traversal. Broad 3D terrain and 2D raster do not allocate
+	# individual living resource instances for the entire world.
+	var side: int = _world.chunk_side()
+	var chunks: Dictionary = {}
+	var middle := Vector2(detail_region.position) + Vector2(detail_region.size - Vector2i.ONE) * 0.5
+	for z in detail_region.size.y:
+		for x in detail_region.size.x:
+			var tile := detail_region.position + Vector2i(x, z)
+			@warning_ignore("integer_division")
+			var chunk := tile / side
+			if not chunks.has(chunk):
+				chunks[chunk] = _world.ecology_chunk(chunk.x, chunk.y)
+			var cells: PackedInt32Array = chunks[chunk]
+			var span := mini(side, world_size.x - chunk.x * side)
+			var index := ((tile.y % side) * span + tile.x % side) * EcologyView.STRIDE
+			if index + EcologyView.STRIDE > cells.size() or cells[index] == EcologyView.Kind.NONE:
+				continue
+			var state := EcologyView.mesh_name(cells[index], cells[index + 1], cells[index + 2])
+			if state.is_empty():
+				continue
+			var h := _top(_detail[(z * detail_region.size.x + x) * 4 + 1])
+			entries.append({"kind": state, "position": Vector3(tile.x, h, tile.y), "tile": tile,
+				"strength": cells[index + 2], "capacity": cells[index + 3], "distance": middle.distance_squared_to(Vector2(tile))})
+	object_layer.update_sources(entries, zoom)
+
 func _refresh_pieces() -> void:
 	if not _ready_for_world:
 		return
@@ -536,8 +584,14 @@ func _refresh_pieces() -> void:
 		var p := Vector2i(int(person.x), int(person.y))
 		var at := Vector2(p)
 		var chosen := int(person.id) == focused_id
-		var entry := {"resident": person, "position": Vector3(at.x + 0.07, _surface(at), at.y + 0.06),
-			"detail": detail_region.has_point(p), "focused": chosen, "distance": at.distance_squared_to(center)}
+		var indoors := _building_tiles.has(p)
+		# Buildings keep their roof silhouette while residents are inside the
+		# same cells. This never changes native positions or traversal rules.
+		if indoors and not chosen:
+			continue
+		var base := _surface(at) + (1.18 if indoors else 0.0)
+		var entry := {"resident": person, "position": Vector3(at.x + 0.07, base, at.y + 0.06),
+			"detail": not indoors and detail_region.has_point(p), "focused": chosen, "distance": at.distance_squared_to(center)}
 		if _site_tiles.has(p):
 			# Leave the center of an occupied campsite visible. This is a tiny
 			# display-only adjustment inside the same tile, not NPC movement.

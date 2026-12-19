@@ -1,7 +1,11 @@
 extends RefCounted
 ## Original, texture-free low-poly props for the existing world entities.
 ## Every model uses one opaque, lit surface, rests on Y=0 and fits one grid tile.
-const KINDS := ["camp", "settlement", "warehouse", "workshop", "food", "wood", "stone"]
+const LIVING_KINDS := ["tree", "sapling", "stump", "fruit", "fruit_bare", "wildlife"]
+const KINDS := [
+	"camp", "settlement", "warehouse", "workshop", "food", "wood", "stone",
+	"tree", "sapling", "stump", "fruit", "fruit_bare", "wildlife",
+]
 const TIMBER := Color("#79513b")
 const LIGHT_WOOD := Color("#be8d55")
 const IRON := Color("#53646d")
@@ -121,6 +125,18 @@ static func mesh_for(kind: String) -> ArrayMesh:
 			_wood(g)
 		"stone":
 			_stone(g)
+		"tree":
+			_tree(g)
+		"sapling":
+			_sapling(g, false)
+		"stump":
+			_stump(g, false)
+		"fruit":
+			_bush(g, true)
+		"fruit_bare":
+			_bush(g, false)
+		"wildlife":
+			_hare(g, false)
 	var result := g.finish(model_material())
 	_cache[kind] = result
 	return result
@@ -369,6 +385,21 @@ static func coarse_mesh_for(kind: String) -> ArrayMesh:
 			_oct(g, Vector3(-0.107, 0, -0.061), Vector3(0.219, 0.435, 0.240), Color("#768995"))
 			_oct(g, Vector3(0.194, 0, 0.104), Vector3(0.175, 0.269, 0.176), Color("#97a6a8"))
 			_oct(g, Vector3(-0.075, 0, 0.225), Vector3(0.148, 0.168, 0.129), Color("#a9aca6"))
+		"tree":
+			g.cylinder(Vector3.ZERO, Vector3(0, 0.98, 0), 0.108, 0.051, 4, Color("#795339"))
+			_oct(g, Vector3(0, 0.67, -0.048), Vector3(0.317, 0.82, 0.306), Color("#458754"))
+			_oct(g, Vector3(-0.138, 0.66, 0.102), Vector3(0.235, 0.69, 0.246), Color("#5c9d50"))
+			_oct(g, Vector3(0.158, 0.64, 0.075), Vector3(0.232, 0.62, 0.233), Color("#6e9e52"))
+		"sapling":
+			_sapling(g, true)
+		"stump":
+			_stump(g, true)
+		"fruit":
+			_coarse_bush(g, true)
+		"fruit_bare":
+			_coarse_bush(g, false)
+		"wildlife":
+			_hare(g, true)
 	var result := g.finish(model_material())
 	_coarse_cache[kind] = result
 	return result
@@ -405,3 +436,136 @@ static func _oct(g: Surface, base: Vector3, s: Vector3, tint: Color) -> void:
 		var outward := p[i] + p[j] - body * 2.0
 		g.triangle(base, p[i], p[j], tint.darkened(0.18 + i * 0.04), outward)
 		g.triangle(p[i], p[j], tip, tint.lightened(0.055 * i), outward)
+
+
+## Living scene symbols do not replace legacy authored food/wood deposits.
+## In particular, the hare denotes the native wildlife source/site only;
+## it has no animation or independent simulation state of its own.
+static func _tree(g: Surface) -> void:
+	var bark := Color("#73533a")
+	g.cylinder(Vector3.ZERO, Vector3(0, 0.196, 0), 0.113, 0.097, 7, bark)
+	g.cylinder(Vector3(0, 0.188, 0), Vector3(0.022, 1.06, -0.044), 0.097, 0.045, 7, bark)
+	for i in range(3):
+		var angle := TAU * i / 3.0 - 0.35
+		var terminal := Vector3(cos(angle) * 0.206, 0.022, sin(angle) * 0.206)
+		g.cylinder(Vector3(0, 0.092, 0), terminal, 0.066, 0.020, 4, bark.darkened(0.12))
+	g.cylinder(Vector3(0.007, 0.59, -0.01), Vector3(-0.201, 0.95, 0.112), 0.053, 0.025, 5, bark)
+	g.cylinder(Vector3(0.014, 0.66, -0.023), Vector3(0.217, 1.007, 0.065), 0.054, 0.020, 5, bark)
+	_orb(g, Vector3(0.012, 1.143, -0.044), Vector3(0.302, 0.361, 0.319), Color("#478c57"), 8, 0.30)
+	_orb(g, Vector3(-0.154, 1.043, 0.112), Vector3(0.237, 0.292, 0.236), Color("#5f9a50"), 7, 0.61)
+	_orb(g, Vector3(0.174, 1.071, 0.076), Vector3(0.228, 0.269, 0.233), Color("#749d53"), 7, 0.18)
+	_orb(g, Vector3(-0.017, 1.265, 0.105), Vector3(0.213, 0.239, 0.229), Color("#6da05a"), 7, 0.18)
+
+static func _sapling(g: Surface, coarse: bool) -> void:
+	var bark := Color("#876644")
+	g.cylinder(Vector3.ZERO, Vector3(0, 0.50, 0), 0.044, 0.022, 4 if coarse else 6, bark)
+	if coarse:
+		_oct(g, Vector3(-0.093, 0.37, 0.056), Vector3(0.150, 0.26, 0.133), Color("#6ba451"))
+		_oct(g, Vector3(0.069, 0.42, -0.043), Vector3(0.166, 0.30, 0.160), Color("#82af55"))
+		return
+	g.cylinder(Vector3(0.012, 0.25, -0.007), Vector3(-0.112, 0.484, 0.066), 0.024, 0.014, 4, bark)
+	_orb(g, Vector3(-0.093, 0.479, 0.056), Vector3(0.150, 0.133, 0.133), Color("#6ba451"), 6, 0.34)
+	_orb(g, Vector3(0.069, 0.575, -0.043), Vector3(0.166, 0.167, 0.160), Color("#82af55"), 7, 0.14)
+
+static func _stump(g: Surface, coarse: bool) -> void:
+	var bark := Color("#77543d")
+	var base_sides := 5 if coarse else 8
+	g.cylinder(Vector3.ZERO, Vector3(0, 0.245, 0), 0.193, 0.148, base_sides, bark)
+	if not coarse:
+		for i in range(4):
+			var t := TAU * i / 4.0 + 0.34
+			g.cylinder(Vector3(0, 0.086, 0), Vector3(cos(t) * 0.270, 0.022, sin(t) * 0.270),
+				0.061, 0.020, 4, bark.darkened(0.14))
+	var top := Vector3(0, 0.248, 0)
+	g.disk(top, Vector3.UP, 0.143, base_sides, Color("#d5aa74"))
+	g.disk(top + Vector3.UP * 0.004, Vector3.UP, 0.101, base_sides, Color("#a97851"))
+	g.disk(top + Vector3.UP * 0.007, Vector3.UP, 0.078, base_sides, Color("#edbe81"))
+	g.disk(top + Vector3.UP * 0.010, Vector3.UP, 0.043, base_sides, Color("#b88757"))
+
+static func _bush(g: Surface, bearing: bool) -> void:
+	var bark := Color("#886044")
+	g.cylinder(Vector3.ZERO, Vector3(0, 0.116, 0), 0.064, 0.055, 5, bark)
+	g.cylinder(Vector3(0, 0.093, 0), Vector3(-0.118, 0.302, 0.077), 0.050, 0.027, 5, bark)
+	g.cylinder(Vector3(0, 0.099, 0.02), Vector3(0.139, 0.307, -0.062), 0.047, 0.025, 5, bark)
+	g.cylinder(Vector3(0, 0.104, 0), Vector3(0.021, 0.344, 0.123), 0.045, 0.019, 5, bark)
+	var central := Color("#447c51") if bearing else Color("#638457")
+	var edge := Color("#618f49") if bearing else Color("#759254")
+	var small := 1.0 if bearing else 0.69
+	_orb(g, Vector3(-0.141, 0.297 * small, 0.095), Vector3(0.208, 0.219, 0.224) * small, central, 7, 0.25)
+	_orb(g, Vector3(0.131, 0.319 * small, -0.094), Vector3(0.217, 0.229, 0.219) * small, edge, 7, 0.65)
+	_orb(g, Vector3(0.089, 0.292 * small, 0.151), Vector3(0.219, 0.181, 0.196) * small, central.lightened(0.13), 7, 0.42)
+	if not bearing:
+		return
+	var palette := [Color("#f67645"), Color("#cb4532"), Color("#f0a645")]
+	var at := [
+		Vector3(-0.26, 0.392, 0.191), Vector3(-0.12, 0.508, 0.116),
+		Vector3(-0.108, 0.374, 0.298), Vector3(0.126, 0.526, -0.062),
+		Vector3(0.289, 0.422, -0.057), Vector3(0.113, 0.448, 0.219),
+		Vector3(0.248, 0.351, 0.240), Vector3(0.004, 0.347, 0.310),
+	]
+	for i in at.size():
+		var center: Vector3 = at[i]
+		_orb(g, center, Vector3(0.054, 0.059, 0.051), palette[i % palette.size()], 5, float(i) * 0.44)
+
+static func _coarse_bush(g: Surface, bearing: bool) -> void:
+	var bark := Color("#886044")
+	g.cylinder(Vector3.ZERO, Vector3(0, 0.30, 0), 0.061, 0.032, 4, bark)
+	var size := 1.0 if bearing else 0.73
+	var green := Color("#508356") if bearing else Color("#78915d")
+	_oct(g, Vector3(-0.114, 0.081, 0.067), Vector3(0.242, 0.434, 0.225) * size, green)
+	_oct(g, Vector3(0.135, 0.089, 0.043), Vector3(0.221, 0.479, 0.264) * size, green.lightened(0.12))
+	if not bearing:
+		return
+	_oct(g, Vector3(-0.182, 0.37, 0.124), Vector3(0.090, 0.152, 0.088), Color("#f37d4c"))
+	_oct(g, Vector3(0.197, 0.455, 0.096), Vector3(0.082, 0.151, 0.081), Color("#f3aa52"))
+	_oct(g, Vector3(0.081, 0.295, 0.229), Vector3(0.086, 0.141, 0.087), Color("#d4563a"))
+
+static func _hare(g: Surface, coarse: bool) -> void:
+	var coat := Color("#ba9563")
+	var head := Color("#d4ae80")
+	var pale := Color("#e8d6b5")
+	if coarse:
+		_oct(g, Vector3(0, 0, -0.096), Vector3(0.222, 0.386, 0.242), coat)
+		_oct(g, Vector3(0, 0.24, 0.148), Vector3(0.136, 0.220, 0.141), head)
+		_oct(g, Vector3(0, 0.154, -0.319), Vector3(0.073, 0.115, 0.086), pale)
+	else:
+		_orb(g, Vector3(0, 0.188, -0.096), Vector3(0.213, 0.188, 0.232), coat, 8, 0.37)
+		_orb(g, Vector3(0, 0.356, 0.144), Vector3(0.14, 0.124, 0.128), head, 7, 0.59)
+		_orb(g, Vector3(0, 0.219, -0.324), Vector3(0.077, 0.076, 0.092), pale, 6, 0.36)
+		_orb(g, Vector3(0, 0.30, 0.242), Vector3(0.089, 0.061, 0.063), pale, 6, 0.32)
+		for side: float in [-1.0, 1.0]:
+			_orb(g, Vector3(side * 0.141, 0.070, -0.107), Vector3(0.101, 0.070, 0.155), coat.darkened(0.12), 6, 0.31)
+			_orb(g, Vector3(side * 0.079, 0.05, 0.174), Vector3(0.052, 0.050, 0.081), pale.darkened(0.16), 5, 0.36)
+			g.box(Vector3(side * 0.097 - 0.020, 0.369, 0.236), Vector3(side * 0.097 + 0.020, 0.400, 0.257), Color("#322b28"))
+		g.triangle(Vector3(-0.023, 0.322, 0.304), Vector3(0.023, 0.322, 0.304), Vector3(0, 0.301, 0.308), Color("#784e4c"), Vector3.BACK)
+	for side: float in [-1.0, 1.0]:
+		_hare_ear(g, side, coarse, head)
+
+static func _hare_ear(g: Surface, side: float, coarse: bool, tone: Color) -> void:
+	var a := Vector3(side * 0.034, 0.413, 0.17)
+	var b := Vector3(side * 0.105, 0.412, 0.167)
+	var c := Vector3(side * 0.158, 0.775 - (0.052 if side < 0 else 0), 0.064)
+	var back := Vector3(0, 0, -0.046)
+	g.triangle(a, b, c, tone, Vector3.BACK)
+	g.triangle(a + back, b + back, c + back, tone.darkened(0.20), Vector3.FORWARD)
+	g.quad(a, b, b + back, a + back, tone.darkened(0.16), Vector3.DOWN)
+	g.quad(a, c, c + back, a + back, tone.darkened(0.06), Vector3.LEFT * side)
+	g.quad(b, c, c + back, b + back, tone.lightened(0.07), Vector3.RIGHT * side)
+	var lift := Vector3.BACK * 0.003
+	g.triangle(a.lerp(c, 0.18) + lift, b.lerp(c, 0.18) + lift, c.lerp(a, 0.12) + lift,
+		Color("#d79a87") if coarse else Color("#edb49d"), Vector3.BACK)
+
+static func _orb(g: Surface, center: Vector3, radius: Vector3, dye: Color, sides: int, turn: float) -> void:
+	for i in sides:
+		var a := TAU * i / sides + turn
+		var b := TAU * (i + 1) / sides + turn
+		var u := Vector3(cos(a) * radius.x, 0, sin(a) * radius.z)
+		var v := Vector3(cos(b) * radius.x, 0, sin(b) * radius.z)
+		var low_a := center + u * 0.78 - Vector3.UP * radius.y * 0.48
+		var low_b := center + v * 0.78 - Vector3.UP * radius.y * 0.48
+		var high_a := center + u + Vector3.UP * radius.y * 0.25
+		var high_b := center + v + Vector3.UP * radius.y * 0.25
+		var shade := dye.darkened(0.05 + 0.035 * (i % 3))
+		g.triangle(center - Vector3.UP * radius.y, low_a, low_b, shade.darkened(0.18), Vector3.DOWN)
+		g.quad(low_a, low_b, high_b, high_a, shade, u + v)
+		g.triangle(high_a, high_b, center + Vector3.UP * radius.y, shade.lightened(0.13 + 0.04 * (i % 3)), Vector3.UP)

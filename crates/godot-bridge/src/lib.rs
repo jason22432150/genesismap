@@ -3,10 +3,10 @@ mod ai_runtime;
 
 use ai_runtime::AiRuntime;
 use genesis_core::{
-    Building, Capability, Command, Commodity, Deposit, DiplomaticAction, DiplomaticKind, EditArea,
-    EditOperation, EditOutcome, Event, MapEdit, NationPolicy, Rect, Resource, Role, Simulation,
-    Snapshot, Species, Terrain, Tile, TribeAction, CHUNK_SIDE, MAX_BRUSH_RADIUS,
-    MAX_DEPOSIT_AMOUNT, MAX_ELEVATION, MIN_ELEVATION,
+    Building, Capability, Command, Commodity, Deposit, DiplomaticAction, DiplomaticKind,
+    EcologyKind, EcologyStage, EcologyView, EditArea, EditOperation, EditOutcome, Event, MapEdit,
+    NationPolicy, Rect, Resource, Role, Simulation, Snapshot, Species, Terrain, Tile, TribeAction,
+    CHUNK_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT, MAX_ELEVATION, MIN_ELEVATION,
 };
 use genesis_storage::Slot;
 use godot::prelude::*;
@@ -517,6 +517,31 @@ fn operation(code: i64, value: i64, amount: i64) -> Result<EditOperation, &'stat
     }
 }
 
+fn ecology_codes(source: Option<EcologyView>) -> [i32; 5] {
+    let Some(source) = source else {
+        return [0; 5];
+    };
+    let kind = match source.kind {
+        EcologyKind::Tree => 1,
+        EcologyKind::Fruit => 2,
+        EcologyKind::Wildlife => 3,
+        EcologyKind::Stone => 4,
+    };
+    let stage = match source.stage {
+        EcologyStage::Growing => 0,
+        EcologyStage::Available => 1,
+        EcologyStage::Recovering => 2,
+        EcologyStage::Spent => 3,
+    };
+    [
+        kind,
+        stage,
+        i32::from(source.available),
+        i32::from(source.capacity),
+        i32::try_from(source.ticks_until_change).unwrap_or(i32::MAX),
+    ]
+}
+
 fn building_kind(code: i64) -> Option<Building> {
     match code {
         0 => Some(Building::Settlement),
@@ -660,6 +685,66 @@ impl GenesisWorld {
         let Ok(sim) = Simulation::with_dimensions(seed, width, height) else {
             return false;
         };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_ecology_world(&mut self, seed: i64, width: i64, height: i64) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let (Ok(seed), Ok(width), Ok(height)) = (
+            u64::try_from(seed),
+            u32::try_from(width),
+            u32::try_from(height),
+        ) else {
+            return false;
+        };
+        let Ok(sim) = Simulation::with_ecology(seed, width, height) else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn ecology_enabled(&self) -> bool {
+        self.sim.ecology_enabled()
+    }
+
+    #[func]
+    fn activate_ecology(&mut self) -> bool {
+        self.session.allows_io()
+            && self.mode.allows(Capability::ManageWorld)
+            && self.sim.enable_ecology()
+    }
+
+    /// Normal seeded ecology, with only a starter camp; all later facilities
+    /// and virtual equipment must come from the ordinary simulation.
+    #[func]
+    fn begin_ecology_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let Ok(mut sim) = Simulation::with_ecology(24, 96, 96) else {
+            return false;
+        };
+        if sim
+            .queue(Command::FoundTribe {
+                species: Species::Human,
+                count: 6,
+                x: 47,
+                y: 15,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        sim.step();
+        if sim.tribes().is_empty() {
+            return false;
+        }
         self.replace_world(sim);
         true
     }
@@ -1146,6 +1231,7 @@ impl GenesisWorld {
                 serde_json::json!({
                     "id": t.id, "x": t.x, "y": t.y, "species": t.species,
                     "members": counts.get(&t.id).copied().unwrap_or(0),
+                    "lodging_capacity": t.economy.lodging_capacity(),
                     "economy": t.economy,
                 })
             })
@@ -1169,6 +1255,7 @@ impl GenesisWorld {
             "tribes": tribes,
             "relations": self.sim.relations(),
             "combat_enabled": self.sim.combat_enabled(),
+            "ecology_enabled": self.sim.ecology_enabled(),
         });
         GString::from(view.to_string().as_str())
     }
@@ -1194,6 +1281,34 @@ impl GenesisWorld {
             .tile_chunk(cx, cy)
             .into_iter()
             .flat_map(tile_codes)
+            .collect();
+        PackedInt32Array::from(codes.as_slice())
+    }
+
+    #[func]
+    fn tile_ecology(&self, x: i64, y: i64) -> PackedInt32Array {
+        let (Ok(x), Ok(y)) = (coord(x), coord(y)) else {
+            return PackedInt32Array::new();
+        };
+        self.sim
+            .ecology_at(x, y)
+            .map(|source| PackedInt32Array::from(ecology_codes(Some(source)).as_slice()))
+            .unwrap_or_default()
+    }
+
+    #[func]
+    fn ecology_chunk(&self, cx: i64, cy: i64) -> PackedInt32Array {
+        let (Ok(cx), Ok(cy)) = (coord(cx), coord(cy)) else {
+            return PackedInt32Array::new();
+        };
+        if !self.sim.ecology_enabled() {
+            return PackedInt32Array::new();
+        }
+        let codes: Vec<i32> = self
+            .sim
+            .ecology_chunk(cx, cy)
+            .into_iter()
+            .flat_map(ecology_codes)
             .collect();
         PackedInt32Array::from(codes.as_slice())
     }

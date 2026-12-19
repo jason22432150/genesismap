@@ -209,8 +209,15 @@ def main():
             "## 建築占地與舊存檔\n\n"
             "- 上帝模式 → 部落與國家 → 建築，點選建築左上角（地圖座標往東與往南增長），再送出。"
             "聚落、工坊 2×2，倉庫 2×1，營地與資源仍是 1×1。可點占地內任一格，按「近看物件」。\n"
-            "- 舊建築不會搬動。此版本新增 v8 快照；若要回舊預覽，請先備份 Windows 的 `%APPDATA%\\GenesisMap`，"
-            "以免舊版無法讀取新寫入的手動存檔或自動存檔。\n",
+            "- 舊建築不會搬動。多格占地自 v8 起記錄；若要回舊預覽，請先備份 Windows 的 `%APPDATA%\\GenesisMap`，"
+            "以免舊版無法讀取新寫入的手動存檔或自動存檔。\n\n"
+            "## 有限生態與居民自治\n\n"
+            "- 新世界預設有可採完的自然樹、野果及野生動物棲地；耗盡後按遊戲步數慢慢恢復。"
+            "顯示的動物代表棲地資源，還不是會四處移動的個體。3D 拉近、點地塊查看剩餘份數。\n"
+            "- 可切地圖編輯或上帝模式開啟「生態生活示範」，再按執行觀察自主採集、建住所和工作。"
+            "裝備只是有限的遊戲庫存，可在「部落與國家」查看。"
+            "舊世界保持原樣，可暫停後在「世界與存檔」手動啟用自然生態。\n"
+            "- 此版新寫入的存檔為 v9；回舊版前備份手動與自動存檔。\n",
             encoding="utf-8",
         )
         save_env = safe_env(tmp / "saves")
@@ -247,7 +254,8 @@ def main():
                "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
                "GENESIS_RESIDENT_MODELS_UI_OK", "GENESIS_TILE_SELECTION_UI_OK",
                "GENESIS_CONTEXT_SPAWN_UI_OK", "GENESIS_BIOME_GENERATION_UI_OK",
-               "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK"])
+               "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK",
+               "GENESIS_RENEWABLE_ECOLOGY_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )
