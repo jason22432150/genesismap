@@ -199,7 +199,10 @@ def main():
             "- 預設是 2D 全圖。按「查看細節」看整個 3D 世界；在 2D 雙擊或向上滾動可直接定位。\n"
             "- 在 3D 按住中鍵或右鍵拖曳可平移；在觀察者、上帝或檢視工具也能用左鍵拖曳。"
             "使用編輯工具時，左鍵仍用於原本的選取或編輯。\n"
-            "- 在 3D 滾動滾輪會以游標位置縮放；按「全覽 3D」重設全景，按「顯示全圖」返回 2D。\n",
+            "- 在 3D 滾動滾輪會以游標位置縮放；按「全覽 3D」重設全景，按「顯示全圖」返回 2D。\n\n"
+            "## 看居民\n\n"
+            "- 按「查看細節」後，用滾輪拉近居民；或從左側「居民追蹤」選一位，直接拉近到對方。\n"
+            "- 四種族近看有不同輪廓，遠看是簡化標記；金色環標出目前追蹤的居民。\n",
             encoding="utf-8",
         )
         save_env = safe_env(tmp / "saves")
@@ -233,7 +236,8 @@ def main():
         unpacked = verify / slug
         start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
               ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK",
-               "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK"])
+               "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
+               "GENESIS_RESIDENT_MODELS_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

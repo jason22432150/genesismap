@@ -4,6 +4,8 @@ signal picked(pos: Vector2i)
 signal dragged(pos: Vector2i)
 signal released(pos: Vector2i)
 
+const ResidentLayer = preload("res://resident_layer.gd")
+
 const EDGE := 16
 const FLOOR := -4.5
 const WIDTH := 0.988
@@ -23,7 +25,7 @@ var viewport: SubViewport
 var camera: Camera3D
 var tiles: MultiMesh
 var deposits: MultiMesh
-var residents: MultiMesh
+var resident_layer: ResidentLayer
 var camps: MultiMesh
 var lines: ImmediateMesh
 var tile_data: Array[PackedInt32Array] = []
@@ -62,12 +64,9 @@ func _ready() -> void:
 	resource.bottom_radius = 0.25
 	resource.height = 0.44
 	deposits = _batch(resource, true)
-	var pawn := SphereMesh.new()
-	pawn.radius = 0.21
-	pawn.height = 0.44
-	pawn.radial_segments = 8
-	pawn.rings = 4
-	residents = _batch(pawn, true)
+	resident_layer = ResidentLayer.new()
+	resident_layer.name = "PracticeResidentModels"
+	viewport.add_child(resident_layer)
 	var camp := CylinderMesh.new()
 	camp.radial_segments = 4
 	camp.top_radius = 0.03
@@ -157,21 +156,16 @@ func redraw(world: Object, origin: Vector2i, people: Array, tribal_sites: Array 
 		var b := Basis().scaled(Vector3.ONE * scale)
 		deposits.set_instance_transform(instance, Transform3D(b, Vector3(p.x, top(cell[1]) + 0.22 * scale, p.y)))
 		deposits.set_instance_color(instance, DEPOSIT_TINT[cell[2]])
-	var visible: Array[Vector3] = []
-	var followed_index := -1
+	var residents: Array[Dictionary] = []
 	for person: Dictionary in people:
 		var p := Vector2i(int(person.x), int(person.y)) - region
 		if Rect2i(0, 0, EDGE, EDGE).has_point(p):
 			var cell := tile_data[p.y * EDGE + p.x]
 			if not cell.is_empty():
-				if int(person.id) == focused_id:
-					followed_index = visible.size()
-				visible.append(Vector3(p.x + 0.22, top(cell[1]) + 0.21, p.y + 0.18))
-	residents.instance_count = visible.size()
-	for i in visible.size():
-		var b := Basis().scaled(Vector3.ONE * (1.45 if i == followed_index else 1.0))
-		residents.set_instance_transform(i, Transform3D(b, visible[i]))
-		residents.set_instance_color(i, Color("#f8f1a2") if i == followed_index else Color("#efab6b"))
+				var chosen := int(person.id) == focused_id
+				residents.append({"resident": person, "position": Vector3(p.x + 0.07, top(cell[1]), p.y + 0.06),
+					"detail": true, "focused": chosen, "distance": Vector2(p - Vector2i(8, 8)).length_squared()})
+	resident_layer.update_residents(residents, zoom)
 	var camp_spots: Array[Vector3] = []
 	var camp_colors: Array[Color] = []
 	claims.clear()

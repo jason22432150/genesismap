@@ -7,6 +7,8 @@ signal dragged(pos: Vector2i)
 signal released(pos: Vector2i)
 signal panned()
 
+const ResidentLayer = preload("res://resident_layer.gd")
+
 const BASE_GRID := 65
 const DETAIL_EDGE := 48
 const DETAIL_STEP := 8
@@ -28,7 +30,7 @@ var focused_id := 0
 var show_grid := true
 var viewport: SubViewport
 var camera: Camera3D
-var residents: MultiMesh
+var resident_layer: ResidentLayer
 var camps: MultiMesh
 var turn := 0
 var zoom := 26.0
@@ -51,7 +53,6 @@ var _drape: ShaderMaterial
 var _texture: ImageTexture
 var _tiles: MultiMesh
 var _deposits: MultiMesh
-var _people_marks: MultiMesh
 var _camp_marks: MultiMesh
 var _lines: ImmediateMesh
 var _grid_material: StandardMaterial3D
@@ -132,13 +133,9 @@ void fragment() {
 	deposit.bottom_radius = 0.26
 	deposit.height = 0.44
 	_deposits = _batch(deposit)
-	var pawn := SphereMesh.new()
-	pawn.radius = 0.22
-	pawn.height = 0.44
-	pawn.radial_segments = 8
-	pawn.rings = 4
-	_people_marks = _batch(pawn)
-	residents = _people_marks
+	resident_layer = ResidentLayer.new()
+	resident_layer.name = "ResidentModels"
+	viewport.add_child(resident_layer)
 	var camp := CylinderMesh.new()
 	camp.radial_segments = 4
 	camp.top_radius = 0.05
@@ -330,12 +327,12 @@ func _handle_resize() -> void:
 func _limit_center() -> void:
 	center = center.clamp(Vector2.ZERO, Vector2(world_size - Vector2i.ONE))
 
-func focus_tile(p: Vector2i, close: bool = true) -> void:
+func focus_tile(p: Vector2i, close: bool = true, close_zoom: float = START_DETAIL_ZOOM) -> void:
 	_fit_mode = false
 	center = Vector2(p)
 	_limit_center()
 	if close:
-		zoom = minf(zoom, START_DETAIL_ZOOM)
+		zoom = minf(zoom, close_zoom)
 	_pose()
 	_refresh_detail(false)
 	_refresh_pieces()
@@ -471,20 +468,14 @@ func _place_deposits() -> void:
 func _refresh_pieces() -> void:
 	if not _ready_for_world:
 		return
-	var close: Array[Dictionary] = []
+	var residents: Array[Dictionary] = []
 	for person: Dictionary in _people:
 		var p := Vector2i(int(person.x), int(person.y))
-		if detail_region.has_point(p) or int(person.id) == focused_id:
-			close.append(person)
-	_people_marks.instance_count = close.size()
-	for i in close.size():
-		var person := close[i]
-		var p := Vector2i(int(person.x), int(person.y))
+		var at := Vector2(p)
 		var chosen := int(person.id) == focused_id
-		var scale := (1.48 if chosen else 1.0) * maxf(1.0, zoom / 55.0)
-		var y := _surface(Vector2(p)) + scale * 0.23
-		_people_marks.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * scale), Vector3(p.x + 0.17, y, p.y + 0.16)))
-		_people_marks.set_instance_color(i, Color("#fff1a1") if chosen else Color("#efab6b"))
+		residents.append({"resident": person, "position": Vector3(at.x + 0.07, _surface(at), at.y + 0.06),
+			"detail": detail_region.has_point(p), "focused": chosen, "distance": at.distance_squared_to(center)})
+	resident_layer.update_residents(residents, zoom)
 	_camp_marks.instance_count = _camps.size()
 	for i in _camps.size():
 		var camp: Dictionary = _camps[i]
