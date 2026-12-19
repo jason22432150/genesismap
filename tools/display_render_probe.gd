@@ -66,10 +66,18 @@ func _run() -> void:
 		return
 	var app: Control = load("res://main.tscn").instantiate()
 	app.display_preferences_override = setting
+	app.hud_preferences_override = folder.path_join("typography-fixture.cfg")
 	app.tutorial_preferences_override = folder.path_join("tutorial-fixture.cfg")
 	root.add_child(app)
 	await _render()
 	app.tutorial_panel.hide()
+	# The default Auto may intentionally use compact typography in fullscreen.
+	# Pin Standard for this separate render-size test and verify it survives restart.
+	if args[1] == "apply":
+		app._set_hud_text_size_policy("standard")
+	if app.hud_text_size_policy != "standard" or app.hud_large_text:
+		_fail("explicit independent standard typography was not restored")
+		return
 	app._set_mode(app.Mode.EDITOR)
 	var world: Object = app.world
 	if not world.begin_world_sized(19, 64, 64) or not world.edit_rect(20, 20, 42, 42, 0, 0, 0).ok or not world.edit_rect(20, 20, 42, 42, 1, 4, 0).ok:

@@ -148,3 +148,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 此草稿的精確 Foundation CI 要求 `GENESIS_ARTICULATED_RESIDENTS_UI_OK` 與 `GENESIS_NATIVE_DISPLAY_UI_OK` 同時通過，且不跳過既有回歸。未合併、部署或發行，不宣稱實體裝置 FPS。
 - R02：獨立解壓啟動在 R01 抓到打包清單未納入 Godot 動作著色器。僅補納入已追蹤的 `.gdshader` 遊戲素材，並加入「同收 shader、不同收世界存檔和本機偏好」回歸；R01 不交付。
 - R03：Windows R02 的原生主場景已通過；打包測試在短名暫存路徑與完整路徑比較時拒絕。複製資源時先正規化工作區和檔案路徑，回歸同時檢查非正規化來源；不改遊戲內容。
+
+## P06-T16 全螢幕介面字級
+
+- 基準：[居民動作與原生顯示草稿 #18](https://github.com/jason22432150/genesismap/pull/18) HEAD `0901eb6`，Foundation #25 四平台通過。依使用者試玩回饋，調整全螢幕的文字，而不是解析度。
+- 全螢幕自動字級稍微縮小，普通視窗不變；可明確選標準／精簡，原本的大字偏好優先。只改顯示文字，不改視窗模式、解析度、地圖操作、模擬或 v9 存檔。見[設定與驗收](FULLSCREEN-TYPOGRAPHY.md)。
+- 來源與解壓後實際主場景都要印出 `GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK`；特定提交的 CI、預覽包及有圖形環境的驗收以草稿證據為準。未合併、部署或正式發行，不宣稱實體裝置驗收。
