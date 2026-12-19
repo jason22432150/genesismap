@@ -17,6 +17,7 @@ var zoom := 26.0
 var show_grid := true
 var selection := Rect2i()
 var point := Vector2i(-1, -1)
+var focused_id := 0
 var viewport: SubViewport
 var camera: Camera3D
 var tiles: MultiMesh
@@ -64,7 +65,7 @@ func _ready() -> void:
 	pawn.height = 0.44
 	pawn.radial_segments = 8
 	pawn.rings = 4
-	residents = _batch(pawn, false, Color("#ffe09a"))
+	residents = _batch(pawn, true)
 	lines = ImmediateMesh.new()
 	var overlay := MeshInstance3D.new()
 	overlay.mesh = lines
@@ -149,15 +150,20 @@ func redraw(world: Object, origin: Vector2i, people: Array) -> void:
 		deposits.set_instance_transform(instance, Transform3D(b, Vector3(p.x, top(cell[1]) + 0.22 * scale, p.y)))
 		deposits.set_instance_color(instance, DEPOSIT_TINT[cell[2]])
 	var visible: Array[Vector3] = []
+	var followed_index := -1
 	for person: Dictionary in people:
 		var p := Vector2i(int(person.x), int(person.y)) - region
 		if Rect2i(0, 0, EDGE, EDGE).has_point(p):
 			var cell := tile_data[p.y * EDGE + p.x]
 			if not cell.is_empty():
+				if int(person.id) == focused_id:
+					followed_index = visible.size()
 				visible.append(Vector3(p.x + 0.22, top(cell[1]) + 0.21, p.y + 0.18))
 	residents.instance_count = visible.size()
 	for i in visible.size():
-		residents.set_instance_transform(i, Transform3D(Basis(), visible[i]))
+		var b := Basis().scaled(Vector3.ONE * (1.45 if i == followed_index else 1.0))
+		residents.set_instance_transform(i, Transform3D(b, visible[i]))
+		residents.set_instance_color(i, Color("#f8f1a2") if i == followed_index else Color("#efab6b"))
 	redraw_overlay()
 
 func _cell_position(index: int) -> Vector2i:

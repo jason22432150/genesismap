@@ -18,7 +18,7 @@ func _run() -> void:
 	var path := args[1]
 	if args[0] == "write":
 		# NEVER update a pre-existing database, even if this script is called by hand.
-		if FileAccess.file_exists(path) or not world.begin_world_sized(1729, 65, 70):
+		if FileAccess.file_exists(path) or not world.set_player_mode(1) or not world.begin_world_sized(1729, 65, 70):
 			_fail("expected fresh probe database and 65x70 world")
 			return
 		var one: Dictionary = world.edit_brush(31, 32, 0, 1, 3, 0)
@@ -27,10 +27,12 @@ func _run() -> void:
 			return
 		var two: Dictionary = world.edit_brush(31, 32, 0, 1, 5, 0)
 		var res: Dictionary = world.deposit_brush(32, 32, 0, 2, 37, 100)
-		if not two.ok or not res.ok or not world.queue_resident(3):
+		if not two.ok or not res.ok or not world.set_player_mode(2) or not world.queue_resident(3):
 			_fail("second generation edits")
 			return
-		world.advance()
+		if world.advance_ticks(1) != 1:
+			_fail("advance one tick")
+			return
 		if not world.write_save(path).is_empty():
 			_fail("second save")
 			return

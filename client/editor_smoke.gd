@@ -48,7 +48,16 @@ static func _choose(app: Control, index: int) -> void:
 static func _see(app: Control, p: Vector2i, field: int) -> int:
 	return app.world.tile_info(p.x, p.y)[field]
 
+static func _mode(app: Control, index: int) -> void:
+	app.mode_select.select(index)
+	app.mode_select.item_selected.emit(index)
+	await app.get_tree().process_frame
+
 static func exercise(app: Control) -> String:
+	# The native bridge rejects observer mutations, independently of the UI.
+	if app.mode != 0 or app.world.edit_brush(0, 0, 0, 0, 2, 0).ok or app.world.queue_resident(0):
+		return "observer authorizes a mutation"
+	await _mode(app, 1)
 	var world: Object = app.world
 	# Last chunk covers a clipped edge. Use the actual Generate button and an
 	# explicit flat training area so ray picking is stable on all platforms.
@@ -137,11 +146,51 @@ static func exercise(app: Control) -> String:
 	await _button(app, "Previous")
 	if app.world.snapshot_json() != before:
 		return "previous archive"
-	if app.world.queue_paint(-1, 0, 0) or app.world.queue_resident(99):
-		return "accepted invalid command"
-	if not app.world.queue_resident(2):
-		return "valid simulation command rejected"
-	app._step()
-	if app.ui_snapshot.tick != "1" or app.ui_snapshot.residents.size() != 1:
-		return "existing simulation step regressed"
+	if app.world.queue_resident(2) or app.world.advance_ticks(1) != 0:
+		return "editor authorizes spawn or advancement"
 	return ""
+
+static func survival(app: Control) -> String:
+	await _mode(app, 2)
+	var p := Vector2i(4, 4)
+	_click(app, p)
+	await _button(app, "Spawn")
+	if app.ui_snapshot.tick != "1" or app.ui_snapshot.residents.size() != 1:
+		return "God mode did not process actual spawn click"
+	if app.follow_id == 0 or not app.resident_details.text.contains("Hunger"):
+		return "resident follow or translated needs readout"
+	await _mode(app, 1)
+	await _button(app, "SurvivalDemo")
+	if app.mode != 0 or not app.paused or app.ui_snapshot.residents.size() < 4:
+		return "sample scenario did not open paused in observer mode"
+	var initial := int(app.ui_snapshot.tick)
+	var first: Dictionary = app.ui_snapshot.residents[0]
+	app.resident_select.select(1)
+	app.resident_select.item_selected.emit(1)
+	if int(first.id) != app.follow_id:
+		return "observer could not follow resident"
+	await _button(app, "Step")
+	if int(app.ui_snapshot.tick) != initial + 1:
+		return "single-step button did not advance exactly one tick"
+	app.speed_select.select(3)
+	app.speed_select.item_selected.emit(3)
+	await _button(app, "RunPause")
+	for i in range(5):
+		if int(app.ui_snapshot.tick) >= initial + 9:
+			break
+		await app.get_tree().create_timer(0.12).timeout
+	if app.paused or int(app.ui_snapshot.tick) < initial + 9:
+		return "8× run button did not drive native ticks"
+	await _button(app, "RunPause")
+	var stopped := int(app.ui_snapshot.tick)
+	await app.get_tree().create_timer(0.18).timeout
+	if not app.paused or int(app.ui_snapshot.tick) != stopped:
+		return "pause did not hold world tick"
+	if app.atlas.focused_id != app.follow_id or not app.resident_details.text.contains("Health"):
+		return "inspector lost the tracked resident"
+	for person: Dictionary in app.ui_snapshot.residents:
+		if int(person.id) == app.follow_id:
+			var live := Vector2i(int(person.x), int(person.y))
+			if app.selected == live and app.atlas.residents.instance_count > 0 and person.age_ticks > first.age_ticks:
+				return ""
+	return "live resident view did not match the advancing Rust core"

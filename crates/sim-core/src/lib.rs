@@ -1,6 +1,13 @@
 //! The only authority over world state. No clock, renderer, network or filesystem
 //! access in this library. One call to step advances one logical tick.
+mod authority;
+mod behavior;
+mod life;
 mod map;
+
+pub use authority::{Capability, Role};
+pub use behavior::Navigation;
+pub use life::{Activity, DeathCause, MAX_CARRIED_FOOD, NEED_MAX};
 
 use hecs::World;
 pub use map::{
@@ -12,11 +19,13 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 2;
+pub const SNAPSHOT_VERSION: u32 = 3;
+// Largest integer represented exactly by the JSON/Godot view as well as by Rust.
+const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
 pub const TICKS_PER_SECOND: u32 = 10;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Species {
     Human,
@@ -33,12 +42,21 @@ pub struct Resident {
     pub species: Species,
     pub x: u32,
     pub y: u32,
+    pub age_ticks: u32,
+    pub hunger: u16,
+    pub energy: u16,
+    pub health: u16,
+    pub reproduction_cooldown: u16,
+    pub food: u16,
+    pub activity: Activity,
+    pub nav: Navigation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Spawn { species: Species },
+    SpawnAt { species: Species, x: u32, y: u32 },
     Paint { x: u32, y: u32, terrain: Terrain },
 }
 
@@ -47,6 +65,8 @@ pub enum Command {
 pub enum Rejection {
     PopulationLimit,
     OutsideMap,
+    Impassable,
+    IdExhausted,
     MapOverrideLimit,
     TickExhausted,
 }
@@ -54,9 +74,44 @@ pub enum Rejection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EventKind {
-    Spawned { id: u64 },
-    Painted { x: u32, y: u32, terrain: Terrain },
-    Rejected { reason: Rejection },
+    Spawned {
+        id: u64,
+    },
+    Born {
+        id: u64,
+        parent: u64,
+        other_parent: u64,
+    },
+    Died {
+        id: u64,
+        cause: DeathCause,
+    },
+    Moved {
+        id: u64,
+        x: u32,
+        y: u32,
+    },
+    Gathered {
+        id: u64,
+        x: u32,
+        y: u32,
+        resource: Resource,
+        amount: u16,
+    },
+    Ate {
+        id: u64,
+    },
+    Rested {
+        id: u64,
+    },
+    Painted {
+        x: u32,
+        y: u32,
+        terrain: Terrain,
+    },
+    Rejected {
+        reason: Rejection,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,17 +124,88 @@ pub struct Event {
 /// The wire format for this prototype; never serialize hecs entities or hash
 /// table iteration order. Future format changes require a new schema version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SnapshotWire")]
 pub struct Snapshot {
     pub version: u32,
     pub seed: u64,
     pub tick: u64,
     pub rng_state: u64,
+    pub next_resident_id: u64,
     pub width: u32,
     pub height: u32,
     pub entities: Vec<Resident>,
     pub edits: Vec<TileEdit>,
     pub pending: Vec<Command>,
+}
+
+/// Deserialize older snapshots only through the closed legacy shape. A v3
+/// document with missing physiology or mixing v2/v3 records is rejected.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotWire {
+    version: u32,
+    seed: u64,
+    tick: u64,
+    rng_state: u64,
+    next_resident_id: Option<u64>,
+    width: u32,
+    height: u32,
+    entities: Vec<ResidentWire>,
+    edits: Vec<TileEdit>,
+    pending: Vec<Command>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ResidentWire {
+    Current(Resident),
+    Legacy(LegacyResident),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyResident {
+    id: u64,
+    species: Species,
+    x: u32,
+    y: u32,
+}
+
+impl TryFrom<SnapshotWire> for Snapshot {
+    type Error = &'static str;
+
+    fn try_from(wire: SnapshotWire) -> Result<Self, Self::Error> {
+        let mut entities = Vec::with_capacity(wire.entities.len().min(POPULATION_LIMIT));
+        for record in wire.entities {
+            let resident = match (wire.version, record) {
+                (1 | 2, ResidentWire::Legacy(old)) => {
+                    Resident::newborn(old.id, old.species, old.x, old.y)
+                }
+                (SNAPSHOT_VERSION, ResidentWire::Current(current)) => current,
+                _ => return Err("resident fields do not match snapshot schema"),
+            };
+            entities.push(resident);
+        }
+        let next_resident_id = match (wire.version, wire.next_resident_id) {
+            (1 | 2, None) => entities
+                .last()
+                .map_or(1, |resident| resident.id.saturating_add(1)),
+            (SNAPSHOT_VERSION, Some(next)) => next,
+            _ => return Err("resident allocator does not match snapshot schema"),
+        };
+        Ok(Self {
+            version: wire.version,
+            seed: wire.seed,
+            tick: wire.tick,
+            rng_state: wire.rng_state,
+            next_resident_id,
+            width: wire.width,
+            height: wire.height,
+            entities,
+            edits: wire.edits,
+            pending: wire.pending,
+        })
+    }
 }
 
 pub struct Simulation {
@@ -88,6 +214,7 @@ pub struct Simulation {
     seed: u64,
     tick: u64,
     rng_state: u64,
+    next_resident_id: u64,
     pending: Vec<Command>,
 }
 
@@ -106,6 +233,7 @@ impl Simulation {
             seed,
             tick: 0,
             rng_state: seed,
+            next_resident_id: 1,
             pending: Vec::new(),
         })
     }
@@ -162,18 +290,78 @@ impl Simulation {
     /// Authoritative map editor transaction; does not advance a simulation tick.
     /// Use only from the local editor authority, never directly from an AI proposal.
     pub fn edit(&mut self, edit: MapEdit) -> Result<EditOutcome, EditError> {
-        self.map.edit(edit)
+        let outcome = self.map.edit(edit)?;
+        self.invalidate_routes(&outcome);
+        Ok(outcome)
     }
     pub fn undo(&mut self) -> Result<EditOutcome, EditError> {
-        self.map.undo()
+        let outcome = self.map.undo()?;
+        self.invalidate_routes(&outcome);
+        Ok(outcome)
     }
     pub fn redo(&mut self) -> Result<EditOutcome, EditError> {
-        self.map.redo()
+        let outcome = self.map.redo()?;
+        self.invalidate_routes(&outcome);
+        Ok(outcome)
+    }
+
+    fn invalidate_routes(&mut self, outcome: &EditOutcome) {
+        if outcome.changed_tiles != 0 {
+            for (_, resident) in self.world.query_mut::<&mut Resident>() {
+                resident.nav = Navigation::default();
+            }
+        }
     }
 
     fn random(&mut self) -> u64 {
         self.rng_state = self.rng_state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         map::mix(self.rng_state)
+    }
+
+    fn allocate_id(allocator: &mut u64) -> Option<u64> {
+        if *allocator > MAX_RESIDENT_ID {
+            return None;
+        }
+        let id = *allocator;
+        *allocator += 1;
+        Some(id)
+    }
+
+    fn spawn(&mut self, species: Species, position: Option<(u32, u32)>) -> EventKind {
+        let Err(reason) = self.try_spawn(species, position) else {
+            return EventKind::Spawned {
+                id: self.next_resident_id - 1,
+            };
+        };
+        EventKind::Rejected { reason }
+    }
+
+    fn try_spawn(
+        &mut self,
+        species: Species,
+        position: Option<(u32, u32)>,
+    ) -> Result<(), Rejection> {
+        if self.population() >= POPULATION_LIMIT {
+            return Err(Rejection::PopulationLimit);
+        }
+        if let Some((x, y)) = position {
+            if !self.map.contains(x, y) {
+                return Err(Rejection::OutsideMap);
+            }
+            if !self.map.passable(x, y) {
+                return Err(Rejection::Impassable);
+            }
+        }
+        let id = Self::allocate_id(&mut self.next_resident_id).ok_or(Rejection::IdExhausted)?;
+        // Keep legacy seeded starting positions (including on river terrain).
+        let (x, y) = position.unwrap_or_else(|| {
+            (
+                (self.random() % u64::from(self.map.width)) as u32,
+                (self.random() % u64::from(self.map.height)) as u32,
+            )
+        });
+        self.world.spawn((Resident::newborn(id, species, x, y),));
+        Ok(())
     }
 
     pub fn step(&mut self) -> Vec<Event> {
@@ -187,24 +375,12 @@ impl Simulation {
         };
         self.tick = next;
         let commands = std::mem::take(&mut self.pending);
+        let first_new_id = self.next_resident_id;
         let mut events = Vec::with_capacity(commands.len());
         for command in commands {
             let kind = match command {
-                Command::Spawn { species } => {
-                    if self.population() >= POPULATION_LIMIT {
-                        EventKind::Rejected {
-                            reason: Rejection::PopulationLimit,
-                        }
-                    } else {
-                        // No resident removal exists yet. When introducing it,
-                        // persist a monotonic id allocator, not a count.
-                        let id = u64::from(self.world.len()) + 1;
-                        let x = (self.random() % u64::from(self.map.width)) as u32;
-                        let y = (self.random() % u64::from(self.map.height)) as u32;
-                        self.world.spawn((Resident { id, species, x, y },));
-                        EventKind::Spawned { id }
-                    }
-                }
+                Command::Spawn { species } => self.spawn(species, None),
+                Command::SpawnAt { species, x, y } => self.spawn(species, Some((x, y))),
                 Command::Paint { x, y, terrain } => {
                     match self.edit(MapEdit {
                         area: EditArea::Brush { x, y, radius: 0 },
@@ -225,7 +401,56 @@ impl Simulation {
                 kind,
             });
         }
+        self.life_step(first_new_id, &mut events);
         events
+    }
+
+    fn life_step(&mut self, first_new_id: u64, events: &mut Vec<Event>) {
+        let mut residents: Vec<_> = self
+            .world
+            .query::<&Resident>()
+            .iter()
+            .filter(|(_, resident)| resident.id < first_new_id)
+            .map(|(handle, resident)| (handle, resident.clone()))
+            .collect();
+        residents.sort_unstable_by_key(|(_, resident)| resident.id);
+        let mut handles = Vec::with_capacity(residents.len());
+        let mut survivors = Vec::with_capacity(residents.len());
+        let mut kinds = Vec::new();
+        for (handle, mut resident) in residents {
+            if let Some(cause) = resident.age_tick() {
+                self.world.despawn(handle).expect("live ECS handle");
+                kinds.push(EventKind::Died {
+                    id: resident.id,
+                    cause,
+                });
+            } else {
+                handles.push(handle);
+                survivors.push(resident);
+            }
+        }
+        behavior::run(&mut self.map, &mut survivors, self.tick, &mut kinds);
+        let available = POPULATION_LIMIT - self.population();
+        let born = life::reproduce(
+            &mut survivors,
+            available,
+            || Self::allocate_id(&mut self.next_resident_id),
+            |x, y| self.map.passable(x, y),
+            &mut kinds,
+        );
+        for (handle, resident) in handles.into_iter().zip(survivors) {
+            *self
+                .world
+                .get::<&mut Resident>(handle)
+                .expect("live ECS handle") = resident;
+        }
+        for resident in born {
+            self.world.spawn((resident,));
+        }
+        events.extend(kinds.into_iter().map(|kind| Event {
+            tick: self.tick,
+            kind,
+        }));
     }
 
     pub fn residents(&self) -> Vec<Resident> {
@@ -245,6 +470,7 @@ impl Simulation {
             seed: self.seed,
             tick: self.tick,
             rng_state: self.rng_state,
+            next_resident_id: self.next_resident_id,
             width: self.map.width,
             height: self.map.height,
             entities: self.residents(),
@@ -255,7 +481,7 @@ impl Simulation {
 
     /// Validate the complete snapshot before handing out a replacement world.
     pub fn restore(snapshot: Snapshot) -> Result<Self, String> {
-        if !matches!(snapshot.version, 1 | SNAPSHOT_VERSION) {
+        if !matches!(snapshot.version, 1 | 2 | SNAPSHOT_VERSION) {
             return Err("unsupported simulation schema".into());
         }
         if !map::Map::valid_dimensions(snapshot.width, snapshot.height)
@@ -276,15 +502,29 @@ impl Simulation {
             if last.is_some_and(|previous| previous >= key) {
                 return Err("noncanonical terrain override ordering".into());
             }
-            map.restore_override(edit, snapshot.version)?;
+            map.restore_override(edit, snapshot.version.min(2))?;
             last = Some(key);
         }
         let mut world = World::new();
-        for (i, resident) in snapshot.entities.into_iter().enumerate() {
-            if resident.id != i as u64 + 1 || !map.contains(resident.x, resident.y) {
-                return Err("invalid resident id/order/position".into());
+        let mut max_id = 0;
+        for resident in snapshot.entities {
+            if resident.id <= max_id
+                || resident.id > MAX_RESIDENT_ID
+                || (snapshot.version < SNAPSHOT_VERSION && resident.id != max_id + 1)
+                || !map.contains(resident.x, resident.y)
+                || !resident.valid_life(map.width, map.height)
+            {
+                return Err("invalid resident id/order/position/physiology".into());
             }
+            max_id = resident.id;
             world.spawn((resident,));
+        }
+        let next_resident_id = snapshot.next_resident_id;
+        if next_resident_id <= max_id
+            || next_resident_id > MAX_RESIDENT_ID + 1
+            || (snapshot.version < SNAPSHOT_VERSION && next_resident_id != max_id + 1)
+        {
+            return Err("invalid resident allocator state".into());
         }
         Ok(Self {
             world,
@@ -292,6 +532,7 @@ impl Simulation {
             seed: snapshot.seed,
             tick: snapshot.tick,
             rng_state: snapshot.rng_state,
+            next_resident_id,
             pending: snapshot.pending,
         })
     }
