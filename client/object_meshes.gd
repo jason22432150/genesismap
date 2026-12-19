@@ -3,13 +3,16 @@ extends RefCounted
 ## Every model uses one opaque, lit surface, rests on Y=0 and fits one grid tile.
 const LIVING_KINDS := ["tree", "sapling", "stump", "fruit", "fruit_bare", "wildlife"]
 const KINDS := [
-	"camp", "settlement", "warehouse", "workshop", "food", "wood", "stone",
+	"camp", "settlement", "warehouse", "workshop", "residence", "food", "wood", "stone",
 	"tree", "sapling", "stump", "fruit", "fruit_bare", "wildlife",
 ]
 const TIMBER := Color("#79513b")
 const LIGHT_WOOD := Color("#be8d55")
 const IRON := Color("#53646d")
 const WINDOW := Color("#244f66")
+const COTTAGE_WALL := Color("#e9c79d")
+const COTTAGE_ROOF := Color("#487865")
+const COTTAGE_EAVE := Color("#304b3e")
 static var _cache: Dictionary = {}
 static var _coarse_cache: Dictionary = {}
 static var _material: StandardMaterial3D
@@ -119,6 +122,8 @@ static func mesh_for(kind: String) -> ArrayMesh:
 			_warehouse(g)
 		"workshop":
 			_workshop(g)
+		"residence":
+			_residence(g, false)
 		"food":
 			_food(g)
 		"wood":
@@ -160,6 +165,40 @@ static func _gable(g: Surface, half: Vector2, y: float, ridge: float, dye: Color
 		var dz := lerpf(bz, fz, i / 5.0)
 		g.cylinder(Vector3(lx, y + 0.004, dz), Vector3(0, ridge + 0.004, dz), 0.008, 0.008, 4, trim.darkened(0.17))
 		g.cylinder(Vector3(rx, y + 0.004, dz), Vector3(0, ridge + 0.004, dz), 0.008, 0.008, 4, trim.darkened(0.11))
+
+## A low green-gabled cottage with a porch and bright window, distinct from
+## the orange civic settlement, tall chimney workshop and wide blue warehouse.
+static func _residence(g: Surface, coarse: bool) -> void:
+	var sill := 0.045
+	var porch := Color("#bc9974")
+	g.box(Vector3(-0.315, 0, -0.285), Vector3(0.315, 0.321, 0.258), COTTAGE_WALL)
+	_coarse_gable(g, Vector2(0.368, 0.309), 0.314, 0.536, COTTAGE_ROOF, COTTAGE_EAVE)
+	g.quad(Vector3(-0.332, 0.265, 0.257), Vector3(0.332, 0.265, 0.257),
+		Vector3(0.332, 0.217, 0.427), Vector3(-0.332, 0.217, 0.427), COTTAGE_ROOF.darkened(0.09), Vector3.UP)
+	g.box(Vector3(-0.323, 0, 0.255), Vector3(0.323, sill, 0.417), porch)
+	_front(g, -0.259, 0.260, Vector2(0.155, 0.206), TIMBER, sill)
+	_front(g, 0.019, 0.261, Vector2(0.168, 0.102), Color("#f2c47e"), 0.105)
+	for x: float in [-0.291, 0.291]:
+		if coarse:
+			g.quad(Vector3(x - 0.026, sill, 0.394), Vector3(x + 0.026, sill, 0.394),
+				Vector3(x + 0.026, 0.217, 0.395), Vector3(x - 0.026, 0.217, 0.395), TIMBER, Vector3.BACK)
+		else:
+			g.box(Vector3(x - 0.020, sill, 0.370), Vector3(x + 0.020, 0.218, 0.408), TIMBER)
+	if coarse:
+		return
+	g.box(Vector3(-0.329, 0.040, -0.293), Vector3(0.328, 0.062, 0.263), Color("#87796b"))
+	g.box(Vector3(-0.289, 0.004, 0.409), Vector3(-0.077, 0.023, 0.449), porch.lightened(0.16))
+	g.box(Vector3(-0.243, sill + 0.004, 0.260), Vector3(-0.122, 0.236, 0.274), Color("#a57556"))
+	g.box(Vector3(-0.145, 0.140, 0.273), Vector3(-0.127, 0.159, 0.285), Color("#edc681"))
+	_window(g, 0.103, 0.103, 0.264, 0.145, 0.101, Color("#8c6550"))
+	_front(g, 0.042, 0.289, Vector2(0.122, 0.085), Color("#e4b774"), 0.112)
+	g.box(Vector3(0.015, 0.090, 0.280), Vector3(0.192, 0.105, 0.308), Color("#aa7552"))
+	g.box(Vector3(-0.098, 0.288, 0.309), Vector3(0.097, 0.335, 0.324), COTTAGE_EAVE)
+	_front(g, -0.043, 0.310, Vector2(0.086, 0.092), Color("#c5d6b4"), 0.365)
+	for z: float in [-0.205, -0.057, 0.092, 0.239]:
+		g.cylinder(Vector3(-0.361, 0.322, z), Vector3(0, 0.541, z), 0.009, 0.009, 4, COTTAGE_EAVE)
+		g.cylinder(Vector3(0, 0.541, z), Vector3(0.361, 0.322, z), 0.009, 0.009, 4, COTTAGE_EAVE)
+
 
 static func _window(g: Surface, x: float, y: float, front: float, w: float, h: float, frame: Color) -> void:
 	g.box(Vector3(x - w * 0.5 - 0.018, y - 0.018, front), Vector3(x + w * 0.5 + 0.018, y + h + 0.018, front + 0.014), frame)
@@ -370,6 +409,8 @@ static func coarse_mesh_for(kind: String) -> ArrayMesh:
 			_front(g, -0.245, 0.284, Vector2(0.257, 0.29), Color("#483c31"))
 			g.cylinder(Vector3(0.263, 0, -0.128), Vector3(0.263, 0.722, -0.128), 0.128, 0.093, 5, Color("#a78566"))
 			g.disk(Vector3(0.263, 0.723, -0.128), Vector3.UP, 0.060, 5, Color("#483c31"))
+		"residence":
+			_residence(g, true)
 		"food":
 			g.box(Vector3(-0.315, 0, -0.27), Vector3(0.315, 0.155, 0.27), Color("#ae7f4f"))
 			_front(g, -0.297, 0.272, Vector2(0.594, 0.025), Color("#d2a56b"), 0.109)

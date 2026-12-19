@@ -50,6 +50,7 @@ fn residents_build_live_housing_and_craft_only_abstract_inventory() {
         deposit(&mut sim, x, y, Resource::Food, 250);
     }
     let mut story = vec![];
+    let mut saw_initial_center = false;
     for _ in 0..650 {
         for e in sim.step() {
             if let EventKind::Economy { event } = e.kind {
@@ -57,6 +58,16 @@ fn residents_build_live_housing_and_craft_only_abstract_inventory() {
             }
         }
         let econ = &sim.tribes()[0].economy;
+        if !saw_initial_center
+            && econ
+                .placed
+                .iter()
+                .any(|p| p.building == Building::Settlement)
+        {
+            assert_eq!(econ.lodging_capacity(), 20);
+            assert_eq!(econ.residence_count(), 0);
+            saw_initial_center = true;
+        }
         assert!(econ.lodging_used <= econ.lodging_capacity());
         assert!(u32::from(econ.equipment.work_kits) + u32::from(econ.equipment.guard_kits) <= 12);
         if econ.equipment.work_kits > 0
@@ -82,7 +93,11 @@ fn residents_build_live_housing_and_craft_only_abstract_inventory() {
         econ.placed.iter().any(|p| p.building == Building::Workshop),
         "{econ:?}"
     );
-    assert_eq!(econ.lodging_capacity(), 20);
+    assert!(saw_initial_center);
+    assert_eq!(
+        usize::from(econ.lodging_capacity()),
+        20 + 20 * econ.residence_count()
+    );
     assert!(story.iter().any(|e| e["type"] == "lodged"), "{econ:?}");
     assert!(
         econ.equipment.work_kits > 0 && econ.equipment.guard_kits > 0,

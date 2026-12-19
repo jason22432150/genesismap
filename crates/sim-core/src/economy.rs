@@ -17,6 +17,8 @@ const HARVEST_LIMIT: u16 = 12;
 const CAMP_REACH: u32 = 4;
 const FOUNDING_POPULATION: usize = 3;
 const TOWN_INTERVAL: u64 = 8;
+/// Construction capacity is a safety budget, not a one-home rule.
+pub const MAX_RESIDENCES: usize = 50;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,12 +94,13 @@ pub enum Building {
     Settlement,
     Warehouse,
     Workshop,
+    Residence,
 }
 
 impl Building {
     pub const fn footprint(self) -> (u32, u32) {
         match self {
-            Self::Settlement | Self::Workshop => (2, 2),
+            Self::Settlement | Self::Workshop | Self::Residence => (2, 2),
             Self::Warehouse => (2, 1),
         }
     }
@@ -107,16 +110,46 @@ impl Building {
             Self::Settlement => 0,
             Self::Warehouse => 1,
             Self::Workshop => 2,
+            Self::Residence => 3,
         }
     }
 
     pub fn cost(self) -> (u32, u32) {
         match self {
-            Self::Settlement => (4, 3),
+            Self::Settlement | Self::Residence => (4, 3),
             Self::Warehouse => (6, 4),
             Self::Workshop => (4, 4),
         }
     }
+}
+
+fn placement_order(placed: &PlacedBuilding) -> (u8, u32, u32) {
+    (placed.building.rank(), placed.y, placed.x)
+}
+
+/// Read-only reason why the selected tribe's own expansion can or cannot start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResidentialExpansion {
+    EcologyDisabled,
+    NoResidents,
+    NeedsSettlement,
+    EnoughHousing,
+    PausedForFood,
+    ResidenceLimit,
+    NoSuitablePlot,
+    NeedsMaterials,
+    NeedsWorker,
+    Ready,
+}
+
+pub(crate) fn residential_expansion_status(
+    map: &Map,
+    tribes: &[Tribe],
+    tribe: &Tribe,
+    residents: &[Resident],
+) -> ResidentialExpansion {
+    autonomous::residential_expansion_status(map, tribes, tribe, residents)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -188,6 +221,13 @@ impl Economy {
         autonomous::lodging_capacity(self)
     }
 
+    pub fn residence_count(&self) -> usize {
+        self.placed
+            .iter()
+            .filter(|placement| placement.building == Building::Residence)
+            .count()
+    }
+
     pub(crate) fn has_autonomy_state(&self) -> bool {
         self.lodging_used != 0 || !self.equipment.is_empty()
     }
@@ -203,19 +243,25 @@ impl Economy {
     pub(crate) fn validate(&self, x: u32, y: u32, width: u32, height: u32) -> bool {
         if self.stock.total() > u64::from(self.capacity())
             || self.lodging_used > self.lodging_capacity()
+            || usize::from(self.lodging_used) > crate::POPULATION_LIMIT
             || !self.equipment.valid()
             || (!self.workshop && !self.equipment.is_empty())
             || ((self.warehouse || self.workshop) && !self.settlement)
             || (self.stock.planks > 0 && !self.settlement)
-            || self.placed.len() > 3
-            || self
-                .placed
-                .iter()
-                .any(|placement| !self.has(placement.building))
-            || self
-                .placed
-                .windows(2)
-                .any(|pair| pair[0].building.rank() >= pair[1].building.rank())
+            || self.placed.len() > MAX_RESIDENCES + 3
+            || self.residence_count() > MAX_RESIDENCES
+            || self.placed.iter().any(|placement| {
+                if placement.building == Building::Residence {
+                    !self.settlement
+                } else {
+                    !self.has(placement.building)
+                }
+            })
+            || self.placed.windows(2).any(|pair| {
+                placement_order(&pair[0]) >= placement_order(&pair[1])
+                    || (pair[0].building == pair[1].building
+                        && pair[0].building != Building::Residence)
+            })
         {
             return false;
         }
@@ -231,12 +277,17 @@ impl Economy {
             Building::Settlement => self.settlement,
             Building::Warehouse => self.warehouse,
             Building::Workshop => self.workshop,
+            Building::Residence => self.residence_count() > 0,
         }
     }
 
     fn build_stock(&self, building: Building) -> Result<Stock, EconomyRejection> {
         use EconomyRejection as E;
-        if self.has(building) {
+        if building == Building::Residence {
+            if self.residence_count() >= MAX_RESIDENCES {
+                return Err(E::ResidenceLimit);
+            }
+        } else if self.has(building) {
             return Err(E::AlreadyBuilt);
         }
         if building != Building::Settlement && !self.settlement {
@@ -259,6 +310,7 @@ impl Economy {
             Building::Settlement => self.settlement = true,
             Building::Warehouse => self.warehouse = true,
             Building::Workshop => self.workshop = true,
+            Building::Residence => {} // Its explicit placement is the authority.
         }
     }
 
@@ -334,6 +386,10 @@ pub enum EconomyRejection {
     FootprintDeposit,
     FootprintUnlevel,
     FootprintOutOfReach,
+    FootprintDisconnected,
+    FootprintForeignClaim,
+    ResidenceRequiresPlot,
+    ResidenceLimit,
     MissingBuilding,
     TradeSameParty,
     TradeSameCommodity,
@@ -424,6 +480,14 @@ fn worker(residents: &[Resident], tribe_id: u64, x: u32, y: u32, map: &Map) -> O
         .min()
 }
 
+fn can_build_at(resident: &Resident, tribe_id: u64, map: &Map, placement: PlacedBuilding) -> bool {
+    live_member(resident, tribe_id)
+        && resident.energy > 10
+        && resident.hunger < 90
+        && map.passable(resident.x, resident.y)
+        && placement.distance_to(resident.x, resident.y) <= 1
+}
+
 pub(crate) fn check_build_at(
     map: &Map,
     tribes: &[Tribe],
@@ -443,13 +507,10 @@ pub(crate) fn check_build_at(
         return Err(E::WrongLocation);
     }
     let placement = footprint::check_ground(map, tribes, tribe, building, x, y)?;
-    if !residents.iter().any(|r| {
-        live_member(r, tribe_id)
-            && r.energy > 10
-            && r.hunger < 90
-            && map.passable(r.x, r.y)
-            && placement.distance_to(r.x, r.y) <= 1
-    }) {
+    if !residents
+        .iter()
+        .any(|r| can_build_at(r, tribe_id, map, placement))
+    {
         return Err(E::NoWorker);
     }
     let stock = tribe.economy.build_stock(building)?;
@@ -516,6 +577,9 @@ fn checked_apply(
         }
         TribeAction::Build { tribe_id, building } => {
             let i = lookup(tribe_id)?;
+            if building == Building::Residence {
+                return Err(E::ResidenceRequiresPlot);
+            }
             let tribe = &mut tribes[i];
             home(map, tribe)?;
             if !residents.iter().any(|r| live_member(r, tribe_id)) {
@@ -536,9 +600,7 @@ fn checked_apply(
             let economy = &mut tribes[i].economy;
             economy.complete_build(building, stock);
             economy.placed.push(placement);
-            economy
-                .placed
-                .sort_unstable_by_key(|placement| placement.building.rank());
+            economy.placed.sort_unstable_by_key(placement_order);
             map.occupy_ecology_footprint(placement);
             Ok(EconomyEvent::BuiltAt {
                 tribe_id,
@@ -872,9 +934,16 @@ pub(crate) fn run(
         } else {
             false
         };
-        let action = if let Some(action) =
-            plan(map, tribes, tribe, residents, alive, can_found, tick)
-        {
+        let housing = autonomous::plan_housing(map, tribes, tribe, residents, alive, tick);
+        let action = if let Some(decision) = housing {
+            match decision {
+                autonomous::HousingOrder::Action(action) => action,
+                autonomous::HousingOrder::Approach(event) => {
+                    events.push(event);
+                    continue;
+                }
+            }
+        } else if let Some(action) = plan(map, tribes, tribe, residents, alive, can_found, tick) {
             action
         } else {
             if !ecology {
@@ -909,11 +978,8 @@ pub(crate) fn run(
         let event = apply(map, tribes, residents, action);
         if let EconomyEvent::BuiltAt { placement, .. } = event {
             if let Some(resident) = residents.iter_mut().find(|r| {
-                live_member(r, id)
-                    && r.energy > 10
-                    && r.hunger < 90
-                    && map.passable(r.x, r.y)
-                    && placement.distance_to(r.x, r.y) <= 1
+                can_build_at(r, id, map, placement)
+                    && (placement.building != Building::Residence || r.age_ticks >= 20)
             }) {
                 resident.activity = Activity::Working;
             }

@@ -20,7 +20,7 @@ pub use diplomacy::{
 };
 pub use economy::{
     Building, Commodity, Economy, EconomyEvent, EconomyRejection, EquipmentKind, EquipmentStock,
-    Nation, NationPolicy, Stock, Territory, TribeAction,
+    Nation, NationPolicy, ResidentialExpansion, Stock, Territory, TribeAction,
 };
 pub use footprint::PlacedBuilding;
 pub use life::{Activity, DeathCause, MAX_CARRIED_FOOD, NEED_MAX};
@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 9;
+pub const SNAPSHOT_VERSION: u32 = 10;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -129,6 +129,10 @@ impl ModelAction {
     fn tribe_action(self) -> Option<TribeAction> {
         Some(match self {
             Self::Rest { .. } => return None,
+            Self::Build {
+                building: Building::Residence,
+                ..
+            } => return None,
             Self::Build { tribe_id, building } => TribeAction::Build { tribe_id, building },
             Self::Craft { tribe_id, batches } if (1..=4).contains(&batches) => {
                 TribeAction::Craft { tribe_id, batches }
@@ -648,6 +652,18 @@ impl Simulation {
         .map(|(_, placement, _)| placement)
     }
 
+    /// Read only one selected tribe's housing outlook. The UI does not run
+    /// bounded plot searches for every visible tribe on every frame.
+    pub fn residential_status(&self, tribe_id: u64) -> Option<ResidentialExpansion> {
+        let tribe = self.tribes.iter().find(|tribe| tribe.id == tribe_id)?;
+        Some(economy::residential_expansion_status(
+            &self.map,
+            &self.tribes,
+            tribe,
+            &self.residents(),
+        ))
+    }
+
     pub fn tribes(&self) -> Vec<Tribe> {
         self.tribes.clone()
     }
@@ -1038,6 +1054,36 @@ impl Simulation {
         }
         if snapshot.version < 9 && !snapshot.ecology.is_disabled() {
             return Err("legacy snapshot contains ecology state".into());
+        }
+        if snapshot.version < 10
+            && (tribes.iter().any(|tribe| {
+                tribe
+                    .economy
+                    .placed
+                    .iter()
+                    .any(|placement| placement.building == Building::Residence)
+            }) || snapshot.pending.iter().any(|command| {
+                matches!(
+                    command,
+                    Command::TribeAction {
+                        action: TribeAction::Build {
+                            building: Building::Residence,
+                            ..
+                        } | TribeAction::BuildAt {
+                            building: Building::Residence,
+                            ..
+                        }
+                    } | Command::ModelProposal {
+                        action: ModelAction::Build {
+                            building: Building::Residence,
+                            ..
+                        },
+                        ..
+                    }
+                )
+            }))
+        {
+            return Err("legacy snapshot contains residential expansion state or commands".into());
         }
         if snapshot.ecology.is_disabled()
             && tribes

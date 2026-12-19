@@ -236,7 +236,7 @@ def main():
             "- 切地圖編輯或上帝模式，從「更多 → 世界」開啟生態生活示範，再按執行觀察自主採集、建住所和工作。"
             "裝備只是有限的遊戲庫存，可到「部落 → 經濟」查看。"
             "舊世界保持原樣，可暫停後在「更多 → 世界」手動啟用自然生態。\n"
-            "- 此版新寫入的存檔為 v9；回舊版前備份手動與自動存檔。\n",
+            "- 此版可讀 v1～v9；新寫入的快照為 v10。回舊版前備份手動與自動存檔。\n",
             encoding="utf-8",
         )
         save_env = safe_env(tmp / "saves")
@@ -276,7 +276,7 @@ def main():
                "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK",
                "GENESIS_RENEWABLE_ECOLOGY_UI_OK", "GENESIS_CLEAR_HUD_UI_OK",
                "GENESIS_ARTICULATED_RESIDENTS_UI_OK", "GENESIS_NATIVE_DISPLAY_UI_OK",
-               "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK"])
+               "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK", "GENESIS_RESIDENTIAL_EXPANSION_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )
