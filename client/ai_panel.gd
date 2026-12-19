@@ -11,13 +11,18 @@ var status: Label
 var scope: Label
 var feedback: Label
 var profile_status: Label
+var profile_feedback: Label
+var tailnet_warning: Label
 var config_toggle: CheckButton
 var profile_id: LineEdit
 var endpoint: LineEdit
 var model: LineEdit
 var requires_key: CheckButton
+var tailnet_http: CheckButton
 var pause_on_failure: CheckButton
 var credential: LineEdit
+var key_save: Button
+var key_remove: Button
 var actor_type: OptionButton
 var actors: OptionButton
 var profiles: OptionButton
@@ -29,6 +34,9 @@ var actor_ids: Array[int] = []
 var profile_ids: Array[String] = ["local"]
 var active_world: Object
 var restore_actor_id := 0
+var _require_key_before_tailnet := true
+var _tailnet_draft_identity: Array[String] = []
+var _saved_tailnet_profiles: Dictionary = {}
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
@@ -52,22 +60,40 @@ func setup(owner_app: Control) -> void:
 	settings_box.add_child(app._label(app._tr("連線設定", "Provider profile"), 14, app.MINT))
 	profile_id = _field("AIProfileID", app._tr("連線 ID（英數、.、_、-）", "Profile ID (letters, digits, ., _, -)"), 32)
 	endpoint = _field("AIEndpoint", app._tr("完整 /v1/chat/completions URL", "Full /v1/chat/completions URL"), 512)
-	endpoint.tooltip_text = app._tr("輸入包含 /chat/completions 的 URL。僅允許本機迴環使用 HTTP，其餘需 HTTPS。",
-		"Enter the complete URL including /chat/completions. HTTP is allowed only for the local loopback; other providers require HTTPS.")
+	endpoint.tooltip_text = app._tr("請輸入完整的 Chat Completions 網址。預設使用 HTTPS；本機迴環與明確啟用的 Tailscale HTTP 另有規則。",
+		"Enter the full Chat Completions URL. Use HTTPS by default; loopback and explicitly enabled Tailscale HTTP have separate rules.")
 	model = _field("AIModel", app._tr("模型名稱", "Model name"), 128)
 	requires_key = CheckButton.new()
+	requires_key.name = "AIRequiresKey"
 	requires_key.text = app._tr("此連線需要 API Key", "This provider requires an API key")
 	requires_key.button_pressed = true
 	settings_box.add_child(requires_key)
+	tailnet_http = CheckButton.new()
+	tailnet_http.name = "AITailnetHttp"
+	tailnet_http.text = app._tr("允許 Tailscale HTTP（此連線）", "Allow Tailscale HTTP for this profile")
+	tailnet_http.toggled.connect(_toggle_tailnet)
+	settings_box.add_child(tailnet_http)
+	tailnet_warning = app._label("", 12, app.MUTED)
+	tailnet_warning.name = "AITailnetWarning"
+	tailnet_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	settings_box.add_child(tailnet_warning)
+	for field: LineEdit in [profile_id, endpoint, model]:
+		field.text_changed.connect(_profile_draft_changed)
 	settings_box.add_child(app._button(app._tr("儲存連線（僅本次工作階段）", "Save profile for this session"), _save_profile, "AIProfileSave"))
+	profile_feedback = app._label("", 13, app.MUTED)
+	profile_feedback.name = "AIProfileFeedback"
+	profile_feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	settings_box.add_child(profile_feedback)
 	credential = _field("AICredential", app._tr("API Key（只輸入，不會顯示）", "API key (write-only)"), 1024)
 	credential.secret = true
 	credential.context_menu_enabled = false
 	credential.text_submitted.connect(func(_value: String) -> void: _store_key())
 	var vault := VBoxContainer.new()
 	settings_box.add_child(vault)
-	vault.add_child(app._button(app._tr("存入系統憑證", "Store in system keychain"), _store_key, "AIKeySave"))
-	vault.add_child(app._button(app._tr("移除金鑰", "Remove key"), _remove_key, "AIKeyRemove"))
+	key_save = app._button(app._tr("存入系統憑證", "Store in system keychain"), _store_key, "AIKeySave")
+	key_remove = app._button(app._tr("移除金鑰", "Remove key"), _remove_key, "AIKeyRemove")
+	vault.add_child(key_save)
+	vault.add_child(key_remove)
 	profile_status = app._label("", 12, app.MUTED)
 	profile_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	settings_box.add_child(profile_status)
@@ -125,9 +151,13 @@ func _is_god() -> bool:
 func _show_config(show_settings: bool) -> void:
 	settings_box.visible = show_settings and _is_god()
 	if not settings_box.visible:
-		credential.clear()
+		_clear_credential()
+		_reset_tailnet_draft()
 		if profile_status != null:
 			profile_status.text = ""
+		if profile_feedback != null:
+			profile_feedback.text = ""
+	_refresh_tailnet_controls()
 
 func refresh_controls() -> void:
 	config_toggle.visible = _is_god()
@@ -140,7 +170,9 @@ func refresh() -> void:
 		actor_ids.clear()
 		restore_actor_id = 0
 		actors.clear()
-		credential.clear()
+		_clear_credential()
+		_reset_tailnet_draft()
+		_saved_tailnet_profiles.clear()
 	var state: Variant = JSON.parse_string(app.world.ai_status_json())
 	if not state is Dictionary:
 		status.text = app._tr("暫無 AI 狀態。", "No AI status available.")
@@ -149,13 +181,22 @@ func refresh() -> void:
 	if _is_god():
 		var valid_profiles: Array[String] = ["local"]
 		var model_rows := PackedStringArray()
+		_saved_tailnet_profiles.clear()
 		for entry: Dictionary in state.get("profiles", []):
 			var id := str(entry.get("id", ""))
 			if not id.is_empty() and id != "local":
 				valid_profiles.append(id)
 				var model_name := str(entry.get("model", "")).strip_edges().replace("\n", " ").replace("\r", " ").left(54)
-				model_rows.append(app._tr("%s：%s，請求 %d 次", "%s: %s (%d requests)") % [
-					id, model_name, int(entry.get("requests", 0))])
+				var row: String = app._tr("%s：%s，嘗試 %d 次", "%s: %s (%d attempts)") % [
+					id, model_name, int(entry.get("requests", 0))]
+				if bool(entry.get("tailscale_http", false)):
+					_saved_tailnet_profiles[id] = true
+					row += app._tr(" · Tailscale HTTP（無金鑰）", " · Tailscale HTTP (no key)")
+					var reason := _tailnet_error(str(entry.get("last_error_kind", "")))
+					if not reason.is_empty():
+						row += "\n" + reason
+				model_rows.append(row)
+		_refresh_tailnet_controls()
 		if settings_box.visible:
 			profile_status.text = "\n".join(model_rows) if not model_rows.is_empty() else app._tr("尚無外部連線。", "No external profiles.")
 		if profile_ids != valid_profiles:
@@ -202,27 +243,139 @@ func _refresh_actions() -> void:
 	configure_button.disabled = not allowed
 	trigger_button.disabled = not allowed
 
+func _draft_identity() -> Array[String]:
+	return [profile_id.text.strip_edges(), endpoint.text.strip_edges(), model.text.strip_edges()]
+
+func _clear_credential() -> void:
+	# Setting text discards the LineEdit undo/redo history too. A key typed
+	# before changing transports cannot be retrieved with Undo afterwards.
+	if not credential.text.is_empty() or credential.has_undo() or credential.has_redo():
+		credential.cancel_ime()
+		credential.text = ""
+
+func _reset_tailnet_draft() -> void:
+	if tailnet_http.button_pressed:
+		tailnet_http.set_pressed_no_signal(false)
+		requires_key.set_pressed_no_signal(_require_key_before_tailnet)
+	_tailnet_draft_identity.clear()
+
+func _profile_draft_changed(_text: String) -> void:
+	_reset_tailnet_draft()
+	_clear_credential()
+	profile_feedback.text = ""
+	_refresh_tailnet_controls()
+
+func _tailnet_available() -> bool:
+	return app.world.ai_tailscale_http_supported()
+
+func _blocks_key() -> bool:
+	return tailnet_http.button_pressed or _saved_tailnet_profiles.has(profile_id.text.strip_edges())
+
+func _refresh_tailnet_controls() -> void:
+	var supported := _tailnet_available()
+	tailnet_http.disabled = not supported or not _is_god()
+	requires_key.disabled = tailnet_http.button_pressed
+	var deny_key := _blocks_key() or not _is_god()
+	credential.editable = not deny_key
+	key_save.disabled = deny_key
+	key_remove.disabled = deny_key
+	if deny_key:
+		_clear_credential()
+	var warning: String
+	if supported:
+		warning = app._tr("預設關閉。Windows 必須確認 IPv4 流量經 Tailscale 通道，不使用 API Key。HTTP 本身沒有 TLS；只連你信任的 Tailnet 裝置。",
+			"Off by default. Windows must verify an IPv4 route through Tailscale. No API key. HTTP itself has no TLS; use only a trusted tailnet peer.")
+	else:
+		warning = app._tr("目前只在 Windows 驗證 Tailscale 路由。此平台請使用 HTTPS 或本機迴環。",
+			"Tailscale route verification is only available on Windows. Use HTTPS or loopback here.")
+	tailnet_warning.text = warning
+	tailnet_http.tooltip_text = warning
+
+func _toggle_tailnet(enabled: bool) -> void:
+	if enabled:
+		if not _is_god() or not _tailnet_available():
+			tailnet_http.set_pressed_no_signal(false)
+			_profile_note(_tailnet_error("tailnet_unsupported"))
+			return
+		_require_key_before_tailnet = requires_key.button_pressed
+		requires_key.set_pressed_no_signal(false)
+		_tailnet_draft_identity = _draft_identity()
+	else:
+		requires_key.set_pressed_no_signal(_require_key_before_tailnet)
+		_tailnet_draft_identity.clear()
+	_clear_credential()
+	_refresh_tailnet_controls()
+
+func _tailnet_error(code: String) -> String:
+	match code:
+		"tailnet_opt_in_required":
+			return app._tr("未啟用 Tailscale HTTP：如確定要用此連線，請先勾選允許。",
+				"Tailscale HTTP is off. Explicitly allow it for this profile first.")
+		"tailnet_keys_forbidden":
+			return app._tr("Tailscale HTTP 不接受 API Key，也不讀取、儲存或移除既有金鑰。需要金鑰時請使用 HTTPS。",
+				"Tailscale HTTP never sends, reads, stores or removes API keys. Use HTTPS if a key is required.")
+		"tailnet_route_unverified":
+			return app._tr("Windows 未能確認 Tailscale 路由，已阻擋連線。請確認 Tailscale 已連線、位址正確，或改用 HTTPS。",
+				"Blocked: Windows could not verify a Tailscale route. Check Tailscale and the address, or use HTTPS.")
+		"tailnet_unsupported":
+			return app._tr("此平台無法驗證 Tailscale 路由，未啟用 HTTP。請使用 HTTPS 或本機迴環。",
+				"This platform cannot verify a Tailscale route. Use HTTPS or loopback.")
+	return ""
+
+func _profile_note(value: String) -> void:
+	profile_feedback.text = value
+	feedback.text = value
+
 func _save_profile() -> void:
 	if not _is_god():
 		return
-	var error: String = app.world.set_ai_profile(profile_id.text.strip_edges(), endpoint.text.strip_edges(), model.text.strip_edges(), requires_key.button_pressed)
-	feedback.text = app._tr("連線已設定，尚未送出模型請求。", "Profile saved. No model request has been sent.") if error.is_empty() else app._tr("無法儲存：請檢查連線 ID、端點、模型與連線數量。", "Could not save. Check the profile ID, URL, model and profile limit.")
+	var fields := _draft_identity()
+	var tailnet := tailnet_http.button_pressed
+	if tailnet and fields != _tailnet_draft_identity:
+		_reset_tailnet_draft()
+		_refresh_tailnet_controls()
+		_profile_note(_tailnet_error("tailnet_opt_in_required"))
+		return
+	var error: String = app.world.set_ai_profile_with_transport(fields[0], fields[1], fields[2], requires_key.button_pressed, tailnet)
+	var translated := _tailnet_error(error)
+	if error.is_empty():
+		if tailnet:
+			_clear_credential()
+			# This consent is retained in the validated session profile, not in
+			# the form. Starting a different draft requires fresh opt-in.
+			profile_id.text = ""
+			endpoint.text = ""
+			model.text = ""
+			_reset_tailnet_draft()
+		translated = app._tr("Tailscale HTTP 連線已儲存（本次工作階段、無金鑰）；未送出模型請求。",
+			"Tailscale HTTP profile saved for this session without a key. No model request was sent.") if tailnet else app._tr("連線已設定，尚未送出模型請求。", "Profile saved. No model request has been sent.")
+	elif translated.is_empty():
+		translated = app._tr("Tailscale HTTP 需要字面 IPv4 和完整 /v1/chat/completions 路徑，不能附金鑰。也請檢查連線 ID、模型及數量。",
+			"Tailscale HTTP requires a literal IPv4 address and the full /v1/chat/completions path, with no key. Check the profile ID, model and limit too.") if tailnet else app._tr("無法儲存：請檢查連線 ID、端點、模型與連線數量。", "Could not save. Check the profile ID, URL, model and profile limit.")
+	_profile_note(translated)
 	refresh()
 
 func _store_key() -> void:
+	if _blocks_key():
+		_clear_credential()
+		_profile_note(_tailnet_error("tailnet_keys_forbidden"))
+		return
 	var entered := credential.text
-	credential.clear()
+	_clear_credential()
 	if not _is_god() or entered.is_empty():
 		return
 	var error: String = app.world.set_ai_key(profile_id.text.strip_edges(), entered)
-	feedback.text = app._tr("金鑰已存入系統憑證。", "Key stored in the system keychain.") if error.is_empty() else app._tr("未儲存金鑰：請先建立連線，並確認系統憑證服務可用。", "Key not stored. Create the profile first and verify the system keychain is available.")
+	_profile_note(app._tr("金鑰已存入系統憑證。", "Key stored in the system keychain.") if error.is_empty() else app._tr("未儲存金鑰：請先建立連線，並確認系統憑證服務可用。", "Key not stored. Create the profile first and verify the system keychain is available."))
 
 func _remove_key() -> void:
-	credential.clear()
+	_clear_credential()
 	if not _is_god():
 		return
+	if _blocks_key():
+		_profile_note(_tailnet_error("tailnet_keys_forbidden"))
+		return
 	var error: String = app.world.remove_ai_key(profile_id.text.strip_edges())
-	feedback.text = app._tr("已移除系統憑證中的金鑰。", "Key removed from the system keychain.") if error.is_empty() else app._tr("未移除金鑰：請確認連線 ID 與系統憑證服務。", "Key not removed. Check the profile ID and system keychain.")
+	_profile_note(app._tr("已移除系統憑證中的金鑰。", "Key removed from the system keychain.") if error.is_empty() else app._tr("未移除金鑰：請確認連線 ID 與系統憑證服務。", "Key not removed. Check the profile ID and system keychain."))
 
 func _assign() -> void:
 	if not _is_god() or _actor_id() == 0:
@@ -253,13 +406,13 @@ func _render_reports(reports: Array, connections: Array, agents: Array) -> void:
 		out_tokens += int(connection.get("completion_tokens", 0))
 		errors += int(connection.get("transport_errors", 0))
 	if calls > 0:
-		rows.append(app._tr("外部請求 %d｜連線錯誤 %d", "External requests %d | Transport errors %d") % [calls, errors])
+		rows.append(app._tr("外部連線嘗試 %d｜連線錯誤 %d", "External attempts %d | Transport errors %d") % [calls, errors])
 		if by_provider > 0:
 			rows.append(app._tr("模型回報 %d 次：輸入 %d／輸出 %d token", "Provider usage from %d calls: %d input / %d output tokens") % [by_provider, in_tokens, out_tokens])
 		else:
 			rows.append(app._tr("服務目前未回報 token 數。", "No token counts reported by the provider."))
 	else:
-		rows.append(app._tr("外部請求 0；傳統 AI 可離線運作。", "External requests: 0. Traditional AI works offline."))
+		rows.append(app._tr("外部連線嘗試 0；傳統 AI 可離線運作。", "External attempts: 0. Traditional AI works offline."))
 	var pending := 0
 	var paused := 0
 	var external := 0

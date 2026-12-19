@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, io::Read, net::SocketAddr, time::Duration};
 use zeroize::Zeroizing;
 
+mod tailnet;
+
 const SERVICE: &str = "com.genesismap.providers";
 const MAX_ENDPOINT: usize = 384;
 const MAX_KEY: usize = 1_024;
@@ -20,6 +22,8 @@ pub enum ProviderError {
     InvalidKey,
     CredentialMissing,
     CredentialUnavailable,
+    TailnetUnsupported,
+    TailnetRouteUnverified,
     InvalidRequest,
     Timeout,
     Unavailable,
@@ -37,6 +41,8 @@ impl ProviderError {
             Self::InvalidKey => "invalid_key",
             Self::CredentialMissing => "credential_missing",
             Self::CredentialUnavailable => "credential_unavailable",
+            Self::TailnetUnsupported => "tailnet_unsupported",
+            Self::TailnetRouteUnverified => "tailnet_route_unverified",
             Self::InvalidRequest => "invalid_request",
             Self::Timeout => "timeout",
             Self::Unavailable => "unavailable",
@@ -55,6 +61,10 @@ impl fmt::Display for ProviderError {
             Self::InvalidKey => f.write_str("Invalid provider key"),
             Self::CredentialMissing => f.write_str("Provider key not found in system credentials"),
             Self::CredentialUnavailable => f.write_str("System credentials unavailable or locked"),
+            Self::TailnetUnsupported => {
+                f.write_str("Verified Tailnet HTTP is unavailable on this platform")
+            }
+            Self::TailnetRouteUnverified => f.write_str("No verified active Tailscale route"),
             Self::InvalidRequest => f.write_str("Request exceeds limits or is invalid"),
             Self::Timeout => f.write_str("Provider request timed out"),
             Self::Unavailable => f.write_str("Provider unavailable"),
@@ -76,6 +86,7 @@ pub struct Profile {
     model: String,
     use_api_key: bool,
     timeout_ms: u64,
+    tailnet: Option<tailnet::Target>,
 }
 
 impl Profile {
@@ -85,6 +96,19 @@ impl Profile {
         model: &str,
         use_api_key: bool,
         timeout_ms: u64,
+    ) -> Result<Self, ProviderError> {
+        Self::new_with_tailscale_http(alias, endpoint, model, use_api_key, timeout_ms, false)
+    }
+
+    /// Explicitly authorize a keyless HTTP connection to the single canonical
+    /// Tailnet endpoint. Parsing is pure; check the OS route separately.
+    pub fn new_with_tailscale_http(
+        alias: &str,
+        endpoint: &str,
+        model: &str,
+        use_api_key: bool,
+        timeout_ms: u64,
+        allow_tailscale_http: bool,
     ) -> Result<Self, ProviderError> {
         use ProviderError::InvalidProfile;
         if alias.is_empty()
@@ -127,17 +151,26 @@ impl Profile {
                 .trim_matches(['[', ']'])
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|addr| addr.is_loopback());
-        match endpoint.scheme() {
-            "https" if use_api_key || loopback => {}
-            "http" if loopback => {}
-            _ => return Err(InvalidProfile),
-        }
+        let tailnet = if allow_tailscale_http {
+            if use_api_key {
+                return Err(InvalidProfile);
+            }
+            Some(tailnet::Target::parse(raw_endpoint, &endpoint).ok_or(InvalidProfile)?)
+        } else {
+            match endpoint.scheme() {
+                "https" if use_api_key || loopback => {}
+                "http" if loopback => {}
+                _ => return Err(InvalidProfile),
+            }
+            None
+        };
         Ok(Self {
             alias: alias.to_string(),
             endpoint,
             model: model.to_string(),
             use_api_key,
             timeout_ms,
+            tailnet,
         })
     }
 
@@ -153,6 +186,16 @@ impl Profile {
     pub fn uses_api_key(&self) -> bool {
         self.use_api_key
     }
+    pub fn uses_tailscale_http(&self) -> bool {
+        self.tailnet.is_some()
+    }
+
+    /// Validate the current route without a connect, DNS, or access to a key.
+    /// A later request repeats this check; a successful observation is not a lease.
+    pub fn verify_tailscale_route(&self) -> Result<(), ProviderError> {
+        self.tailnet.map_or(Ok(()), tailnet::verify)
+    }
+
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms
     }
@@ -331,21 +374,9 @@ fn complete_inner(
     }) {
         return Err(E::InvalidRequest);
     }
-    let timeout = Duration::from_millis(profile.timeout_ms);
-    let mut builder = Client::builder()
-        .use_rustls_tls()
-        .timeout(timeout)
-        .connect_timeout(timeout.min(Duration::from_secs(5)))
-        .redirect(redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .no_proxy()
-        .http1_only();
-    if profile.endpoint.host_str() == Some("localhost") {
-        // A modified system DNS/hosts file cannot send plaintext to a remote
-        // server under the localhost name. Use the literal IPv6 address if needed.
-        builder = builder.resolve("localhost", SocketAddr::from(([127, 0, 0, 1], 0)));
+    if profile.uses_tailscale_http() && secret.is_some() {
+        return Err(E::InvalidProfile);
     }
-    let client = builder.build().map_err(|_| E::Unavailable)?;
     let chat = ChatRequest {
         model: &profile.model,
         messages: [
@@ -362,7 +393,37 @@ fn complete_inner(
         stream: false,
         n: 1,
     };
-    let mut request = client.post(profile.endpoint.clone()).json(&chat);
+    let body = if let Some(target) = profile.tailnet {
+        let payload = serde_json::to_vec(&chat).map_err(|_| E::InvalidRequest)?;
+        tailnet::request(target, payload, Duration::from_millis(profile.timeout_ms))?
+    } else {
+        standard_request(profile, &chat, secret)?
+    };
+    decode_response(body, secret)
+}
+
+fn standard_request(
+    profile: &Profile,
+    chat: &ChatRequest<'_>,
+    secret: Option<&str>,
+) -> Result<Vec<u8>, ProviderError> {
+    use ProviderError as E;
+    let timeout = Duration::from_millis(profile.timeout_ms);
+    let mut builder = Client::builder()
+        .use_rustls_tls()
+        .timeout(timeout)
+        .connect_timeout(timeout.min(Duration::from_secs(5)))
+        .redirect(redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_proxy()
+        .http1_only();
+    if profile.endpoint.host_str() == Some("localhost") {
+        // A modified system DNS/hosts file cannot send plaintext to a remote
+        // server under the localhost name. Use the literal IPv6 address if needed.
+        builder = builder.resolve("localhost", SocketAddr::from(([127, 0, 0, 1], 0)));
+    }
+    let client = builder.build().map_err(|_| E::Unavailable)?;
+    let mut request = client.post(profile.endpoint.clone()).json(chat);
     if let Some(secret) = secret {
         let bearer = Zeroizing::new(format!("Bearer {secret}"));
         let mut auth = header::HeaderValue::from_str(&bearer).map_err(|_| E::InvalidKey)?;
@@ -409,6 +470,11 @@ fn complete_inner(
     if body.len() > MAX_HTTP_RESPONSE {
         return Err(E::ResponseTooLarge);
     }
+    Ok(body)
+}
+
+fn decode_response(body: Vec<u8>, secret: Option<&str>) -> Result<Completion, ProviderError> {
+    use ProviderError as E;
     let body = Zeroizing::new(body);
     let mut output: ChatResponse = serde_json::from_slice(&body).map_err(|_| E::InvalidResponse)?;
     if output.choices.len() != 1 {

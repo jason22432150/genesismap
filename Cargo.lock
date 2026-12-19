@@ -610,10 +610,17 @@ dependencies = [
 name = "genesis-ai-provider"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "keyring",
  "reqwest",
  "serde",
  "serde_json",
+ "socket2",
+ "tokio",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

@@ -22,6 +22,7 @@ const SYSTEM_MESSAGE: &str = r#"You are a game decision component, not a user as
 struct Connection {
     profile: Profile,
     public_model: String,
+    revision: u64,
 }
 
 #[derive(Default)]
@@ -33,12 +34,14 @@ struct Usage {
     with_usage: u32,
     transport_errors: u32,
     last_latency_ms: u64,
+    last_error_kind: Option<&'static str>,
 }
 
 struct Finished {
     ticket: Ticket,
     profile: String,
     elapsed_ms: u64,
+    revision: u64,
     result: Result<Completion, ProviderError>,
 }
 
@@ -46,6 +49,7 @@ pub struct AiRuntime {
     scheduler: Scheduler,
     profiles: BTreeMap<String, Connection>,
     usage: BTreeMap<String, Usage>,
+    profile_revision: u64,
     // Active jobs count actual I/O, including stale worlds, not just scheduler tickets.
     active: usize,
     clock: Instant,
@@ -79,6 +83,7 @@ impl AiRuntime {
             scheduler: Scheduler::new(),
             profiles: BTreeMap::new(),
             usage: BTreeMap::new(),
+            profile_revision: 0,
             active: 0,
             clock: Instant::now(),
             tx,
@@ -98,6 +103,7 @@ impl AiRuntime {
         endpoint: &str,
         model: &str,
         require_key: bool,
+        allow_tailscale_http: bool,
     ) -> Result<(), String> {
         if id.eq_ignore_ascii_case("local")
             || id.is_empty()
@@ -111,16 +117,57 @@ impl AiRuntime {
         if !self.profiles.contains_key(id) && self.profiles.len() >= MAX_PROFILES {
             return Err("profile limit reached".into());
         }
-        let profile = Profile::new(id, endpoint, model, require_key, HTTP_TIMEOUT_MS)
-            .map_err(|e| e.to_string())?;
+        let profile = Profile::new_with_tailscale_http(
+            id,
+            endpoint,
+            model,
+            require_key,
+            HTTP_TIMEOUT_MS,
+            allow_tailscale_http,
+        )
+        .map_err(|e| {
+            // Ask the same pure parser if this exact endpoint could work as a
+            // keyless opted-in profile. Never infer trust from a string prefix.
+            if e.kind() == "invalid_profile"
+                && (!allow_tailscale_http || require_key)
+                && Profile::new_with_tailscale_http(
+                    id,
+                    endpoint,
+                    model,
+                    false,
+                    HTTP_TIMEOUT_MS,
+                    true,
+                )
+                .is_ok()
+            {
+                if allow_tailscale_http {
+                    "tailnet_keys_forbidden"
+                } else {
+                    "tailnet_opt_in_required"
+                }
+            } else {
+                e.kind()
+            }
+        })?;
+        // Read-only OS route validation; saving a profile does not contact it.
+        profile.verify_tailscale_route().map_err(|e| e.kind())?;
+        let revision = self
+            .profile_revision
+            .checked_add(1)
+            .ok_or("profile revision limit reached")?;
+        self.profile_revision = revision;
         if self.profiles.contains_key(id) {
             self.scheduler.reset_world();
+            if let Some(usage) = self.usage.get_mut(id) {
+                usage.last_error_kind = None;
+            }
         }
         self.profiles.insert(
             id.into(),
             Connection {
                 profile,
                 public_model: model.into(),
+                revision,
             },
         );
         Ok(())
@@ -128,11 +175,19 @@ impl AiRuntime {
 
     pub fn set_key(&self, id: &str, key: &str) -> Result<(), String> {
         let p = &self.profiles.get(id).ok_or("profile not found")?.profile;
+        if p.uses_tailscale_http() {
+            return Err("tailnet_keys_forbidden".into());
+        }
         store_api_key(p, key).map_err(|e| e.to_string())
     }
 
     pub fn remove_key(&self, id: &str) -> Result<(), String> {
         let p = &self.profiles.get(id).ok_or("profile not found")?.profile;
+        if p.uses_tailscale_http() {
+            // This alias has no Tailnet credential. Never delete a legacy key
+            // for another transport when the active profile is keyless.
+            return Err("tailnet_keys_forbidden".into());
+        }
         delete_api_key(p).map_err(|e| e.to_string())
     }
 
@@ -184,10 +239,17 @@ impl AiRuntime {
         let now = self.clock.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         while let Ok(finished) = self.rx.try_recv() {
             self.active = self.active.saturating_sub(1);
+            let is_current_profile = self
+                .profiles
+                .get(&finished.profile)
+                .is_some_and(|profile| profile.revision == finished.revision);
             let u = self.usage.entry(finished.profile).or_default();
             u.last_latency_ms = finished.elapsed_ms;
             match finished.result {
                 Ok(completion) => {
+                    if is_current_profile {
+                        u.last_error_kind = None;
+                    }
                     if let Some(n) = completion.prompt_tokens {
                         u.prompt_tokens += u64::from(n);
                     }
@@ -208,6 +270,9 @@ impl AiRuntime {
                         .complete(sim, finished.ticket, now, &completion.content);
                 }
                 Err(error) => {
+                    if is_current_profile {
+                        u.last_error_kind = Some(error.kind());
+                    }
                     u.transport_errors += 1;
                     let retry = matches!(error.kind(), "timeout" | "unavailable");
                     let _ = self.scheduler.fail(sim, finished.ticket, now, retry);
@@ -238,6 +303,7 @@ impl AiRuntime {
             let tx = self.tx.clone();
             let p = connection.profile.clone();
             let alias = request.profile.clone();
+            let revision = connection.revision;
             let ticket = request.ticket;
             let spawn = std::thread::Builder::new()
                 .name("genesismap-model".into())
@@ -249,6 +315,7 @@ impl AiRuntime {
                         ticket,
                         profile: alias,
                         elapsed_ms,
+                        revision,
                         result,
                     });
                 });
@@ -265,6 +332,8 @@ impl AiRuntime {
         let profiles:Vec<_>=self.profiles.iter().map(|(id,p)| {
             let usage=self.usage.get(id);
             json!({"id":id, "model":p.public_model,
+                "tailscale_http":p.profile.uses_tailscale_http(),
+                "last_error_kind":usage.and_then(|u| u.last_error_kind),
                 "requests":usage.map_or(0,|u|u.requests), "usage_reported":usage.map_or(0,|u|u.with_usage),
                 "prompt_tokens":usage.map_or(0,|u|u.prompt_tokens), "completion_tokens":usage.map_or(0,|u|u.completion_tokens),
                 "total_tokens":usage.map_or(0,|u|u.provider_total_tokens), "transport_errors":usage.map_or(0,|u|u.transport_errors), "last_latency_ms":usage.map_or(0,|u|u.last_latency_ms)})
