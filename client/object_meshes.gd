@@ -1,6 +1,7 @@
 extends RefCounted
 ## Original, texture-free low-poly props for the existing world entities.
-## Every model uses one opaque, lit surface, rests on Y=0 and fits one grid tile.
+## Every model has a single opaque surface and rests on Y=0. Buildings
+## author real vertical units; object_layer fits X/Z to the native footprint.
 const LIVING_KINDS := ["tree", "sapling", "stump", "fruit", "fruit_bare", "wildlife"]
 const KINDS := [
 	"camp", "settlement", "warehouse", "workshop", "residence", "food", "wood", "stone",
@@ -13,6 +14,8 @@ const WINDOW := Color("#244f66")
 const COTTAGE_WALL := Color("#e9c79d")
 const COTTAGE_ROOF := Color("#487865")
 const COTTAGE_EAVE := Color("#304b3e")
+const DOOR_HEIGHT := {"settlement": 1.58, "residence": 1.56, "warehouse": 1.61, "workshop": 1.59}
+const ROOF_HEIGHT := {"settlement": 2.42, "residence": 2.26, "warehouse": 2.22, "workshop": 2.38}
 static var _cache: Dictionary = {}
 static var _coarse_cache: Dictionary = {}
 static var _material: StandardMaterial3D
@@ -116,14 +119,8 @@ static func mesh_for(kind: String) -> ArrayMesh:
 	match kind:
 		"camp":
 			_camp(g)
-		"settlement":
-			_settlement(g)
-		"warehouse":
-			_warehouse(g)
-		"workshop":
-			_workshop(g)
-		"residence":
-			_residence(g, false)
+		"settlement", "warehouse", "workshop", "residence":
+			_architecture(g, kind, false)
 		"food":
 			_food(g)
 		"wood":
@@ -146,58 +143,156 @@ static func mesh_for(kind: String) -> ArrayMesh:
 	_cache[kind] = result
 	return result
 
-static func _gable(g: Surface, half: Vector2, y: float, ridge: float, dye: Color, trim: Color) -> void:
-	var lx := -half.x
-	var rx := half.x
-	var bz := -half.y
-	var fz := half.y
-	var left_back := Vector3(lx, y, bz)
-	var left_front := Vector3(lx, y, fz)
-	var right_back := Vector3(rx, y, bz)
-	var right_front := Vector3(rx, y, fz)
-	var peak_back := Vector3(0, ridge, bz)
-	var peak_front := Vector3(0, ridge, fz)
-	g.quad(left_back, left_front, peak_front, peak_back, dye.darkened(0.10), Vector3(-1, 1, 0))
-	g.quad(peak_back, peak_front, right_front, right_back, dye, Vector3(1, 1, 0))
-	g.triangle(left_front, right_front, peak_front, trim, Vector3.BACK)
-	g.triangle(left_back, right_back, peak_back, trim.darkened(0.12), Vector3.FORWARD)
-	for i in range(1, 5):
-		var dz := lerpf(bz, fz, i / 5.0)
-		g.cylinder(Vector3(lx, y + 0.004, dz), Vector3(0, ridge + 0.004, dz), 0.008, 0.008, 4, trim.darkened(0.17))
-		g.cylinder(Vector3(rx, y + 0.004, dz), Vector3(0, ridge + 0.004, dz), 0.008, 0.008, 4, trim.darkened(0.11))
+## Tall facades and real door highlights are geometric, not a uniform
+## vertical stretch of the previous miniature proportions. Share the major
+## silhouette between both LODs and add decoration only at close range.
+static func _architecture(g: Surface, kind: String, coarse: bool) -> void:
+	var door := float(DOOR_HEIGHT[kind])
+	var roof := float(ROOF_HEIGHT[kind])
+	match kind:
+		"residence":
+			_cottage(g, coarse, door, roof)
+		"warehouse":
+			_storehouse(g, coarse, door, roof)
+		"workshop":
+			_workshop(g, coarse, door, roof)
+		_:
+			_settlement(g, coarse, door, roof)
 
-## A low green-gabled cottage with a porch and bright window, distinct from
-## the orange civic settlement, tall chimney workshop and wide blue warehouse.
-static func _residence(g: Surface, coarse: bool) -> void:
-	var sill := 0.045
-	var porch := Color("#bc9974")
-	g.box(Vector3(-0.315, 0, -0.285), Vector3(0.315, 0.321, 0.258), COTTAGE_WALL)
-	_coarse_gable(g, Vector2(0.368, 0.309), 0.314, 0.536, COTTAGE_ROOF, COTTAGE_EAVE)
-	g.quad(Vector3(-0.332, 0.265, 0.257), Vector3(0.332, 0.265, 0.257),
-		Vector3(0.332, 0.217, 0.427), Vector3(-0.332, 0.217, 0.427), COTTAGE_ROOF.darkened(0.09), Vector3.UP)
-	g.box(Vector3(-0.323, 0, 0.255), Vector3(0.323, sill, 0.417), porch)
-	_front(g, -0.259, 0.260, Vector2(0.155, 0.206), TIMBER, sill)
-	_front(g, 0.019, 0.261, Vector2(0.168, 0.102), Color("#f2c47e"), 0.105)
-	for x: float in [-0.291, 0.291]:
+
+static func _cottage(g: Surface, coarse: bool, door: float, roof: float) -> void:
+	var front := 0.262
+	var porch := Color("#c5a881")
+	g.box(Vector3(-0.344, 0, -0.300), Vector3(0.344, 1.647, front), COTTAGE_WALL)
+	_coarse_gable(g, Vector2(0.397, 0.319), 1.62, roof, COTTAGE_ROOF, COTTAGE_EAVE)
+	g.quad(Vector3(-0.363, 1.55, front), Vector3(0.363, 1.55, front),
+		Vector3(0.363, 1.47, 0.429), Vector3(-0.363, 1.47, 0.429), COTTAGE_ROOF, Vector3.UP)
+	g.box(Vector3(-0.369, 0, 0.257), Vector3(0.369, 0.052, 0.431), porch)
+	_front(g, -0.290, front + 0.006, Vector2(0.313, door), TIMBER, 0.027)
+	_front(g, 0.082, front + 0.008, Vector2(0.227, 0.44), Color("#eacc94"), 0.79)
+	for x: float in [-0.332, 0.332]:
 		if coarse:
-			g.quad(Vector3(x - 0.026, sill, 0.394), Vector3(x + 0.026, sill, 0.394),
-				Vector3(x + 0.026, 0.217, 0.395), Vector3(x - 0.026, 0.217, 0.395), TIMBER, Vector3.BACK)
+			_front(g, x - 0.020, 0.405, Vector2(0.043, 1.46), TIMBER, 0.047)
 		else:
-			g.box(Vector3(x - 0.020, sill, 0.370), Vector3(x + 0.020, 0.218, 0.408), TIMBER)
+			g.box(Vector3(x - 0.021, 0.045, 0.382), Vector3(x + 0.021, 1.481, 0.414), TIMBER)
 	if coarse:
 		return
-	g.box(Vector3(-0.329, 0.040, -0.293), Vector3(0.328, 0.062, 0.263), Color("#87796b"))
-	g.box(Vector3(-0.289, 0.004, 0.409), Vector3(-0.077, 0.023, 0.449), porch.lightened(0.16))
-	g.box(Vector3(-0.243, sill + 0.004, 0.260), Vector3(-0.122, 0.236, 0.274), Color("#a57556"))
-	g.box(Vector3(-0.145, 0.140, 0.273), Vector3(-0.127, 0.159, 0.285), Color("#edc681"))
-	_window(g, 0.103, 0.103, 0.264, 0.145, 0.101, Color("#8c6550"))
-	_front(g, 0.042, 0.289, Vector2(0.122, 0.085), Color("#e4b774"), 0.112)
-	g.box(Vector3(0.015, 0.090, 0.280), Vector3(0.192, 0.105, 0.308), Color("#aa7552"))
-	g.box(Vector3(-0.098, 0.288, 0.309), Vector3(0.097, 0.335, 0.324), COTTAGE_EAVE)
-	_front(g, -0.043, 0.310, Vector2(0.086, 0.092), Color("#c5d6b4"), 0.365)
-	for z: float in [-0.205, -0.057, 0.092, 0.239]:
-		g.cylinder(Vector3(-0.361, 0.322, z), Vector3(0, 0.541, z), 0.009, 0.009, 4, COTTAGE_EAVE)
-		g.cylinder(Vector3(0, 0.541, z), Vector3(0.361, 0.322, z), 0.009, 0.009, 4, COTTAGE_EAVE)
+	g.box(Vector3(-0.305, 0.038, front + 0.005), Vector3(0.039, 1.598, front + 0.025), TIMBER)
+	g.box(Vector3(-0.277, 0.047, front + 0.025), Vector3(0.013, 1.531, front + 0.036), Color("#98694b"))
+	g.box(Vector3(-0.047, 0.700, front + 0.035), Vector3(-0.019, 0.783, front + 0.055), Color("#f2cb83"))
+	_facade_window(g, 0.196, 0.76, front + 0.004, 0.189, 0.46, Color("#ab805d"), Color("#fed18e"))
+	g.box(Vector3(-0.349, 0, -0.302), Vector3(0.350, 0.132, front + 0.012), Color("#81776b"))
+	g.box(Vector3(-0.259, 0, 0.397), Vector3(0.052, 0.032, 0.451), porch.lightened(0.10))
+	_front(g, -0.045, 0.321, Vector2(0.090, 0.24), Color("#c4d3aa"), 1.77)
+	_roof_ribs(g, 0.394, 0.31, 1.623, roof + 0.009, COTTAGE_EAVE)
+
+
+static func _settlement(g: Surface, coarse: bool, door: float, roof: float) -> void:
+	var front := 0.303
+	var wall := Color("#efd6ad")
+	var brick := Color("#ad6448")
+	var trim := Color("#8c4638")
+	g.box(Vector3(-0.362, 0, -0.311), Vector3(0.362, 1.73, front), wall)
+	_coarse_gable(g, Vector2(0.423, 0.347), 1.69, roof, brick, trim)
+	g.box(Vector3(0.197, 1.82, -0.171), Vector3(0.313, 2.28, -0.034), Color("#885f55"))
+	_front(g, -0.160, front + 0.007, Vector2(0.320, door), TIMBER, 0.045)
+	for x: float in [-0.271, 0.271]:
+		_front(g, x - 0.058, front + 0.007, Vector2(0.116, 0.38), WINDOW, 0.975)
+	if coarse:
+		return
+	for x: float in [-0.337, 0.337]:
+		g.box(Vector3(x - 0.028, 0.09, front - 0.01), Vector3(x + 0.028, 1.686, front + 0.035), TIMBER)
+		g.box(Vector3(x - 0.028, 0.09, -0.337), Vector3(x + 0.028, 1.686, -0.303), TIMBER)
+	g.box(Vector3(-0.378, 0, -0.339), Vector3(0.379, 0.176, front + 0.012), Color("#888476"))
+	g.box(Vector3(-0.189, 0, 0.311), Vector3(0.188, 0.079, 0.423), Color("#a49882"))
+	g.box(Vector3(-0.159, 0.074, front + 0.01), Vector3(0.157, 1.60, front + 0.03), TIMBER)
+	g.box(Vector3(-0.130, 0.084, front + 0.03), Vector3(0.129, 1.535, front + 0.043), Color("#966748"))
+	for x: float in [-0.271, 0.271]:
+		_facade_window(g, x, 0.950, front + 0.005, 0.118, 0.43, Color("#a47f55"), WINDOW)
+	g.box(Vector3(0.186, 2.262, -0.188), Vector3(0.325, 2.302, -0.016), Color("#5e4c46"))
+	_roof_ribs(g, 0.419, 0.338, 1.696, roof + 0.007, trim)
+
+
+static func _storehouse(g: Surface, coarse: bool, door: float, roof: float) -> void:
+	var front := 0.285
+	var wall := Color("#bba68e")
+	var beam := Color("#644d40")
+	var roof_color := Color("#547187")
+	g.box(Vector3(-0.394, 0, -0.281), Vector3(0.394, 1.753, front), wall)
+	_coarse_gable(g, Vector2(0.442, 0.335), 1.719, roof, roof_color, Color("#394f61"))
+	_front(g, -0.307, front + 0.006, Vector2(0.615, door), beam, 0.04)
+	_front(g, -0.281, front + 0.012, Vector2(0.268, door - 0.075), Color("#70857e"), 0.075)
+	_front(g, 0.013, front + 0.012, Vector2(0.269, door - 0.075), Color("#70857e"), 0.075)
+	g.box(Vector3(-0.317, 0, 0.279), Vector3(0.318, 0.057, 0.384), LIGHT_WOOD)
+	if coarse:
+		return
+	for x: float in [-0.359, 0.359]:
+		g.box(Vector3(x - 0.024, 0.00, front - 0.015), Vector3(x + 0.024, 1.736, front + 0.026), beam)
+	for side: float in [-1.0, 1.0]:
+		var from := Vector3(side * 0.037, 0.275, front + 0.026)
+		var to := Vector3(side * 0.272, 1.381, front + 0.029)
+		g.cylinder(from, to, 0.015, 0.014, 4, beam)
+		for y: float in [0.187, 1.415]:
+			var l := minf(side * 0.028, side * 0.279)
+			_front(g, l, front + 0.021, Vector2(0.253, 0.066), Color("#53675f"), y)
+	g.box(Vector3(-0.065, 0.778, front + 0.028), Vector3(0.065, 0.848, front + 0.050), Color("#c3ab79"))
+	_front(g, -0.075, 0.337, Vector2(0.15, 0.196), Color("#749da5"), 1.82)
+	_roof_ribs(g, 0.437, 0.329, 1.729, roof + 0.012, Color("#3f5867"))
+
+
+static func _workshop(g: Surface, coarse: bool, door: float, roof: float) -> void:
+	var copper := Color("#c99149")
+	var stone := Color("#9d9687")
+	var dark := Color("#594639")
+	var opening := 0.185
+	if coarse:
+		g.box(Vector3(-0.364, 0, -0.323), Vector3(0.357, 0.057, 0.403), Color("#847765"))
+		_front(g, -0.362, -0.261, Vector2(0.583, 1.64), dark, 0.05)
+		g.quad(Vector3(-0.363, 0.045, -0.319), Vector3(-0.363, 0.045, 0.272),
+			Vector3(-0.363, door, 0.272), Vector3(-0.363, door, -0.319), TIMBER, Vector3.LEFT)
+		for x: float in [-0.307, 0.184]:
+			_front(g, x - 0.025, 0.305, Vector2(0.051, door + 0.017), TIMBER, 0.05)
+		g.quad(Vector3(-0.410, 2.043, -0.367), Vector3(-0.410, 2.043, 0.348),
+			Vector3(0.294, 1.703, 0.348), Vector3(0.294, 1.703, -0.367), copper, Vector3.UP)
+		_front(g, -0.397, 0.350, Vector2(0.680, 0.11), copper.darkened(0.36), door)
+		g.box(Vector3(0.177, 0, -0.231), Vector3(0.410, roof - 0.038, 0.003), stone)
+		g.box(Vector3(0.155, roof - 0.066, -0.254), Vector3(0.431, roof, 0.022), Color("#73685e"))
+		return
+	g.box(Vector3(-0.364, 0, -0.323), Vector3(0.357, 0.057, 0.403), Color("#847765"))
+	g.box(Vector3(-0.363, 0.05, -0.319), Vector3(0.272, 1.64, -0.253), dark)
+	g.box(Vector3(-0.363, 0.05, -0.317), Vector3(-0.283, door, 0.271), TIMBER)
+	g.box(Vector3(opening, 0.055, -0.323), Vector3(0.260, door, 0.271), stone)
+	for x: float in [-0.308, 0.185]:
+		g.box(Vector3(x - 0.025, 0.051, 0.259), Vector3(x + 0.025, door + 0.078, 0.306), TIMBER)
+	g.quad(Vector3(-0.410, 2.043, -0.367), Vector3(-0.410, 2.043, 0.348),
+		Vector3(0.294, 1.703, 0.348), Vector3(0.294, 1.703, -0.367), copper, Vector3.UP)
+	_front(g, -0.397, 0.350, Vector2(0.680, 0.11), copper.darkened(0.36), door)
+	# Rectangular masonry chimney is inexpensive in both LODs.
+	g.box(Vector3(0.177, 0.0, -0.231), Vector3(0.410, roof - 0.038, 0.003), stone)
+	g.box(Vector3(0.155, roof - 0.066, -0.254), Vector3(0.431, roof, 0.022), Color("#73685e"))
+	for z: float in [-0.291, -0.101, 0.089, 0.282]:
+		g.cylinder(Vector3(-0.410, 2.049, z), Vector3(0.292, 1.709, z), 0.009, 0.009, 4, copper.darkened(0.29))
+	for y: float in [0.36, 0.68, 1.0, 1.32, 1.64, 1.96, 2.22]:
+		_front(g, 0.178, 0.004, Vector2(0.230, 0.017), Color("#7e7165"), y)
+	for x: float in [-0.255, 0.117]:
+		g.box(Vector3(x - 0.024, 0.057, 0.167), Vector3(x + 0.023, 0.57, 0.224), dark)
+	g.box(Vector3(-0.285, 0.561, -0.064), Vector3(0.156, 0.655, 0.283), LIGHT_WOOD)
+	g.box(Vector3(-0.133, 0.652, 0.037), Vector3(-0.057, 0.760, 0.150), IRON)
+	g.box(Vector3(-0.171, 0.741, 0.021), Vector3(-0.013, 0.815, 0.166), IRON.lightened(0.22))
+
+
+static func _roof_ribs(g: Surface, x: float, z: float, eave: float, peak: float, tint: Color) -> void:
+	for fraction: float in [-0.72, -0.24, 0.24, 0.72]:
+		var at := z * fraction
+		g.cylinder(Vector3(-x, eave, at), Vector3(0, peak, at), 0.008, 0.008, 4, tint.lightened(0.09))
+		g.cylinder(Vector3(0, peak, at), Vector3(x, eave, at), 0.008, 0.008, 4, tint)
+
+
+static func _facade_window(g: Surface, x: float, y: float, front: float, w: float, h: float, frame: Color, glass: Color) -> void:
+	g.box(Vector3(x - w * 0.5 - 0.014, y - 0.027, front), Vector3(x + w * 0.5 + 0.014, y + h + 0.027, front + 0.021), frame)
+	_front(g, x - w * 0.5, front + 0.024, Vector2(w, h), glass, y)
+	_front(g, x - 0.009, front + 0.028, Vector2(0.018, h), frame, y)
+	_front(g, x - w * 0.5, front + 0.028, Vector2(w, 0.042), frame, y + h * 0.5)
 
 
 static func _window(g: Surface, x: float, y: float, front: float, w: float, h: float, frame: Color) -> void:
@@ -229,74 +324,6 @@ static func _camp(g: Surface) -> void:
 	for x: float in [-0.39, 0.39]:
 		g.cylinder(Vector3(x, 0.005, 0.32), Vector3(x * 0.96, 0.10, 0.32), 0.025, 0.015, 5, LIGHT_WOOD)
 		g.cylinder(Vector3(x, 0.08, 0.32), Vector3(x * 0.72, 0.15, 0.31), 0.008, 0.008, 4, Color("#d6c39e"))
-
-static func _settlement(g: Surface) -> void:
-	var plaster := Color("#efd9a8")
-	var brick := Color("#b6573b")
-	g.box(Vector3(-0.33, 0, -0.30), Vector3(0.33, 0.063, 0.32), Color("#848473"))
-	g.box(Vector3(-0.30, 0.063, -0.28), Vector3(0.30, 0.372, 0.28), plaster)
-	for x: float in [-0.288, 0.288]:
-		g.box(Vector3(x - 0.017, 0.057, -0.29), Vector3(x + 0.017, 0.38, 0.29), TIMBER)
-	g.box(Vector3(-0.078, 0.062, 0.279), Vector3(0.078, 0.273, 0.302), TIMBER)
-	g.box(Vector3(-0.056, 0.064, 0.302), Vector3(0.056, 0.248, 0.310), Color("#a36644"))
-	g.box(Vector3(0.035, 0.145, 0.310), Vector3(0.053, 0.165, 0.322), Color("#f0c879"))
-	g.box(Vector3(-0.11, 0.0, 0.291), Vector3(0.11, 0.05, 0.395), Color("#978b6b"))
-	_window(g, -0.18, 0.187, 0.279, 0.093, 0.086, Color("#b5814c"))
-	_window(g, 0.18, 0.187, 0.279, 0.093, 0.086, Color("#b5814c"))
-	_gable(g, Vector2(0.367, 0.34), 0.361, 0.592, brick, Color("#9a4834"))
-	g.box(Vector3(0.117, 0.44, -0.198), Vector3(0.213, 0.651, -0.100), Color("#a37767"))
-	g.box(Vector3(0.103, 0.641, -0.212), Vector3(0.224, 0.677, -0.087), Color("#634d48"))
-
-static func _warehouse(g: Surface) -> void:
-	var wall := Color("#b39b77")
-	var beam := Color("#654b3b")
-	var roof := Color("#517184")
-	g.box(Vector3(-0.407, 0, -0.321), Vector3(0.407, 0.055, 0.359), Color("#82796a"))
-	g.box(Vector3(-0.385, 0.055, -0.294), Vector3(0.385, 0.382, 0.294), wall)
-	for x: float in [-0.367, 0.367]:
-		g.box(Vector3(x - 0.027, 0.055, 0.286), Vector3(x + 0.027, 0.388, 0.312), beam)
-	g.box(Vector3(-0.30, 0.051, 0.291), Vector3(0.30, 0.322, 0.327), beam)
-	for side: float in [-1.0, 1.0]:
-		var center := side * 0.143
-		g.box(Vector3(center - 0.137, 0.059, 0.326), Vector3(center + 0.137, 0.30, 0.337), Color("#627c79"))
-		for y: float in [0.105, 0.245]:
-			g.box(Vector3(center - 0.137, y, 0.334), Vector3(center + 0.137, y + 0.015, 0.344), Color("#31494c"))
-		g.cylinder(Vector3(center - 0.126, 0.108, 0.341), Vector3(center + 0.125, 0.248, 0.341), 0.016, 0.016, 4, beam)
-		g.box(Vector3(center - side * 0.103 - 0.011, 0.155, 0.341),
-			Vector3(center - side * 0.103 + 0.011, 0.177, 0.352), Color("#c2ab74"))
-	g.box(Vector3(-0.22, 0.005, 0.347), Vector3(0.22, 0.04, 0.418), LIGHT_WOOD)
-	_gable(g, Vector2(0.431, 0.345), 0.37, 0.550, roof, Color("#3b5060"))
-	_window(g, 0.0, 0.397, 0.348, 0.105, 0.068, Color("#7c9ca1"))
-
-static func _workshop(g: Surface) -> void:
-	var stone := Color("#978d80")
-	var copper := Color("#cf9243")
-	var dark := Color("#483c31")
-	g.box(Vector3(-0.361, 0, -0.32), Vector3(0.38, 0.047, 0.369), Color("#807564"))
-	g.box(Vector3(-0.336, 0.047, -0.31), Vector3(0.176, 0.431, -0.235), TIMBER)
-	g.box(Vector3(-0.34, 0.047, -0.31), Vector3(-0.28, 0.435, 0.23), Color("#ae7a4c"))
-	for x: float in [-0.33, 0.14]:
-		var h := 0.49 if x < 0 else 0.40
-		g.box(Vector3(x - 0.023, 0.047, 0.240), Vector3(x + 0.023, h, 0.288), TIMBER)
-	g.quad(Vector3(-0.371, 0.509, -0.347), Vector3(-0.371, 0.509, 0.333),
-		Vector3(0.196, 0.389, 0.333), Vector3(0.196, 0.389, -0.347), copper, Vector3.UP)
-	for z: float in [-0.23, -0.03, 0.17, 0.32]:
-		g.cylinder(Vector3(-0.37, 0.518, z), Vector3(0.198, 0.399, z), 0.010, 0.010, 4, copper.darkened(0.17))
-	# Workbench sits within the large open front of the lean-to.
-	for x: float in [-0.24, 0.045]:
-		g.box(Vector3(x - 0.018, 0.047, 0.205), Vector3(x + 0.018, 0.19, 0.246), dark)
-	g.box(Vector3(-0.272, 0.18, 0.063), Vector3(0.082, 0.219, 0.271), LIGHT_WOOD)
-	g.box(Vector3(-0.172, 0.217, 0.148), Vector3(-0.093, 0.274, 0.216), IRON)
-	g.box(Vector3(-0.202, 0.267, 0.139), Vector3(-0.051, 0.303, 0.222), Color("#738d92"))
-	# Round masonry chimney silhouette on the opposite end from the open bay.
-	g.cylinder(Vector3(0.261, 0.047, -0.128), Vector3(0.261, 0.341, -0.128), 0.138, 0.124, 8, stone)
-	g.cylinder(Vector3(0.261, 0.33, -0.128), Vector3(0.261, 0.686, -0.128), 0.09, 0.076, 8, Color("#a78566"))
-	for y: float in [0.402, 0.491, 0.581]:
-		g.cylinder(Vector3(0.261, y, -0.128), Vector3(0.261, y + 0.022, -0.128), 0.089, 0.087, 8, stone.darkened(0.14))
-	g.cylinder(Vector3(0.261, 0.670, -0.128), Vector3(0.261, 0.722, -0.128), 0.100, 0.093, 8, stone)
-	g.disk(Vector3(0.261, 0.723, -0.128), Vector3.UP, 0.060, 8, dark)
-	g.box(Vector3(0.204, 0.066, -0.007), Vector3(0.318, 0.183, 0.023), dark)
-	g.box(Vector3(0.227, 0.078, 0.021), Vector3(0.297, 0.137, 0.035), Color("#f1aa56"))
 
 static func _food(g: Surface) -> void:
 	var crate := Color("#a97742")
@@ -388,29 +415,8 @@ static func coarse_mesh_for(kind: String) -> ArrayMesh:
 			_coarse_gable(g, Vector2(0.33, 0.31), 0.035, 0.54, Color("#87bdaf"), Color("#c6dfca"))
 			g.triangle(Vector3(-0.12, 0.038, 0.313), Vector3(0.16, 0.038, 0.313),
 				Vector3(0.025, 0.37, 0.313), Color("#264f4a"), Vector3.BACK)
-		"settlement":
-			g.box(Vector3(-0.30, 0, -0.28), Vector3(0.30, 0.372, 0.28), Color("#efd9a8"))
-			_coarse_gable(g, Vector2(0.367, 0.34), 0.361, 0.592, Color("#b6573b"), Color("#9a4834"))
-			_front(g, -0.07, 0.287, Vector2(0.14, 0.24), TIMBER)
-			_front(g, -0.205, 0.287, Vector2(0.073, 0.09), WINDOW, 0.16)
-			_front(g, 0.132, 0.287, Vector2(0.073, 0.09), WINDOW, 0.16)
-			g.box(Vector3(0.117, 0.44, -0.198), Vector3(0.223, 0.677, -0.087), Color("#a37767"))
-		"warehouse":
-			g.box(Vector3(-0.385, 0, -0.294), Vector3(0.385, 0.382, 0.294), Color("#b39b77"))
-			_coarse_gable(g, Vector2(0.431, 0.345), 0.37, 0.550, Color("#517184"), Color("#3b5060"))
-			_front(g, -0.309, 0.301, Vector2(0.618, 0.31), TIMBER)
-			_front(g, -0.29, 0.306, Vector2(0.28, 0.269), Color("#627c79"), 0.018)
-			_front(g, 0.01, 0.306, Vector2(0.28, 0.269), Color("#627c79"), 0.018)
-			g.box(Vector3(-0.22, 0, 0.31), Vector3(0.22, 0.04, 0.418), LIGHT_WOOD)
-		"workshop":
-			g.box(Vector3(-0.351, 0, -0.31), Vector3(0.155, 0.395, 0.277), TIMBER)
-			g.quad(Vector3(-0.371, 0.509, -0.347), Vector3(-0.371, 0.509, 0.333),
-				Vector3(0.196, 0.389, 0.333), Vector3(0.196, 0.389, -0.347), Color("#cf9243"), Vector3.UP)
-			_front(g, -0.245, 0.284, Vector2(0.257, 0.29), Color("#483c31"))
-			g.cylinder(Vector3(0.263, 0, -0.128), Vector3(0.263, 0.722, -0.128), 0.128, 0.093, 5, Color("#a78566"))
-			g.disk(Vector3(0.263, 0.723, -0.128), Vector3.UP, 0.060, 5, Color("#483c31"))
-		"residence":
-			_residence(g, true)
+		"settlement", "warehouse", "workshop", "residence":
+			_architecture(g, kind, true)
 		"food":
 			g.box(Vector3(-0.315, 0, -0.27), Vector3(0.315, 0.155, 0.27), Color("#ae7f4f"))
 			_front(g, -0.297, 0.272, Vector2(0.594, 0.025), Color("#d2a56b"), 0.109)
