@@ -11,6 +11,7 @@ pub enum Role {
 pub enum Capability {
     EditMap,
     SpawnResidents,
+    ManageTribes,
     ManageWorld,
     ControlTime,
     LoadWorld,
@@ -25,7 +26,10 @@ impl Role {
                 | (Self::Observer, Capability::ControlTime)
                 | (
                     Self::God,
-                    Capability::SpawnResidents | Capability::ManageWorld | Capability::ControlTime
+                    Capability::SpawnResidents
+                        | Capability::ManageTribes
+                        | Capability::ManageWorld
+                        | Capability::ControlTime
                 )
         )
     }

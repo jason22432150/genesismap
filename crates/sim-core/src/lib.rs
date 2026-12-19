@@ -2,12 +2,19 @@
 //! access in this library. One call to step advances one logical tick.
 mod authority;
 mod behavior;
+mod economy;
 mod life;
 mod map;
+mod tribe;
 
 pub use authority::{Capability, Role};
 pub use behavior::Navigation;
+pub use economy::{
+    Building, Commodity, Economy, EconomyEvent, EconomyRejection, Nation, NationPolicy, Stock,
+    Territory, TribeAction,
+};
 pub use life::{Activity, DeathCause, MAX_CARRIED_FOOD, NEED_MAX};
+pub use tribe::{Tribe, DEFAULT_TRIBE_SIZE, MAX_TRIBES, MAX_TRIBE_SIZE};
 
 use hecs::World;
 pub use map::{
@@ -19,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 3;
+pub const SNAPSHOT_VERSION: u32 = 4;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -50,14 +57,35 @@ pub struct Resident {
     pub food: u16,
     pub activity: Activity,
     pub nav: Navigation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tribe_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Spawn { species: Species },
-    SpawnAt { species: Species, x: u32, y: u32 },
-    Paint { x: u32, y: u32, terrain: Terrain },
+    Spawn {
+        species: Species,
+    },
+    SpawnAt {
+        species: Species,
+        x: u32,
+        y: u32,
+    },
+    FoundTribe {
+        species: Species,
+        count: u16,
+        x: u32,
+        y: u32,
+    },
+    TribeAction {
+        action: TribeAction,
+    },
+    Paint {
+        x: u32,
+        y: u32,
+        terrain: Terrain,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +95,10 @@ pub enum Rejection {
     OutsideMap,
     Impassable,
     IdExhausted,
+    TribeSize,
+    TribeLimit,
+    HomeOccupied,
+    ProtectedHome,
     MapOverrideLimit,
     TickExhausted,
 }
@@ -74,6 +106,13 @@ pub enum Rejection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EventKind {
+    TribeFounded {
+        id: u64,
+        count: u16,
+    },
+    Economy {
+        event: EconomyEvent,
+    },
     Spawned {
         id: u64,
     },
@@ -134,6 +173,7 @@ pub struct Snapshot {
     pub width: u32,
     pub height: u32,
     pub entities: Vec<Resident>,
+    pub tribes: Vec<Tribe>,
     pub edits: Vec<TileEdit>,
     pub pending: Vec<Command>,
 }
@@ -151,6 +191,7 @@ struct SnapshotWire {
     width: u32,
     height: u32,
     entities: Vec<ResidentWire>,
+    tribes: Option<Vec<Tribe>>,
     edits: Vec<TileEdit>,
     pending: Vec<Command>,
 }
@@ -181,6 +222,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
                 (1 | 2, ResidentWire::Legacy(old)) => {
                     Resident::newborn(old.id, old.species, old.x, old.y)
                 }
+                (3, ResidentWire::Current(current)) if current.tribe_id.is_none() => current,
                 (SNAPSHOT_VERSION, ResidentWire::Current(current)) => current,
                 _ => return Err("resident fields do not match snapshot schema"),
             };
@@ -190,8 +232,13 @@ impl TryFrom<SnapshotWire> for Snapshot {
             (1 | 2, None) => entities
                 .last()
                 .map_or(1, |resident| resident.id.saturating_add(1)),
-            (SNAPSHOT_VERSION, Some(next)) => next,
+            (3 | SNAPSHOT_VERSION, Some(next)) => next,
             _ => return Err("resident allocator does not match snapshot schema"),
+        };
+        let tribes = match (wire.version, wire.tribes) {
+            (1..=3, None) => Vec::new(),
+            (SNAPSHOT_VERSION, Some(tribes)) => tribes,
+            _ => return Err("tribe state does not match snapshot schema"),
         };
         Ok(Self {
             version: wire.version,
@@ -202,6 +249,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
             width: wire.width,
             height: wire.height,
             entities,
+            tribes,
             edits: wire.edits,
             pending: wire.pending,
         })
@@ -210,6 +258,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
 
 pub struct Simulation {
     world: World,
+    tribes: Vec<Tribe>,
     map: map::Map,
     seed: u64,
     tick: u64,
@@ -229,6 +278,7 @@ impl Simulation {
         }
         Ok(Self {
             world: World::new(),
+            tribes: Vec::new(),
             map: map::Map::new(seed, width, height),
             seed,
             tick: 0,
@@ -290,17 +340,26 @@ impl Simulation {
     /// Authoritative map editor transaction; does not advance a simulation tick.
     /// Use only from the local editor authority, never directly from an AI proposal.
     pub fn edit(&mut self, edit: MapEdit) -> Result<EditOutcome, EditError> {
-        let outcome = self.map.edit(edit)?;
+        let tribes = &self.tribes;
+        let outcome = self
+            .map
+            .edit_checked(edit, |point, tile| tribe::allows_tile(tribes, point, tile))?;
         self.invalidate_routes(&outcome);
         Ok(outcome)
     }
     pub fn undo(&mut self) -> Result<EditOutcome, EditError> {
-        let outcome = self.map.undo()?;
+        let tribes = &self.tribes;
+        let outcome = self
+            .map
+            .undo_checked(|point, tile| tribe::allows_tile(tribes, point, tile))?;
         self.invalidate_routes(&outcome);
         Ok(outcome)
     }
     pub fn redo(&mut self) -> Result<EditOutcome, EditError> {
-        let outcome = self.map.redo()?;
+        let tribes = &self.tribes;
+        let outcome = self
+            .map
+            .redo_checked(|point, tile| tribe::allows_tile(tribes, point, tile))?;
         self.invalidate_routes(&outcome);
         Ok(outcome)
     }
@@ -364,6 +423,57 @@ impl Simulation {
         Ok(())
     }
 
+    fn found_tribe(
+        &mut self,
+        species: Species,
+        count: u16,
+        x: u32,
+        y: u32,
+    ) -> Result<u64, Rejection> {
+        if !(1..=MAX_TRIBE_SIZE).contains(&count) {
+            return Err(Rejection::TribeSize);
+        }
+        if self.tribes.len() >= MAX_TRIBES {
+            return Err(Rejection::TribeLimit);
+        }
+        if !self.map.contains(x, y) {
+            return Err(Rejection::OutsideMap);
+        }
+        if !self.map.passable(x, y) {
+            return Err(Rejection::Impassable);
+        }
+        if self.tribes.iter().any(|tribe| tribe.x == x && tribe.y == y) {
+            return Err(Rejection::HomeOccupied);
+        }
+        if self.population() + usize::from(count) > POPULATION_LIMIT {
+            return Err(Rejection::PopulationLimit);
+        }
+        let next = self
+            .next_resident_id
+            .checked_add(u64::from(count))
+            .filter(|&next| next <= MAX_RESIDENT_ID + 1)
+            .ok_or(Rejection::IdExhausted)?;
+        let id = self.tribes.len() as u64 + 1;
+        self.tribes.push(Tribe {
+            id,
+            species,
+            x,
+            y,
+            economy: Economy::default(),
+        });
+        for resident_id in self.next_resident_id..next {
+            let mut resident = Resident::newborn(resident_id, species, x, y);
+            resident.tribe_id = Some(id);
+            self.world.spawn((resident,));
+        }
+        self.next_resident_id = next;
+        Ok(id)
+    }
+
+    pub fn tribes(&self) -> Vec<Tribe> {
+        self.tribes.clone()
+    }
+
     pub fn step(&mut self) -> Vec<Event> {
         let Some(next) = self.tick.checked_add(1) else {
             return vec![Event {
@@ -381,6 +491,21 @@ impl Simulation {
             let kind = match command {
                 Command::Spawn { species } => self.spawn(species, None),
                 Command::SpawnAt { species, x, y } => self.spawn(species, Some((x, y))),
+                Command::FoundTribe {
+                    species,
+                    count,
+                    x,
+                    y,
+                } => match self.found_tribe(species, count, x, y) {
+                    Ok(id) => EventKind::TribeFounded { id, count },
+                    Err(reason) => EventKind::Rejected { reason },
+                },
+                Command::TribeAction { action } => {
+                    let residents = self.residents();
+                    EventKind::Economy {
+                        event: economy::apply(&mut self.map, &mut self.tribes, &residents, action),
+                    }
+                }
                 Command::Paint { x, y, terrain } => {
                     match self.edit(MapEdit {
                         area: EditArea::Brush { x, y, radius: 0 },
@@ -389,6 +514,9 @@ impl Simulation {
                         Ok(_) => EventKind::Painted { x, y, terrain },
                         Err(EditError::TooManyOverrides) => EventKind::Rejected {
                             reason: Rejection::MapOverrideLimit,
+                        },
+                        Err(EditError::ProtectedHome) => EventKind::Rejected {
+                            reason: Rejection::ProtectedHome,
                         },
                         Err(_) => EventKind::Rejected {
                             reason: Rejection::OutsideMap,
@@ -430,6 +558,13 @@ impl Simulation {
             }
         }
         behavior::run(&mut self.map, &mut survivors, self.tick, &mut kinds);
+        economy::run(
+            &mut self.map,
+            &mut survivors,
+            &mut self.tribes,
+            self.tick,
+            &mut kinds,
+        );
         let available = POPULATION_LIMIT - self.population();
         let born = life::reproduce(
             &mut survivors,
@@ -474,6 +609,7 @@ impl Simulation {
             width: self.map.width,
             height: self.map.height,
             entities: self.residents(),
+            tribes: self.tribes(),
             edits: self.map.edits(),
             pending: self.pending.clone(),
         }
@@ -481,7 +617,7 @@ impl Simulation {
 
     /// Validate the complete snapshot before handing out a replacement world.
     pub fn restore(snapshot: Snapshot) -> Result<Self, String> {
-        if !matches!(snapshot.version, 1 | 2 | SNAPSHOT_VERSION) {
+        if !matches!(snapshot.version, 1..=SNAPSHOT_VERSION) {
             return Err("unsupported simulation schema".into());
         }
         if !map::Map::valid_dimensions(snapshot.width, snapshot.height)
@@ -505,16 +641,42 @@ impl Simulation {
             map.restore_override(edit, snapshot.version.min(2))?;
             last = Some(key);
         }
+        let tribes = snapshot.tribes;
+        if snapshot.version < SNAPSHOT_VERSION
+            && (!tribes.is_empty()
+                || snapshot.pending.iter().any(|command| {
+                    matches!(
+                        command,
+                        Command::FoundTribe { .. } | Command::TribeAction { .. }
+                    )
+                }))
+        {
+            return Err("legacy snapshot contains tribe data".into());
+        }
+        tribe::validate_all(&tribes, &map)?;
         let mut world = World::new();
         let mut max_id = 0;
         for resident in snapshot.entities {
             if resident.id <= max_id
                 || resident.id > MAX_RESIDENT_ID
-                || (snapshot.version < SNAPSHOT_VERSION && resident.id != max_id + 1)
+                || (snapshot.version < 3 && resident.id != max_id + 1)
                 || !map.contains(resident.x, resident.y)
                 || !resident.valid_life(map.width, map.height)
             {
                 return Err("invalid resident id/order/position/physiology".into());
+            }
+            if let Some(tribe_id) = resident.tribe_id {
+                if snapshot.version < SNAPSHOT_VERSION
+                    || tribe_id == 0
+                    || !usize::try_from(tribe_id - 1)
+                        .ok()
+                        .and_then(|i| tribes.get(i))
+                        .is_some_and(|tribe| {
+                            tribe.id == tribe_id && tribe.species == resident.species
+                        })
+                {
+                    return Err("invalid resident tribe membership".into());
+                }
             }
             max_id = resident.id;
             world.spawn((resident,));
@@ -522,12 +684,13 @@ impl Simulation {
         let next_resident_id = snapshot.next_resident_id;
         if next_resident_id <= max_id
             || next_resident_id > MAX_RESIDENT_ID + 1
-            || (snapshot.version < SNAPSHOT_VERSION && next_resident_id != max_id + 1)
+            || (snapshot.version < 3 && next_resident_id != max_id + 1)
         {
             return Err("invalid resident allocator state".into());
         }
         Ok(Self {
             world,
+            tribes,
             map,
             seed: snapshot.seed,
             tick: snapshot.tick,

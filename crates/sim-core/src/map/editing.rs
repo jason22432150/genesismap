@@ -88,6 +88,7 @@ pub enum EditError {
     DepositDensity,
     NoUndo,
     NoRedo,
+    ProtectedHome,
 }
 
 impl std::fmt::Display for EditError {
@@ -103,6 +104,7 @@ impl std::fmt::Display for EditError {
             Self::DepositDensity => "deposit density outside 0–100%",
             Self::NoUndo => "no map edit to undo",
             Self::NoRedo => "no map edit to redo",
+            Self::ProtectedHome => "edit would place a tribe home on impassable terrain",
         })
     }
 }
@@ -256,7 +258,16 @@ impl Map {
         Ok(tile)
     }
 
+    #[cfg(test)]
     pub(crate) fn edit(&mut self, edit: MapEdit) -> Result<EditOutcome, EditError> {
+        self.edit_checked(edit, |_, _| true)
+    }
+
+    pub(crate) fn edit_checked(
+        &mut self,
+        edit: MapEdit,
+        allowed: impl Fn(Point, Tile) -> bool,
+    ) -> Result<EditOutcome, EditError> {
         if let EditOperation::DepositDensity { deposit, percent } = edit.operation {
             if percent > 100 {
                 return Err(EditError::DepositDensity);
@@ -271,6 +282,9 @@ impl Map {
             let before = self.tile(x, y).expect("targets are prevalidated");
             let after = self.apply_to(point, before, edit.operation)?;
             if before != after {
+                if !allowed(point, after) {
+                    return Err(EditError::ProtectedHome);
+                }
                 prospective_overrides += isize::from(self.base(x, y) != after)
                     - isize::from(self.edits.contains_key(&point));
                 changes.push(Diff {
@@ -303,16 +317,30 @@ impl Map {
         }
     }
 
-    pub(crate) fn undo(&mut self) -> Result<EditOutcome, EditError> {
-        let changes = self.history.undo.pop_back().ok_or(EditError::NoUndo)?;
+    pub(crate) fn undo_checked(
+        &mut self,
+        allowed: impl Fn(Point, Tile) -> bool,
+    ) -> Result<EditOutcome, EditError> {
+        let latest = self.history.undo.back().ok_or(EditError::NoUndo)?;
+        if latest.iter().any(|diff| !allowed(diff.point, diff.before)) {
+            return Err(EditError::ProtectedHome);
+        }
+        let changes = self.history.undo.pop_back().expect("history peeked");
         self.history.undo_tiles -= changes.len();
         let result = self.apply(&changes, false);
         self.history.redo.push(changes);
         Ok(result)
     }
 
-    pub(crate) fn redo(&mut self) -> Result<EditOutcome, EditError> {
-        let changes = self.history.redo.pop().ok_or(EditError::NoRedo)?;
+    pub(crate) fn redo_checked(
+        &mut self,
+        allowed: impl Fn(Point, Tile) -> bool,
+    ) -> Result<EditOutcome, EditError> {
+        let latest = self.history.redo.last().ok_or(EditError::NoRedo)?;
+        if latest.iter().any(|diff| !allowed(diff.point, diff.after)) {
+            return Err(EditError::ProtectedHome);
+        }
+        let changes = self.history.redo.pop().expect("history peeked");
         let result = self.apply(&changes, true);
         self.history.undo_tiles += changes.len();
         self.history.undo.push_back(changes);

@@ -1,0 +1,728 @@
+//! Local P04 economy. Stocks and terrain deposits have one Rust authority.
+//! The deterministic offline planner submits the same checked actions as a
+//! player command. No provider, travel network or market is implied.
+use crate::{map::Map, Activity, EventKind, Resident, Resource, Tribe, MAX_CARRIED_FOOD};
+use serde::{Deserialize, Serialize};
+
+const BASE_CAPACITY: u32 = 40;
+const WAREHOUSE_CAPACITY: u32 = 120;
+const HARVEST_LIMIT: u16 = 12;
+const CAMP_REACH: u32 = 4;
+const FOUNDING_POPULATION: usize = 3;
+const TOWN_INTERVAL: u64 = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Commodity {
+    Food,
+    Wood,
+    Stone,
+    Planks,
+}
+
+impl Commodity {
+    fn resource(self) -> Option<Resource> {
+        match self {
+            Self::Food => Some(Resource::Food),
+            Self::Wood => Some(Resource::Wood),
+            Self::Stone => Some(Resource::Stone),
+            Self::Planks => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stock {
+    pub food: u32,
+    pub wood: u32,
+    pub stone: u32,
+    pub planks: u32,
+}
+
+impl Stock {
+    pub fn total(self) -> u64 {
+        u64::from(self.food) + u64::from(self.wood) + u64::from(self.stone) + u64::from(self.planks)
+    }
+
+    pub fn count(self, item: Commodity) -> u32 {
+        match item {
+            Commodity::Food => self.food,
+            Commodity::Wood => self.wood,
+            Commodity::Stone => self.stone,
+            Commodity::Planks => self.planks,
+        }
+    }
+
+    fn slot(&mut self, item: Commodity) -> &mut u32 {
+        match item {
+            Commodity::Food => &mut self.food,
+            Commodity::Wood => &mut self.wood,
+            Commodity::Stone => &mut self.stone,
+            Commodity::Planks => &mut self.planks,
+        }
+    }
+
+    fn remove(&mut self, item: Commodity, amount: u32) -> Option<()> {
+        let slot = self.slot(item);
+        *slot = slot.checked_sub(amount)?;
+        Some(())
+    }
+
+    fn add(&mut self, item: Commodity, amount: u32, capacity: u32) -> Option<()> {
+        if self.total().checked_add(u64::from(amount))? > u64::from(capacity) {
+            return None;
+        }
+        let slot = self.slot(item);
+        *slot = slot.checked_add(amount)?;
+        Some(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Building {
+    Settlement,
+    Warehouse,
+    Workshop,
+}
+
+impl Building {
+    pub fn cost(self) -> (u32, u32) {
+        match self {
+            Self::Settlement => (4, 3),
+            Self::Warehouse => (6, 4),
+            Self::Workshop => (4, 4),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NationPolicy {
+    Subsistence,
+    Craft,
+    Territorial,
+}
+
+/// A stable, inclusive display rectangle. This prototype does not expand
+/// claims, apply diplomacy, or treat political claims as pathing obstacles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Territory {
+    pub min_x: u32,
+    pub min_y: u32,
+    pub max_x: u32,
+    pub max_y: u32,
+}
+
+impl Territory {
+    fn around(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            min_x: x.saturating_sub(1),
+            min_y: y.saturating_sub(1),
+            max_x: x.saturating_add(1).min(width.saturating_sub(1)),
+            max_y: y.saturating_add(1).min(height.saturating_sub(1)),
+        }
+    }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.min_x <= other.max_x
+            && other.min_x <= self.max_x
+            && self.min_y <= other.max_y
+            && other.min_y <= self.max_y
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nation {
+    pub policy: NationPolicy,
+    pub territory: Territory,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Economy {
+    pub stock: Stock,
+    pub settlement: bool,
+    pub warehouse: bool,
+    pub workshop: bool,
+    pub nation: Option<Nation>,
+}
+
+impl Economy {
+    pub fn capacity(&self) -> u32 {
+        if self.warehouse {
+            WAREHOUSE_CAPACITY
+        } else {
+            BASE_CAPACITY
+        }
+    }
+
+    pub(crate) fn validate(&self, x: u32, y: u32, width: u32, height: u32) -> bool {
+        if self.stock.total() > u64::from(self.capacity())
+            || ((self.warehouse || self.workshop) && !self.settlement)
+            || (self.stock.planks > 0 && !self.settlement)
+        {
+            return false;
+        }
+        self.nation.is_none_or(|nation| {
+            self.settlement
+                && self.warehouse
+                && nation.territory == Territory::around(x, y, width, height)
+        })
+    }
+
+    fn has(&self, building: Building) -> bool {
+        match building {
+            Building::Settlement => self.settlement,
+            Building::Warehouse => self.warehouse,
+            Building::Workshop => self.workshop,
+        }
+    }
+
+    fn choose_plan(&self) -> Option<Building> {
+        [
+            Building::Settlement,
+            Building::Warehouse,
+            Building::Workshop,
+        ]
+        .into_iter()
+        .find(|&building| !self.has(building))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TribeAction {
+    Harvest {
+        tribe_id: u64,
+        x: u32,
+        y: u32,
+        resource: Commodity,
+        amount: u16,
+    },
+    Build {
+        tribe_id: u64,
+        building: Building,
+    },
+    Craft {
+        tribe_id: u64,
+        batches: u16,
+    },
+    Trade {
+        from: u64,
+        to: u64,
+        offer: Commodity,
+        offer_count: u16,
+        request: Commodity,
+        request_count: u16,
+    },
+    FoundNation {
+        tribe_id: u64,
+    },
+    SetPolicy {
+        tribe_id: u64,
+        policy: NationPolicy,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EconomyRejection {
+    UnknownTribe,
+    InvalidQuantity,
+    InvalidResource,
+    WrongLocation,
+    NoWorker,
+    NotEnoughDeposit,
+    NotEnoughStock,
+    InventoryFull,
+    AlreadyBuilt,
+    MissingBuilding,
+    TradeSameParty,
+    TradeSameCommodity,
+    PopulationTooSmall,
+    AlreadyNation,
+    TerritoryConflict,
+    NoNation,
+    UnchangedPolicy,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EconomyEvent {
+    Harvested {
+        tribe_id: u64,
+        worker_id: u64,
+        x: u32,
+        y: u32,
+        resource: Commodity,
+        amount: u16,
+    },
+    Built {
+        tribe_id: u64,
+        building: Building,
+    },
+    Crafted {
+        tribe_id: u64,
+        batches: u16,
+    },
+    Traded {
+        from: u64,
+        to: u64,
+        offer: Commodity,
+        offer_count: u16,
+        request: Commodity,
+        request_count: u16,
+    },
+    Founded {
+        tribe_id: u64,
+        territory: Territory,
+    },
+    PolicyChanged {
+        tribe_id: u64,
+        policy: NationPolicy,
+    },
+    Rationed {
+        tribe_id: u64,
+        resident_id: u64,
+    },
+    Rejected {
+        action: TribeAction,
+        reason: EconomyRejection,
+    },
+}
+
+fn distance(x: u32, y: u32, ox: u32, oy: u32) -> u64 {
+    u64::from(x.abs_diff(ox)) + u64::from(y.abs_diff(oy))
+}
+
+fn live_member(resident: &Resident, tribe_id: u64) -> bool {
+    resident.tribe_id == Some(tribe_id) && resident.health > 0
+}
+
+fn worker(residents: &[Resident], tribe_id: u64, x: u32, y: u32, map: &Map) -> Option<u64> {
+    residents
+        .iter()
+        .filter(|r| {
+            live_member(r, tribe_id)
+                && r.energy > 10
+                && r.hunger < 90
+                && map.passable(r.x, r.y)
+                && distance(r.x, r.y, x, y) <= 1
+        })
+        .map(|r| r.id)
+        .min()
+}
+
+fn checked_apply(
+    map: &mut Map,
+    tribes: &mut [Tribe],
+    residents: &[Resident],
+    action: TribeAction,
+) -> Result<EconomyEvent, EconomyRejection> {
+    use EconomyRejection as E;
+    let lookup = |id| {
+        tribes
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or(E::UnknownTribe)
+    };
+    let home = |map: &Map, tribe: &Tribe| {
+        map.passable(tribe.x, tribe.y)
+            .then_some(())
+            .ok_or(E::WrongLocation)
+    };
+    match action {
+        TribeAction::Harvest {
+            tribe_id,
+            x,
+            y,
+            resource,
+            amount,
+        } => {
+            let i = lookup(tribe_id)?;
+            if !(1..=HARVEST_LIMIT).contains(&amount) {
+                return Err(E::InvalidQuantity);
+            }
+            let source = resource.resource().ok_or(E::InvalidResource)?;
+            let tribe = &tribes[i];
+            home(map, tribe)?;
+            if !map.passable(x, y) || distance(tribe.x, tribe.y, x, y) > u64::from(CAMP_REACH) {
+                return Err(E::WrongLocation);
+            }
+            let worker_id = worker(residents, tribe_id, x, y, map).ok_or(E::NoWorker)?;
+            if map.resource_at(x, y, source) < amount {
+                return Err(E::NotEnoughDeposit);
+            }
+            let mut stock = tribe.economy.stock;
+            stock
+                .add(resource, u32::from(amount), tribe.economy.capacity())
+                .ok_or(E::InventoryFull)?;
+            // All checks are complete; the map was mutably borrowed throughout
+            // and no other operation may change the deposit before this take.
+            let taken = map.take_resource(x, y, source, amount);
+            debug_assert_eq!(taken, amount);
+            tribes[i].economy.stock = stock;
+            Ok(EconomyEvent::Harvested {
+                tribe_id,
+                worker_id,
+                x,
+                y,
+                resource,
+                amount,
+            })
+        }
+        TribeAction::Build { tribe_id, building } => {
+            let i = lookup(tribe_id)?;
+            let tribe = &mut tribes[i];
+            home(map, tribe)?;
+            if !residents.iter().any(|r| live_member(r, tribe_id)) {
+                return Err(E::NoWorker);
+            }
+            let econ = &mut tribe.economy;
+            if econ.has(building) {
+                return Err(E::AlreadyBuilt);
+            }
+            if building != Building::Settlement && !econ.settlement {
+                return Err(E::MissingBuilding);
+            }
+            let (wood, stone) = building.cost();
+            let mut stock = econ.stock;
+            stock
+                .remove(Commodity::Wood, wood)
+                .ok_or(E::NotEnoughStock)?;
+            stock
+                .remove(Commodity::Stone, stone)
+                .ok_or(E::NotEnoughStock)?;
+            econ.stock = stock;
+            match building {
+                Building::Settlement => econ.settlement = true,
+                Building::Warehouse => econ.warehouse = true,
+                Building::Workshop => econ.workshop = true,
+            }
+            Ok(EconomyEvent::Built { tribe_id, building })
+        }
+        TribeAction::Craft { tribe_id, batches } => {
+            let i = lookup(tribe_id)?;
+            let tribe = &mut tribes[i];
+            home(map, tribe)?;
+            if !(1..=HARVEST_LIMIT).contains(&batches) {
+                return Err(E::InvalidQuantity);
+            }
+            if !residents.iter().any(|r| live_member(r, tribe_id)) {
+                return Err(E::NoWorker);
+            }
+            let econ = &mut tribe.economy;
+            if !econ.workshop {
+                return Err(E::MissingBuilding);
+            }
+            let mut stock = econ.stock;
+            stock
+                .remove(Commodity::Wood, u32::from(batches) * 2)
+                .ok_or(E::NotEnoughStock)?;
+            stock
+                .add(Commodity::Planks, u32::from(batches), econ.capacity())
+                .ok_or(E::InventoryFull)?;
+            econ.stock = stock;
+            Ok(EconomyEvent::Crafted { tribe_id, batches })
+        }
+        TribeAction::Trade {
+            from,
+            to,
+            offer,
+            offer_count,
+            request,
+            request_count,
+        } => {
+            let (i, j) = (lookup(from)?, lookup(to)?);
+            if i == j {
+                return Err(E::TradeSameParty);
+            }
+            if offer_count == 0 || request_count == 0 {
+                return Err(E::InvalidQuantity);
+            }
+            if offer == request {
+                return Err(E::TradeSameCommodity);
+            }
+            if !residents.iter().any(|r| live_member(r, from))
+                || !residents.iter().any(|r| live_member(r, to))
+            {
+                return Err(E::NoWorker);
+            }
+            let (a, b) = (&tribes[i].economy, &tribes[j].economy);
+            if !a.settlement || !b.settlement {
+                return Err(E::MissingBuilding);
+            }
+            let (mut sa, mut sb) = (a.stock, b.stock);
+            let (oc, rc) = (u32::from(offer_count), u32::from(request_count));
+            sa.remove(offer, oc).ok_or(E::NotEnoughStock)?;
+            sb.remove(request, rc).ok_or(E::NotEnoughStock)?;
+            sa.add(request, rc, a.capacity()).ok_or(E::InventoryFull)?;
+            sb.add(offer, oc, b.capacity()).ok_or(E::InventoryFull)?;
+            tribes[i].economy.stock = sa;
+            tribes[j].economy.stock = sb;
+            Ok(EconomyEvent::Traded {
+                from,
+                to,
+                offer,
+                offer_count,
+                request,
+                request_count,
+            })
+        }
+        TribeAction::FoundNation { tribe_id } => {
+            let i = lookup(tribe_id)?;
+            let tribe = &tribes[i];
+            home(map, tribe)?;
+            if tribe.economy.nation.is_some() {
+                return Err(E::AlreadyNation);
+            }
+            if !tribe.economy.settlement || !tribe.economy.warehouse {
+                return Err(E::MissingBuilding);
+            }
+            if residents
+                .iter()
+                .filter(|r| live_member(r, tribe_id))
+                .take(FOUNDING_POPULATION)
+                .count()
+                < FOUNDING_POPULATION
+            {
+                return Err(E::PopulationTooSmall);
+            }
+            let territory = Territory::around(tribe.x, tribe.y, map.width, map.height);
+            if tribes.iter().any(|other| {
+                other
+                    .economy
+                    .nation
+                    .is_some_and(|n| n.territory.intersects(territory))
+            }) {
+                return Err(E::TerritoryConflict);
+            }
+            tribes[i].economy.nation = Some(Nation {
+                policy: NationPolicy::Subsistence,
+                territory,
+            });
+            Ok(EconomyEvent::Founded {
+                tribe_id,
+                territory,
+            })
+        }
+        TribeAction::SetPolicy { tribe_id, policy } => {
+            let i = lookup(tribe_id)?;
+            if !residents.iter().any(|r| live_member(r, tribe_id)) {
+                return Err(E::NoWorker);
+            }
+            let nation = tribes[i].economy.nation.as_mut().ok_or(E::NoNation)?;
+            if nation.policy == policy {
+                return Err(E::UnchangedPolicy);
+            }
+            nation.policy = policy;
+            Ok(EconomyEvent::PolicyChanged { tribe_id, policy })
+        }
+    }
+}
+
+pub(crate) fn apply(
+    map: &mut Map,
+    tribes: &mut [Tribe],
+    residents: &[Resident],
+    action: TribeAction,
+) -> EconomyEvent {
+    checked_apply(map, tribes, residents, action)
+        .unwrap_or_else(|reason| EconomyEvent::Rejected { action, reason })
+}
+
+fn find_harvest(
+    map: &Map,
+    tribe: &Tribe,
+    residents: &[Resident],
+    item: Commodity,
+    wished: u32,
+) -> Option<TribeAction> {
+    let source = item.resource()?;
+    let room = tribe
+        .economy
+        .capacity()
+        .saturating_sub(tribe.economy.stock.total() as u32);
+    let max = room.min(wished).min(u32::from(HARVEST_LIMIT)) as u16;
+    if max == 0 {
+        return None;
+    }
+    let (x, y) = (tribe.x, tribe.y);
+    let ymax = (y + CAMP_REACH).min(map.height - 1);
+    let xmax = (x + CAMP_REACH).min(map.width - 1);
+    for dy in y.saturating_sub(CAMP_REACH)..=ymax {
+        for dx in x.saturating_sub(CAMP_REACH)..=xmax {
+            if distance(x, y, dx, dy) > u64::from(CAMP_REACH) || !map.passable(dx, dy) {
+                continue;
+            }
+            let amount = map.resource_at(dx, dy, source).min(max);
+            if amount != 0 && worker(residents, tribe.id, dx, dy, map).is_some() {
+                return Some(TribeAction::Harvest {
+                    tribe_id: tribe.id,
+                    x: dx,
+                    y: dy,
+                    resource: item,
+                    amount,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn plan(map: &Map, tribe: &Tribe, residents: &[Resident], alive: usize) -> Option<TribeAction> {
+    if alive == 0 || !map.passable(tribe.x, tribe.y) {
+        return None;
+    }
+    let econ = &tribe.economy;
+    let id = tribe.id;
+    if econ.warehouse && econ.nation.is_none() && alive >= FOUNDING_POPULATION {
+        return Some(TribeAction::FoundNation { tribe_id: id });
+    }
+    if let Some(building) = econ.choose_plan() {
+        let (wood, stone) = building.cost();
+        if econ.stock.wood >= wood && econ.stock.stone >= stone {
+            return Some(TribeAction::Build {
+                tribe_id: id,
+                building,
+            });
+        }
+        for (item, needed) in [
+            (Commodity::Wood, wood.saturating_sub(econ.stock.wood)),
+            (Commodity::Stone, stone.saturating_sub(econ.stock.stone)),
+        ] {
+            if let Some(action) = find_harvest(map, tribe, residents, item, needed) {
+                return Some(action);
+            }
+        }
+    }
+    let policy = econ.nation.map_or(NationPolicy::Subsistence, |n| n.policy);
+    let food_goal = (alive as u32 * 2).min(12);
+    if policy != NationPolicy::Craft {
+        if let Some(action) = find_harvest(
+            map,
+            tribe,
+            residents,
+            Commodity::Food,
+            food_goal.saturating_sub(econ.stock.food),
+        ) {
+            return Some(action);
+        }
+    }
+    if policy == NationPolicy::Territorial {
+        if let Some(action) = find_harvest(
+            map,
+            tribe,
+            residents,
+            Commodity::Stone,
+            12_u32.saturating_sub(econ.stock.stone),
+        ) {
+            return Some(action);
+        }
+    }
+    if econ.workshop && econ.stock.planks < 8 {
+        if econ.stock.wood >= 2 {
+            return Some(TribeAction::Craft {
+                tribe_id: id,
+                batches: 1,
+            });
+        }
+        if let Some(action) =
+            find_harvest(map, tribe, residents, Commodity::Wood, 2 - econ.stock.wood)
+        {
+            return Some(action);
+        }
+    }
+    find_harvest(
+        map,
+        tribe,
+        residents,
+        Commodity::Food,
+        food_goal.saturating_sub(econ.stock.food),
+    )
+}
+
+pub(crate) fn run(
+    map: &mut Map,
+    residents: &mut [Resident],
+    tribes: &mut [Tribe],
+    tick: u64,
+    events: &mut Vec<EventKind>,
+) {
+    // A ration is a transfer out of stock, never a free meal. Actors still
+    // consume it through their own behavior, so individual needs are preserved.
+    for resident in residents.iter_mut() {
+        if resident.health == 0
+            || resident.hunger < 24
+            || resident.food >= MAX_CARRIED_FOOD
+            || resident.food != 0
+        {
+            continue;
+        }
+        let Some(tribe_id) = resident.tribe_id else {
+            continue;
+        };
+        let Ok(index) = tribes.binary_search_by_key(&tribe_id, |t| t.id) else {
+            continue;
+        };
+        let tribe = &mut tribes[index];
+        if !tribe.economy.settlement || distance(resident.x, resident.y, tribe.x, tribe.y) > 1 {
+            continue;
+        }
+        if tribe.economy.stock.remove(Commodity::Food, 1).is_some() {
+            resident.food += 1;
+            events.push(EventKind::Economy {
+                event: EconomyEvent::Rationed {
+                    tribe_id,
+                    resident_id: resident.id,
+                },
+            });
+        }
+    }
+
+    for i in 0..tribes.len() {
+        let id = tribes[i].id;
+        if !tick.wrapping_add(id).is_multiple_of(TOWN_INTERVAL) {
+            continue;
+        }
+        let alive = residents.iter().filter(|r| live_member(r, id)).count();
+        let Some(mut action) = plan(map, &tribes[i], residents, alive) else {
+            continue;
+        };
+        // A blocked claim must not freeze the rest of the camp forever, or
+        // spam the same rejected autonomous action. Explicit user claims
+        // are still rejected and recorded by apply.
+        if matches!(action, TribeAction::FoundNation { .. }) {
+            let tribe = &tribes[i];
+            let candidate = Territory::around(tribe.x, tribe.y, map.width, map.height);
+            if tribes.iter().any(|other| {
+                other
+                    .economy
+                    .nation
+                    .is_some_and(|n| n.territory.intersects(candidate))
+            }) {
+                let mut blocked = tribe.clone();
+                blocked.economy.nation = Some(Nation {
+                    policy: NationPolicy::Subsistence,
+                    territory: candidate,
+                });
+                let Some(ok) = plan(map, &blocked, residents, alive) else {
+                    continue;
+                };
+                action = ok;
+            }
+        }
+        let event = apply(map, tribes, residents, action);
+        if let EconomyEvent::Harvested { worker_id, .. } = event {
+            if let Some(resident) = residents.iter_mut().find(|r| r.id == worker_id) {
+                resident.activity = Activity::Working;
+                resident.energy = resident.energy.saturating_sub(3);
+            }
+        }
+        events.push(EventKind::Economy { event });
+    }
+}

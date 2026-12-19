@@ -87,6 +87,8 @@ def main():
         assert_process(probe + ["write", database], "GENESIS_EDIT_WRITE_OK")
         assert_process(probe + ["read", database], "GENESIS_EDIT_REOPEN_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "survival_probe.gd")], "GENESIS_SURVIVAL_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "tribes_probe.gd"), "--",
+                        str(tmp / "tribal-test.sqlite")], "GENESIS_TRIBES_OK")
 
 
 if __name__ == "__main__":
