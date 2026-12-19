@@ -199,8 +199,10 @@ func _locate() -> void:
 	var p := Vector2i(int(camp.x), int(camp.y))
 	app.follow_id = 0
 	app.selected = p
-	app.region = (p - Vector2i.ONE * (app.EDGE >> 1)).clamp(Vector2i.ZERO, app._region_limit())
-	app._refresh()
+	if not app.full_map and not app.tutorial_active:
+		app._focus_detail(p)
+	else:
+		app._refresh()
 
 func _start_demo() -> void:
 	if app.mode == app.Mode.OBSERVER or not app.paused or not app.world.begin_tribal_demo():

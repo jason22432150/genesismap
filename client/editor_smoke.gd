@@ -5,6 +5,8 @@ const AtlasView = preload("res://atlas_view.gd")
 static func _screen(app: Control, p: Vector2i) -> Vector2:
 	if app.full_map:
 		return app.overview.get_global_transform_with_canvas() * app.overview.tile_center(p)
+	if not app.tutorial_active:
+		return app.world_atlas.get_global_transform_with_canvas() * app.world_atlas.screen_at(p)
 	var local: Vector2i = p - app.region
 	var tile: PackedInt32Array = app.world.tile_info(p.x, p.y)
 	var v := Vector3(local.x, AtlasView.top(tile[1]), local.y)
@@ -71,7 +73,7 @@ static func exercise(app: Control) -> String:
 		return "Generate button did not apply dimensions: %s %s" % [world.map_size(), app.message]
 	if not app.full_map:
 		return "generated map did not open to full overview"
-	app._focus_detail(Vector2i.ZERO)
+	app._focus_detail(Vector2i(8, 8))
 	await app.get_tree().process_frame
 	if not world.edit_rect(0, 0, 33, 32, 1, 3, 0).ok or not world.edit_rect(0, 0, 33, 32, 0, 0, 0).ok:
 		return "setup"
@@ -79,14 +81,14 @@ static func exercise(app: Control) -> String:
 	var before: String = world.snapshot_json()
 	for i in range(4):
 		await _button(app, "Rotate")
-	app.atlas.zoom_by(-2.0)
+	app.world_atlas.zoom_by(-2.0)
 	await _button(app, "Grid")
-	if app.atlas.show_grid or app.atlas.turn != 0 or world.snapshot_json() != before:
+	if app.world_atlas.show_grid or app.world_atlas.turn != 0 or world.snapshot_json() != before:
 		return "camera or grid changed world"
 	app._pan(Vector2i.ONE * 4)
-	if app.atlas.tiles.instance_count != 256 or app.region != Vector2i(18, 17):
-		return "clipped chunks failed to render"
-	app._pan(Vector2i.ONE * -4)
+	if app.world_atlas.center.distance_to(Vector2(33, 32)) > 1.0:
+		return "whole-map camera did not reach the clipped edge"
+	app._focus_detail(Vector2i(8, 8))
 	await _button(app, "Save")
 	var p := Vector2i(4, 4)
 	var neighbor := Vector2i(5, 4)
@@ -192,11 +194,11 @@ static func survival(app: Control) -> String:
 	await app.get_tree().create_timer(0.18).timeout
 	if not app.paused or int(app.ui_snapshot.tick) != stopped:
 		return "pause did not hold world tick"
-	if app.atlas.focused_id != app.follow_id or not app.resident_details.text.contains("Health"):
+	if app.world_atlas.focused_id != app.follow_id or not app.resident_details.text.contains("Health"):
 		return "inspector lost the tracked resident"
 	for person: Dictionary in app.ui_snapshot.residents:
 		if int(person.id) == app.follow_id:
 			var live := Vector2i(int(person.x), int(person.y))
-			if app.selected == live and app.atlas.residents.instance_count > 0 and person.age_ticks > first.age_ticks:
+			if app.selected == live and app.world_atlas.residents.instance_count > 0 and person.age_ticks > first.age_ticks:
 				return ""
 	return "live resident view did not match the advancing Rust core"
