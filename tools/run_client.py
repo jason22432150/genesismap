@@ -73,11 +73,19 @@ def main():
         if not args.smoke:
             subprocess.run(base, env=env, check=True)
             return
-        result = subprocess.run(base + ["--headless", "--", "--genesis-smoke"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=60)
-        print(result.stdout, end="")
-        result.check_returncode()
-        if "GENESIS_SMOKE_OK" not in result.stdout.splitlines() or "SCRIPT ERROR:" in result.stdout:
-            raise RuntimeError("Godot did not complete the real entry-point assertions")
+        def assert_process(arguments, marker):
+            result = subprocess.run(base + arguments, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, errors="replace", timeout=90)
+            print(result.stdout, end="")
+            result.check_returncode()
+            if marker not in result.stdout.splitlines() or "SCRIPT ERROR:" in result.stdout:
+                raise RuntimeError(f"Godot did not complete the real entry-point assertions: {marker}")
+
+        assert_process(["--headless", "--", "--genesis-smoke"], "GENESIS_SMOKE_OK")
+        probe = ["--headless", "--script", str(ROOT / "tools" / "roundtrip_probe.gd"), "--"]
+        database = str(tmp / "two-process-test.sqlite")
+        assert_process(probe + ["write", database], "GENESIS_EDIT_WRITE_OK")
+        assert_process(probe + ["read", database], "GENESIS_EDIT_REOPEN_OK")
 
 
 if __name__ == "__main__":

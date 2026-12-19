@@ -38,6 +38,8 @@ jobs:
           cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Measure 512 × 512 chunk traversal (not rendering FPS)
+        run: cargo test --locked --release -p genesis-core --test map_editor measure_streamed_512_square_map -- --ignored --nocapture
       - run: cargo run --locked -p genesis-core -- --seed 42 --ticks 12
       - name: Build bridge and exercise the actual Godot entry
         run: python tools/run_client.py --fetch-engine --smoke

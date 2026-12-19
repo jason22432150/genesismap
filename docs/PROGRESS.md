@@ -26,3 +26,12 @@
 Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通過；7 項獨立核心、6 項儲存測試通過。隨附的斷寫 worker 由測試部屬為子行程，不作為獨立測試執行。官方 Godot 4.4.1-stable 的正式主場景經 headless import 及啟動，原生擴充註冊、地形和居民、重播及雙世代存取斷言完成，印出 `GENESIS_SMOKE_OK`，退出碼 0。未測顯示卡畫面、手動滑鼠操作及效能；未以本機結果替代 macOS 或 Windows CI。
 
 - P01-T01-R02：Foundation #1（Run 50418934583，PR #1，HEAD `27073e4`）在 checkout 階段失敗：舊 action 未用此 repo 的 SHA-256 物件格式初始化，無法 fetch 64 位物件名。測試步驟被跳過，不能當作通過。改鎖官方 checkout v7.0.1（支援偵測 object format）和 PR 的實際 HEAD，重新執行。
+
+## P02 地圖編輯實作分支
+
+- 基準：P01 Draft PR #1 HEAD `fa42ad7`，Foundation #2（Run 50419218906、Attempt 1、pull_request）四個原生目標通過。P02 使用獨立分支；沒有覆寫 P01、合併 main 或發行。
+- P02-T01：七地形種子地圖、可變尺寸、裁切 chunk、可驗證的 sparse 格子屬性、有限量交易及區域更新；驗證完整 512² 的 262,144 格走訪及編輯回報哪些 chunk 改變。
+- P02-T02：正式 Godot 主場景繪製地形、高程、資源與居民，四方向正交視角、縮放、格線開關、繁中／英文切換。不把顯示狀態存入模擬。
+- P02-T03：圓形筆刷、矩形選取、四鄰填滿、增減／指定高度、平滑、資源密度及儲量、復原／重做；編輯不回溯人口或 Tick。v1 相容、v2 雙世代存檔，測試離開再啟動。
+- Linux 本地：Rust 工作區 fmt、Clippy、26 項一般測試及另執行的 512² 走訪測試通過。Godot 4.4.1 由主場景真實輸入事件驗證工具與存讀，獨立行程取得 `GENESIS_SMOKE_OK`、`GENESIS_EDIT_WRITE_OK`、`GENESIS_EDIT_REOPEN_OK`。第一次 headless 測試找出測試視窗輸入邊界只有 64×64，已調整測試使用 1120×720 真實點擊，不直接略過 UI。
+- 此版仍非 P06。P03 人物與生存、P04 部落經濟、P05 模型、P06 外交戰鬥／交付均未在此分支實作；實機 GPU、滑鼠手感與 60 FPS 待驗證。當前 HEAD 的 CI 以 P02 Draft PR 為準，不能以舊版綠燈代替。
