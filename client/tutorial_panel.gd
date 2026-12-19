@@ -45,9 +45,13 @@ func setup(owner_app: Control) -> void:
 	var line := HBoxContainer.new()
 	body.add_child(line)
 	heading = _label("", 19, Color("#edf4e1"))
+	# Header words must not wrap in a one-pixel minimum-width HBox child.
+	# Wrap only the instructional body so the welcome card leaves room for the map.
+	heading.autowrap_mode = TextServer.AUTOWRAP_OFF
 	heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	line.add_child(heading)
 	badge = _label("", 12, Color("#98d3ae"))
+	badge.autowrap_mode = TextServer.AUTOWRAP_OFF
 	line.add_child(badge)
 	objective = _label("", 15, Color("#edf4e1"))
 	body.add_child(objective)

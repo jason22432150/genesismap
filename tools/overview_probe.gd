@@ -75,16 +75,26 @@ func _run() -> void:
 		return
 	var database: String = args[0]
 	var preferences_path := database + ".tutorial.cfg"
-	var preferences := ConfigFile.new()
-	preferences.set_value("tutorial", "seen", true)
-	if preferences.save(preferences_path) != OK:
-		_fail("could not write isolated welcome preference")
-		return
 	root.size = Vector2i(1366, 768)
 	var app: Control = load("res://main.tscn").instantiate()
 	app.set("archive_override", database)
 	app.set("tutorial_preferences_override", preferences_path)
 	root.add_child(app)
+	await _layout_ready()
+	app.call("_maybe_show_launch_tutorial")
+	var welcome: Control = app.get("tutorial_panel")
+	var overview: Control = app.get("overview")
+	for dimensions in [Vector2i(1366, 768), Vector2i(1920, 1080)]:
+		root.size = dimensions
+		await _layout_ready()
+		var welcome_issue := _fit_issue(app, Vector2i(512, 512))
+		var square: Rect2 = overview.call("fit_rect")
+		if not welcome.is_visible_in_tree() or not welcome_issue.is_empty() or square.size.y < 400.0:
+			_fail("fresh launch with welcome at %s must keep a usable 400+ logical pixel terrain: %s (%s)" % [dimensions, welcome_issue, square.size])
+			return
+	print("GENESIS_WELCOME_FIT_OK")
+	welcome.hide()
+	root.size = Vector2i(1366, 768)
 	await _layout_ready()
 	var world: Object = app.get("world")
 	var initial_snapshot: String = world.snapshot_json()
