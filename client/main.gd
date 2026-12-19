@@ -2,6 +2,8 @@ extends Control
 ## The editor submits typed brushes to Rust; Godot owns only the camera and UI.
 const AtlasView = preload("res://atlas_view.gd")
 const Smoke = preload("res://editor_smoke.gd")
+const TribePanel = preload("res://tribe_panel.gd")
+const TribeSmoke = preload("res://tribe_smoke.gd")
 const EDGE := AtlasView.EDGE
 const TERRAINS := ["Grassland", "Forest", "Mountain", "River", "Desert", "Snow", "Mana"]
 const TERRAIN_ZH := ["草地", "森林", "山脈", "河流", "沙漠", "雪地", "魔力區域"]
@@ -34,6 +36,7 @@ var resident_details: Label
 var run_button: Button
 var step_button: Button
 var timeline: Timer
+var tribes_panel: TribePanel
 var mode := Mode.OBSERVER
 var paused := true
 var speed_index := 0
@@ -231,10 +234,14 @@ func _build_sidebar() -> void:
 	resident_details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sidebar.add_child(resident_details)
 	resident_ids.clear()
+	tribes_panel = TribePanel.new()
+	tribes_panel.name = "TribesPanel"
+	sidebar.add_child(tribes_panel)
+	tribes_panel.setup(self)
 	editor_panel = VBoxContainer.new()
 	sidebar.add_child(editor_panel)
 	editor_panel.add_child(HSeparator.new())
-	editor_panel.add_child(_label(_tr("03   地圖工具", "03   MAP TOOLS"), 12, MINT))
+	editor_panel.add_child(_label(_tr("04   地圖工具", "04   MAP TOOLS"), 12, MINT))
 	tool_select = _options(editor_panel, TOOL_ZH if chinese else TOOLS, "Tool")
 	tool_select.item_selected.connect(_update_tool)
 	controls = VBoxContainer.new()
@@ -261,7 +268,7 @@ func _build_sidebar() -> void:
 	var history := _row(editor_panel)
 	history.add_child(_button(_tr("復原", "Undo"), _undo, "Undo"))
 	history.add_child(_button(_tr("重做", "Redo"), _redo, "Redo"))
-	_section(_tr("04   投影與移動", "04   CAMERA"))
+	_section(_tr("05   投影與移動", "05   CAMERA"))
 	var nav := _row(sidebar)
 	for pair in [["←", Vector2i.LEFT], ["↑", Vector2i.UP], ["↓", Vector2i.DOWN], ["→", Vector2i.RIGHT]]:
 		nav.add_child(_button(pair[0], _pan.bind(pair[1])))
@@ -277,7 +284,7 @@ func _build_sidebar() -> void:
 		atlas.show_grid = show_lines
 		atlas.redraw_overlay())
 	lens.add_child(grid)
-	_section(_tr("05   世界與存檔", "05   WORLD AND ARCHIVE"))
+	_section(_tr("06   世界與存檔", "06   WORLD AND ARCHIVE"))
 	state_label = _label("", 15)
 	sidebar.add_child(state_label)
 	var seed_row := _row(sidebar)
@@ -354,6 +361,8 @@ func _update_mode_controls() -> void:
 	var demo: Button = sidebar.get_node_or_null("SurvivalDemo")
 	if demo != null:
 		demo.disabled = mode == Mode.OBSERVER or not paused
+	if tribes_panel != null:
+		tribes_panel.demo.disabled = mode == Mode.OBSERVER or not paused
 
 func _set_paused(value: bool) -> void:
 	paused = value
@@ -433,6 +442,7 @@ func _start_demo() -> void:
 
 func _after_world_change() -> void:
 	_set_paused(true)
+	tribes_panel.reset_roster()
 	resident_ids.clear()
 	resident_select.clear()
 	resident_select.add_item(_tr("不追蹤", "No follow"))
@@ -536,7 +546,9 @@ func _refresh() -> void:
 	region = region.clamp(Vector2i.ZERO, _region_limit())
 	atlas.point = selected
 	atlas.selection = selection
-	atlas.redraw(world, region, ui_snapshot.residents)
+	var tribes: Array = ui_snapshot.get("tribes", [])
+	atlas.redraw(world, region, ui_snapshot.residents, tribes)
+	tribes_panel.redraw(tribes)
 	_update_readout()
 
 func _update_readout() -> void:
@@ -707,6 +719,8 @@ func _smoke() -> void:
 	var failure: String = await Smoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.survival(self)
+	if failure.is_empty():
+		failure = await TribeSmoke.exercise(self)
 	for suffix in ["", "-wal", "-shm", "-journal"]:
 		if FileAccess.file_exists(archive_override + suffix):
 			DirAccess.remove_absolute(archive_override + suffix)

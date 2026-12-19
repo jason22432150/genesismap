@@ -1,8 +1,8 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
 use genesis_core::{
-    Capability, Command, Deposit, EditArea, EditOperation, EditOutcome, Event, MapEdit, Rect,
-    Resource, Role, Simulation, Snapshot, Species, Terrain, Tile, CHUNK_SIDE, MAX_BRUSH_RADIUS,
-    MAX_DEPOSIT_AMOUNT, MAX_ELEVATION, MIN_ELEVATION,
+    Building, Capability, Command, Commodity, Deposit, EditArea, EditOperation, EditOutcome, Event,
+    MapEdit, NationPolicy, Rect, Resource, Role, Simulation, Snapshot, Species, Terrain, Tile,
+    TribeAction, CHUNK_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT, MAX_ELEVATION, MIN_ELEVATION,
 };
 use genesis_storage::Slot;
 use godot::prelude::*;
@@ -85,6 +85,75 @@ fn survival_demo() -> Option<Simulation> {
         return None;
     }
     Simulation::restore(sim.snapshot()).ok()
+}
+
+/// Starter world for comparing two local tribes without editing an archive.
+fn tribal_demo() -> Option<Simulation> {
+    let mut sim = Simulation::with_dimensions(42, 64, 64).ok()?;
+    let patch = EditArea::Rectangle(Rect {
+        x0: 2,
+        y0: 2,
+        x1: 37,
+        y1: 17,
+    });
+    for operation in [
+        EditOperation::SetTerrain(Terrain::Grassland),
+        EditOperation::SetElevation(1),
+    ] {
+        sim.edit(MapEdit {
+            area: patch,
+            operation,
+        })
+        .ok()?;
+    }
+    for (home_x, home_y) in [(6, 7), (26, 7)] {
+        for (x, y, resource) in [
+            (home_x - 1, home_y, Resource::Wood),
+            (home_x + 1, home_y, Resource::Stone),
+            (home_x, home_y - 2, Resource::Food),
+            (home_x - 2, home_y + 2, Resource::Food),
+            (home_x + 2, home_y + 2, Resource::Food),
+            (home_x, home_y + 4, Resource::Food),
+        ] {
+            sim.edit(MapEdit {
+                area: EditArea::Brush { x, y, radius: 0 },
+                operation: EditOperation::SetDeposit(Some(Deposit {
+                    resource,
+                    amount: 700,
+                })),
+            })
+            .ok()?;
+        }
+    }
+    for (species, x, y) in [(Species::Human, 6, 7), (Species::Elf, 26, 7)] {
+        sim.queue(Command::FoundTribe {
+            species,
+            count: 20,
+            x,
+            y,
+        })
+        .ok()?;
+    }
+    sim.step();
+    if sim.tribes().len() != 2 || sim.population() != 40 {
+        return None;
+    }
+    Simulation::restore(sim.snapshot()).ok()
+}
+
+fn commodity(raw: i64) -> Option<Commodity> {
+    [
+        Commodity::Food,
+        Commodity::Wood,
+        Commodity::Stone,
+        Commodity::Planks,
+    ]
+    .get(usize::try_from(raw).ok()?)
+    .copied()
+}
+
+fn positive(raw: i64) -> Option<u16> {
+    u16::try_from(raw).ok().filter(|&n| n > 0)
 }
 
 const PALETTE: [Terrain; 7] = [
@@ -238,6 +307,11 @@ impl GenesisWorld {
             .and_then(|edit| self.sim.edit(edit).map_err(|err| err.to_string()));
         outcome(result)
     }
+    fn submit_tribe(&mut self, action: TribeAction) -> bool {
+        self.mode.allows(Capability::ManageTribes)
+            && self.sim.queue(Command::TribeAction { action }).is_ok()
+    }
+
     fn replace_world(&mut self, sim: Simulation) {
         self.sim = sim;
         self.recent.clear();
@@ -301,6 +375,152 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn begin_tribal_demo(&mut self) -> bool {
+        if !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let Some(sim) = tribal_demo() else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn queue_tribe(&mut self, code: i64, count: i64, x: i64, y: i64) -> bool {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let (Some(species), Some(count), Ok(x), Ok(y)) =
+            (species(code), positive(count), coord(x), coord(y))
+        else {
+            return false;
+        };
+        if count > 1000
+            || !self
+                .sim
+                .terrain_at(x, y)
+                .is_some_and(|t| t != Terrain::River)
+        {
+            return false;
+        }
+        self.sim
+            .queue(Command::FoundTribe {
+                species,
+                count,
+                x,
+                y,
+            })
+            .is_ok()
+    }
+
+    #[func]
+    fn queue_tribe_harvest(&mut self, id: i64, x: i64, y: i64, resource: i64, amount: i64) -> bool {
+        let (Ok(tribe_id), Ok(x), Ok(y), Some(resource), Some(amount)) = (
+            u64::try_from(id),
+            coord(x),
+            coord(y),
+            commodity(resource),
+            positive(amount),
+        ) else {
+            return false;
+        };
+        if tribe_id == 0 || resource == Commodity::Planks {
+            return false;
+        }
+        self.submit_tribe(TribeAction::Harvest {
+            tribe_id,
+            x,
+            y,
+            resource,
+            amount,
+        })
+    }
+
+    #[func]
+    fn queue_tribe_build(&mut self, id: i64, code: i64) -> bool {
+        let Ok(tribe_id) = u64::try_from(id) else {
+            return false;
+        };
+        let building = match code {
+            0 => Building::Settlement,
+            1 => Building::Warehouse,
+            2 => Building::Workshop,
+            _ => return false,
+        };
+        if tribe_id == 0 {
+            return false;
+        }
+        self.submit_tribe(TribeAction::Build { tribe_id, building })
+    }
+
+    #[func]
+    fn queue_tribe_craft(&mut self, id: i64, batches: i64) -> bool {
+        let (Ok(tribe_id), Some(batches)) = (u64::try_from(id), positive(batches)) else {
+            return false;
+        };
+        if tribe_id == 0 {
+            return false;
+        }
+        self.submit_tribe(TribeAction::Craft { tribe_id, batches })
+    }
+
+    #[func]
+    fn queue_tribe_trade(
+        &mut self,
+        from: i64,
+        to: i64,
+        offer: i64,
+        offer_count: i64,
+        request: i64,
+        request_count: i64,
+    ) -> bool {
+        let (Ok(from), Ok(to), Some(offer), Some(offer_count), Some(request), Some(request_count)) = (
+            u64::try_from(from),
+            u64::try_from(to),
+            commodity(offer),
+            positive(offer_count),
+            commodity(request),
+            positive(request_count),
+        ) else {
+            return false;
+        };
+        if from == 0 || to == 0 || from == to || offer == request {
+            return false;
+        }
+        self.submit_tribe(TribeAction::Trade {
+            from,
+            to,
+            offer,
+            offer_count,
+            request,
+            request_count,
+        })
+    }
+
+    #[func]
+    fn request_nation(&mut self, id: i64) -> bool {
+        let Ok(tribe_id) = u64::try_from(id) else {
+            return false;
+        };
+        tribe_id != 0 && self.submit_tribe(TribeAction::FoundNation { tribe_id })
+    }
+
+    #[func]
+    fn set_tribe_policy(&mut self, id: i64, code: i64) -> bool {
+        let Ok(tribe_id) = u64::try_from(id) else {
+            return false;
+        };
+        let policy = match code {
+            0 => NationPolicy::Subsistence,
+            1 => NationPolicy::Craft,
+            2 => NationPolicy::Territorial,
+            _ => return false,
+        };
+        tribe_id != 0 && self.submit_tribe(TribeAction::SetPolicy { tribe_id, policy })
+    }
+
+    #[func]
     fn set_player_mode(&mut self, mode: i64) -> bool {
         self.mode = match mode {
             0 => Role::Observer,
@@ -330,13 +550,30 @@ impl GenesisWorld {
 
     #[func]
     fn view_json(&self) -> GString {
-        let residents: Vec<_> = self
+        let people = self.sim.residents();
+        let mut counts = std::collections::BTreeMap::<u64, usize>::new();
+        for r in &people {
+            if let Some(id) = r.tribe_id {
+                *counts.entry(id).or_default() += 1;
+            }
+        }
+        let tribes: Vec<_> = self
             .sim
-            .residents()
+            .tribes()
+            .into_iter()
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id, "x": t.x, "y": t.y, "species": t.species,
+                    "members": counts.get(&t.id).copied().unwrap_or(0),
+                    "economy": t.economy,
+                })
+            })
+            .collect();
+        let residents: Vec<_> = people
             .into_iter()
             .map(|r| {
                 serde_json::json!({
-                    "id":r.id, "species":r.species, "x":r.x, "y":r.y,
+                    "id":r.id, "tribe_id":r.tribe_id, "species":r.species, "x":r.x, "y":r.y,
                     "age_ticks":r.age_ticks, "hunger":r.hunger, "energy":r.energy,
                     "health":r.health, "activity":r.activity,
                 })
@@ -348,6 +585,7 @@ impl GenesisWorld {
             "width": self.sim.width(),
             "height": self.sim.height(),
             "residents": residents,
+            "tribes": tribes,
         });
         GString::from(view.to_string().as_str())
     }

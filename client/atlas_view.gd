@@ -18,11 +18,13 @@ var show_grid := true
 var selection := Rect2i()
 var point := Vector2i(-1, -1)
 var focused_id := 0
+var claims: Array[Rect2i] = []
 var viewport: SubViewport
 var camera: Camera3D
 var tiles: MultiMesh
 var deposits: MultiMesh
 var residents: MultiMesh
+var camps: MultiMesh
 var lines: ImmediateMesh
 var tile_data: Array[PackedInt32Array] = []
 var _pointer_down := false
@@ -66,6 +68,12 @@ func _ready() -> void:
 	pawn.radial_segments = 8
 	pawn.rings = 4
 	residents = _batch(pawn, true)
+	var camp := CylinderMesh.new()
+	camp.radial_segments = 4
+	camp.top_radius = 0.03
+	camp.bottom_radius = 0.42
+	camp.height = 0.8
+	camps = _batch(camp, true)
 	lines = ImmediateMesh.new()
 	var overlay := MeshInstance3D.new()
 	overlay.mesh = lines
@@ -103,7 +111,7 @@ func zoom_by(delta: float) -> void:
 static func top(elevation: int) -> float:
 	return elevation * 0.13 + 0.3
 
-func redraw(world: Object, origin: Vector2i, people: Array) -> void:
+func redraw(world: Object, origin: Vector2i, people: Array, tribal_sites: Array = []) -> void:
 	region = origin
 	tile_data.clear()
 	tile_data.resize(EDGE * EDGE)
@@ -164,6 +172,26 @@ func redraw(world: Object, origin: Vector2i, people: Array) -> void:
 		var b := Basis().scaled(Vector3.ONE * (1.45 if i == followed_index else 1.0))
 		residents.set_instance_transform(i, Transform3D(b, visible[i]))
 		residents.set_instance_color(i, Color("#f8f1a2") if i == followed_index else Color("#efab6b"))
+	var camp_spots: Array[Vector3] = []
+	var camp_colors: Array[Color] = []
+	claims.clear()
+	for camp: Dictionary in tribal_sites:
+		if camp.economy.nation != null:
+			var t: Dictionary = camp.economy.nation.territory
+			var lo := Vector2i(int(t.min_x), int(t.min_y))
+			var hi := Vector2i(int(t.max_x), int(t.max_y))
+			claims.append(Rect2i(lo, hi - lo + Vector2i.ONE))
+		var p := Vector2i(int(camp.x), int(camp.y)) - region
+		if Rect2i(0, 0, EDGE, EDGE).has_point(p):
+			var cell := tile_data[p.y * EDGE + p.x]
+			if not cell.is_empty():
+				camp_spots.append(Vector3(p.x - 0.19, top(cell[1]) + 0.41, p.y - 0.19))
+				var hue := fmod(float(camp.id) * 0.382, 1.0)
+				camp_colors.append(Color.from_hsv(hue, 0.47, 0.96))
+	camps.instance_count = camp_spots.size()
+	for i in camp_spots.size():
+		camps.set_instance_transform(i, Transform3D(Basis().rotated(Vector3.UP, PI * 0.25), camp_spots[i]))
+		camps.set_instance_color(i, camp_colors[i])
 	redraw_overlay()
 
 func _cell_position(index: int) -> Vector2i:
@@ -172,7 +200,7 @@ func _cell_position(index: int) -> Vector2i:
 
 func redraw_overlay() -> void:
 	lines.clear_surfaces()
-	if not show_grid and not selection.has_area() and point.x < 0:
+	if not show_grid and not selection.has_area() and point.x < 0 and claims.is_empty():
 		return
 	var grid := StandardMaterial3D.new()
 	grid.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -187,10 +215,15 @@ func redraw_overlay() -> void:
 		var p := _cell_position(i)
 		var absolute := p + region
 		var in_selection := selection.has_point(absolute)
-		if not show_grid and not in_selection and point != absolute:
+		var in_claim := false
+		for claim in claims:
+			if claim.has_point(absolute):
+				in_claim = true
+				break
+		if not show_grid and not in_selection and point != absolute and not in_claim:
 			continue
 		var y := top(cell[1]) + 0.012
-		var color := Color("#263d33")
+		var color := Color("#76dad0") if in_claim else Color("#263d33")
 		if in_selection:
 			color = Color("#e3b970")
 		if point == absolute:

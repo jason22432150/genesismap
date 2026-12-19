@@ -90,6 +90,7 @@ impl Resident {
             food: 0,
             activity: Activity::Idle,
             nav: Navigation::default(),
+            tribe_id: None,
         }
     }
 
@@ -170,11 +171,11 @@ pub(crate) fn reproduce(
     if available == 0 {
         return Vec::new();
     }
-    let mut candidates = BTreeMap::<(Species, u32, u32), BTreeSet<usize>>::new();
+    let mut candidates = BTreeMap::<(Species, Option<u64>, u32, u32), BTreeSet<usize>>::new();
     for (index, resident) in residents.iter().enumerate() {
         if resident.ready_to_pair() && passable(resident.x, resident.y) {
             candidates
-                .entry((resident.species, resident.x, resident.y))
+                .entry((resident.species, resident.tribe_id, resident.x, resident.y))
                 .or_default()
                 .insert(index);
         }
@@ -185,9 +186,15 @@ pub(crate) fn reproduce(
         if born.len() == available {
             break;
         }
-        let Resident { species, x, y, .. } = residents[index];
+        let Resident {
+            species,
+            tribe_id,
+            x,
+            y,
+            ..
+        } = residents[index];
         if !candidates
-            .get_mut(&(species, x, y))
+            .get_mut(&(species, tribe_id, x, y))
             .is_some_and(|set| set.remove(&index))
         {
             continue;
@@ -204,7 +211,7 @@ pub(crate) fn reproduce(
             .flatten()
             .filter_map(|(x, y)| {
                 candidates
-                    .get(&(species, x, y))
+                    .get(&(species, tribe_id, x, y))
                     .and_then(|set| set.first())
                     .copied()
             })
@@ -217,13 +224,15 @@ pub(crate) fn reproduce(
         };
         let other = &residents[partner];
         candidates
-            .get_mut(&(species, other.x, other.y))
+            .get_mut(&(species, tribe_id, other.x, other.y))
             .expect("partner group exists")
             .remove(&partner);
         let (parent, other_parent) = (residents[index].id, residents[partner].id);
         residents[index].apply_reproduction_cost();
         residents[partner].apply_reproduction_cost();
-        born.push(Resident::newborn(id, species, x, y));
+        let mut child = Resident::newborn(id, species, x, y);
+        child.tribe_id = tribe_id;
+        born.push(child);
         events.push(EventKind::Born {
             id,
             parent,

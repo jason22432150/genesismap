@@ -169,9 +169,13 @@ impl Map {
     }
 
     pub(crate) fn food_at(&self, x: u32, y: u32) -> u16 {
+        self.resource_at(x, y, Resource::Food)
+    }
+
+    pub(crate) fn resource_at(&self, x: u32, y: u32, resource: Resource) -> u16 {
         self.tile(x, y)
             .and_then(|tile| tile.deposit)
-            .filter(|deposit| deposit.resource == Resource::Food)
+            .filter(|deposit| deposit.resource == resource)
             .map_or(0, |deposit| deposit.amount)
     }
 
@@ -180,13 +184,20 @@ impl Map {
     /// harvested resources. Separate playback from authoring by discarding
     /// the old edit session only on a successful gather.
     pub(crate) fn take_food(&mut self, x: u32, y: u32, requested: u16) -> u16 {
+        self.take_resource(x, y, Resource::Food, requested)
+    }
+
+    pub(crate) fn take_resource(
+        &mut self,
+        x: u32,
+        y: u32,
+        resource: Resource,
+        requested: u16,
+    ) -> u16 {
         let Some(mut tile) = self.tile(x, y) else {
             return 0;
         };
-        let Some(mut food) = tile
-            .deposit
-            .filter(|deposit| deposit.resource == Resource::Food)
-        else {
+        let Some(mut food) = tile.deposit.filter(|deposit| deposit.resource == resource) else {
             return 0;
         };
         let taken = requested.min(food.amount);
