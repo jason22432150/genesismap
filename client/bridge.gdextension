@@ -1,0 +1,10 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.4"
+reloadable = false
+
+[libraries]
+linux.x86_64 = "res://bin/libgenesis_bridge.so"
+windows.x86_64 = "res://bin/genesis_bridge.dll"
+macos.arm64 = "res://bin/libgenesis_bridge.dylib"
+macos.x86_64 = "res://bin/libgenesis_bridge.dylib"

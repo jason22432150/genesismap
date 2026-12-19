@@ -1,0 +1,84 @@
+"""Build and launch the actual native Godot client. Uses only Python stdlib."""
+import argparse
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIENT = ROOT / "client"
+RELEASE = "4.4.1-stable"
+# From godotengine/godot-builds release SHA512-SUMS.txt (not fetched at runtime).
+HOSTS = {
+    "Linux": ("linux.x86_64", "libgenesis_bridge.so", "ef4e76880a514257175544952c61191106fdef3095b909bafed9fcbeb230c3e5533920a0f3012882dd4bbde83028a67549825794e2d2c3cf76eba7918b71370e"),
+    "Darwin": ("macos.universal", "libgenesis_bridge.dylib", "e72933ed15db495a29c918b27adc83596b6a4dc59ec72c927e1591333df14f0eb57c515a94f9f5a0ed8a13053d55f6aedf56f2a2d828add2ef3f79c698db714b"),
+    "Windows": ("win64.exe", "genesis_bridge.dll", "266978b803f7532edc69bdd5d8c4fdced0ea97aef1224a8879616398a2559e135520e186add06b532aa92bdfeecf6ac024634024de4b3abd69f6c34e6d6d0563"),
+}
+
+
+def fetch_engine(tmp, host):
+    suffix, _, checksum = HOSTS[host]
+    name = f"Godot_v{RELEASE}_{suffix}"
+    url = f"https://github.com/godotengine/godot-builds/releases/download/{RELEASE}/{name}.zip"
+    archive = tmp / "engine.zip"
+    urllib.request.urlretrieve(url, archive)
+    digest = hashlib.sha512()
+    with archive.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != checksum:
+        raise RuntimeError("Godot download failed SHA-512 verification")
+    if host == "Darwin":
+        # Apple's ditto preserves executable modes and app bundle symlinks.
+        subprocess.run(["ditto", "-x", "-k", str(archive), str(tmp)], check=True)
+        return str(tmp / "Godot.app/Contents/MacOS/Godot")
+    with zipfile.ZipFile(archive) as package:
+        path = Path(package.extract(name, tmp))
+    path.chmod(0o755)
+    return str(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--godot", default="godot", help="installed Godot executable")
+    group.add_argument("--fetch-engine", action="store_true", help="download the pinned CI engine into a temporary directory")
+    parser.add_argument("--smoke", action="store_true", help="headless entry-point test with isolated saves")
+    args = parser.parse_args()
+    host = platform.system()
+    if host not in HOSTS:
+        parser.error(f"unsupported OS: {host}")
+    subprocess.run(["cargo", "build", "--locked", "-p", "genesis-bridge"], cwd=ROOT, check=True)
+    import json
+    metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
+    library = HOSTS[host][1]
+    out = CLIENT / "bin"
+    out.mkdir(exist_ok=True)
+    shutil.copy2(Path(metadata["target_directory"]) / "debug" / library, out / library)
+    with tempfile.TemporaryDirectory(prefix="genesismap-") as folder:
+        tmp = Path(folder)
+        engine = fetch_engine(tmp, host) if args.fetch_engine else args.godot
+        env = os.environ.copy()
+        if args.smoke:
+            # Godot normally uses per-platform app data for user://.
+            for var in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA"):
+                env[var] = str(tmp)
+        base = [engine, "--path", str(CLIENT)]
+        subprocess.run(base + ["--headless", "--editor", "--import"], env=env, check=True, timeout=120)
+        if not args.smoke:
+            subprocess.run(base, env=env, check=True)
+            return
+        result = subprocess.run(base + ["--headless", "--", "--genesis-smoke"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=60)
+        print(result.stdout, end="")
+        result.check_returncode()
+        if "GENESIS_SMOKE_OK" not in result.stdout.splitlines() or "SCRIPT ERROR:" in result.stdout:
+            raise RuntimeError("Godot did not complete the real entry-point assertions")
+
+
+if __name__ == "__main__":
+    main()

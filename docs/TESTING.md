@@ -21,3 +21,14 @@
 - 伺服器單一玩家憑證及安全私人網路；HTTP 與 WebSocket 皆驗證授權，避免未授權遠端操作。
 - 不受信任的地圖及資料模組須驗證版本、大小、結構與相依。第三方程式碼模組未授權實作。
 - Provider 逾時、模型錯誤及費用限制必須由調度中心處理；已進行外部 API 呼叫的實際費用可能需由 Provider 回報。不得保證無法控制的外部計費。
+
+## P01 可重現驗證
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+python3 tools/run_client.py --fetch-engine --smoke
+```
+
+最後一項會編譯並載入本平台原生函式庫，使用正式入口場景但隔離使用者資料，檢查 Rust/視圖同步、固定種子重播、合法和非法操作、SQLite 兩個存檔世代，並要求輸出 `GENESIS_SMOKE_OK`。測試通過不代表 GUI 點選、所有硬體、遊戲效能或完整 P06 玩法均已驗收。儲存測試中單獨標記忽略的 worker 是由母測試明確啟動並強制中止的輔助程式，不是跳過斷電模擬。
