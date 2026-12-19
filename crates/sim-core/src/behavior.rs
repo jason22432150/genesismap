@@ -1,6 +1,7 @@
 //! Deterministic, bounded decisions for ordinary residents. The utility selector
 //! picks a branch; that branch runs one action (consume, rest, seek, or patrol).
-//! A gather consumes an authored food deposit: there is no hidden regeneration.
+//! A gather consumes an authored food deposit or the current finite yield of
+//! an explicitly enabled natural source.
 use crate::map::{mix, Map};
 use crate::{Activity, EventKind, Resident, CHUNK_SIDE, MAX_CARRIED_FOOD, NEED_MAX};
 use serde::{Deserialize, Serialize};

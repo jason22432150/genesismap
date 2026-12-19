@@ -118,6 +118,13 @@ pub(crate) fn check_ground(
     }) {
         return Err(EconomyRejection::FootprintOverlap);
     }
+    if plan.cells().any(|(x, y)| {
+        map.ecology_at(x, y).is_some_and(|source| {
+            source.available > 0 && source.kind != crate::EcologyKind::Wildlife
+        })
+    }) {
+        return Err(EconomyRejection::FootprintDeposit);
+    }
     Ok(plan)
 }
 

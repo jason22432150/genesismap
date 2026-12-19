@@ -1,11 +1,16 @@
 //! Seeded terrain, sparse overrides and atomic authoring edits. Only queried
 //! chunks are materialized; history is local to the editing session.
+mod ecology;
 mod editing;
 mod generation;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use ecology::Ecology;
+pub use ecology::{
+    EcologyChange, EcologyKind, EcologySnapshot, EcologyStage, EcologyView, MAX_ECOLOGY_SITES,
+};
 pub use editing::{EditArea, EditError, EditOperation, EditOutcome, MapEdit, Rect};
 use generation::Generator;
 pub use generation::TerrainGeneration;
@@ -94,6 +99,7 @@ pub(crate) struct Map {
     generator: Generator,
     edits: BTreeMap<(u32, u32), Tile>,
     history: editing::History,
+    ecology: Ecology,
 }
 
 pub(crate) fn mix(mut value: u64) -> u64 {
@@ -121,6 +127,7 @@ impl Map {
             generator: Generator::new(seed, width, height, version),
             edits: BTreeMap::new(),
             history: Default::default(),
+            ecology: Ecology::default(),
         }
     }
 
@@ -157,6 +164,74 @@ impl Map {
         })
     }
 
+    pub(crate) fn enable_ecology(&mut self) -> bool {
+        self.ecology.enable()
+    }
+
+    pub(crate) fn ecology_enabled(&self) -> bool {
+        self.ecology.enabled()
+    }
+
+    pub(crate) fn advance_ecology(&mut self, tick: u64) {
+        self.ecology.advance(tick);
+    }
+
+    pub(crate) fn occupy_ecology_at(&mut self, x: u32, y: u32) {
+        self.ecology.occupy(x, y);
+    }
+
+    pub(crate) fn occupy_ecology_footprint(&mut self, placement: crate::PlacedBuilding) {
+        for y in placement.y..placement.y + placement.height {
+            for x in placement.x..placement.x + placement.width {
+                self.occupy_ecology_at(x, y);
+            }
+        }
+    }
+
+    pub(crate) fn ecology_at(&self, x: u32, y: u32) -> Option<EcologyView> {
+        if !self.ecology_enabled() {
+            return None;
+        }
+        self.ecology_on_tile(x, y, self.tile(x, y)?)
+    }
+
+    fn ecology_on_tile(&self, x: u32, y: u32, tile: Tile) -> Option<EcologyView> {
+        if tile.deposit.is_some() {
+            return None;
+        }
+        self.ecology.read(self.seed, x, y, tile.terrain)
+    }
+
+    pub(crate) fn ecology_chunk(&self, cx: u32, cy: u32) -> Vec<Option<EcologyView>> {
+        let (Some(left), Some(top)) = (cx.checked_mul(CHUNK_SIDE), cy.checked_mul(CHUNK_SIDE))
+        else {
+            return Vec::new();
+        };
+        if !self.contains(left, top) {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity((CHUNK_SIDE * CHUNK_SIDE) as usize);
+        for y in top..self.height.min(top + CHUNK_SIDE) {
+            for x in left..self.width.min(left + CHUNK_SIDE) {
+                out.push(self.ecology_at(x, y));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn ecology_snapshot(&self) -> EcologySnapshot {
+        self.ecology.snapshot()
+    }
+
+    pub(crate) fn restore_ecology(
+        &mut self,
+        snapshot: EcologySnapshot,
+        tick: u64,
+    ) -> Result<(), &'static str> {
+        self.ecology = Ecology::restore(snapshot, self.seed, self.width, self.height, tick)?;
+        Ok(())
+    }
+
     pub(crate) fn passable(&self, x: u32, y: u32) -> bool {
         self.tile(x, y)
             .is_some_and(|tile| tile.terrain != Terrain::River)
@@ -167,10 +242,19 @@ impl Map {
     }
 
     pub(crate) fn resource_at(&self, x: u32, y: u32, resource: Resource) -> u16 {
-        self.tile(x, y)
-            .and_then(|tile| tile.deposit)
-            .filter(|deposit| deposit.resource == resource)
-            .map_or(0, |deposit| deposit.amount)
+        let Some(tile) = self.tile(x, y) else {
+            return 0;
+        };
+        if let Some(deposit) = tile.deposit {
+            return if deposit.resource == resource {
+                deposit.amount
+            } else {
+                0
+            };
+        }
+        self.ecology_on_tile(x, y, tile)
+            .filter(|source| source.kind.resource() == resource)
+            .map_or(0, |source| source.available)
     }
 
     /// A simulation gather is not an editor action. Old edit diffs contain
@@ -191,15 +275,21 @@ impl Map {
         let Some(mut tile) = self.tile(x, y) else {
             return 0;
         };
-        let Some(mut food) = tile.deposit.filter(|deposit| deposit.resource == resource) else {
-            return 0;
+        let Some(mut stock) = tile.deposit else {
+            return self
+                .ecology_on_tile(x, y, tile)
+                .filter(|source| source.kind.resource() == resource)
+                .map_or(0, |source| self.ecology.take(x, y, source, requested));
         };
-        let taken = requested.min(food.amount);
+        if stock.resource != resource {
+            return 0;
+        }
+        let taken = requested.min(stock.amount);
         if taken == 0 {
             return 0;
         }
-        food.amount -= taken;
-        tile.deposit = (food.amount != 0).then_some(food);
+        stock.amount -= taken;
+        tile.deposit = (stock.amount != 0).then_some(stock);
         self.put(x, y, tile);
         self.history = Default::default();
         taken
@@ -256,5 +346,212 @@ impl Map {
         }
         self.put(edit.x, edit.y, tile);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ecology_fixtures {
+    use super::*;
+
+    fn full_map() -> Map {
+        let mut map = Map::new(17, 65, 70);
+        map.edit_checked(
+            MapEdit {
+                area: EditArea::Rectangle(Rect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 64,
+                    y1: 69,
+                }),
+                operation: EditOperation::SetTerrain(Terrain::Grassland),
+            },
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert!(map.enable_ecology());
+        map
+    }
+
+    fn find(map: &Map, kind: EcologyKind) -> (u32, u32, EcologyView) {
+        (0..map.height)
+            .flat_map(|y| (0..map.width).map(move |x| (x, y)))
+            .find_map(|(x, y)| {
+                map.ecology_at(x, y)
+                    .filter(|view| view.kind == kind && view.stage == EcologyStage::Available)
+                    .map(|view| (x, y, view))
+            })
+            .expect("natural fixture contains each supplied habitat")
+    }
+
+    #[test]
+    fn renewable_yield_depletes_before_recovery_growing_and_mature() {
+        for kind in [EcologyKind::Tree, EcologyKind::Fruit, EcologyKind::Wildlife] {
+            let mut map = full_map();
+            let (x, y, start) = find(&map, kind);
+            let stock = kind.resource();
+            let unrelated = if stock == Resource::Wood {
+                Resource::Food
+            } else {
+                Resource::Wood
+            };
+            let now = 0;
+            assert_eq!(map.take_resource(x, y, unrelated, 1), 0);
+            assert_eq!(map.take_resource(x, y, stock, 1), 1);
+            assert_eq!(map.resource_at(x, y, stock), start.capacity - 1);
+            assert_eq!(map.take_resource(x, y, stock, u16::MAX), start.capacity - 1);
+            assert_eq!(map.take_resource(x, y, stock, 1), 0);
+            let depleted = map.ecology_at(x, y).unwrap();
+            assert_eq!(depleted.stage, EcologyStage::Recovering);
+            assert_eq!(depleted.ticks_until_change, kind.recovery_ticks());
+            let snapshot = map.ecology_snapshot();
+            assert_eq!(snapshot.changes.len(), 1);
+            map.restore_ecology(snapshot, now).unwrap();
+            map.advance_ecology(now + kind.recovery_ticks() - 1);
+            assert_eq!(map.resource_at(x, y, stock), 0);
+            assert_eq!(map.ecology_at(x, y).unwrap().ticks_until_change, 1);
+            map.advance_ecology(now + kind.recovery_ticks());
+            assert_eq!(map.ecology_at(x, y).unwrap().stage, EcologyStage::Growing);
+            assert_eq!(
+                map.ecology_at(x, y).unwrap().ticks_until_change,
+                kind.growing_ticks()
+            );
+            map.advance_ecology(now + kind.recovery_ticks() + kind.growing_ticks());
+            assert_eq!(map.ecology_at(x, y), Some(start));
+            assert!(map.ecology_snapshot().changes.is_empty());
+        }
+    }
+
+    #[test]
+    fn stone_exhaustion_survives_time_and_authored_deposit_never_regrows() {
+        let mut map = full_map();
+        let (x, y, stone) = find(&map, EcologyKind::Stone);
+        assert_eq!(
+            map.take_resource(x, y, Resource::Stone, u16::MAX),
+            stone.capacity
+        );
+        let saved = map.ecology_snapshot();
+        map.restore_ecology(saved, 0).unwrap();
+        map.advance_ecology(100_000);
+        let empty = map.ecology_at(x, y).unwrap();
+        assert_eq!(
+            (empty.stage, empty.available, empty.ticks_until_change),
+            (EcologyStage::Spent, 0, 0)
+        );
+        assert_eq!(map.take_resource(x, y, Resource::Stone, 1), 0);
+
+        let (x, y, tree) = find(&map, EcologyKind::Tree);
+        let old_stock = MapEdit {
+            area: EditArea::Brush { x, y, radius: 0 },
+            operation: EditOperation::SetDeposit(Some(Deposit {
+                resource: Resource::Wood,
+                amount: 7,
+            })),
+        };
+        assert_eq!(map.take_resource(x, y, Resource::Wood, 2), 2);
+        map.edit_checked(old_stock, |_, _, _| Ok(())).unwrap();
+        assert!(map.ecology_at(x, y).is_none());
+        assert_eq!(map.take_resource(x, y, Resource::Wood, 100), 7);
+        assert!(map.tile(x, y).unwrap().deposit.is_none());
+        assert_eq!(map.ecology_at(x, y).unwrap().available, tree.capacity - 2);
+        map.advance_ecology(1_000_000);
+        assert_eq!(map.resource_at(x, y, Resource::Wood), tree.capacity - 2);
+    }
+
+    #[test]
+    fn earthworks_and_undo_cannot_reset_partly_harvested_habitats() {
+        let mut map = full_map();
+        let (x, y, start) = find(&map, EcologyKind::Tree);
+        assert_eq!(map.take_resource(x, y, Resource::Wood, 2), 2);
+        map.edit_checked(
+            MapEdit {
+                area: EditArea::Brush { x, y, radius: 0 },
+                operation: EditOperation::SetTerrain(Terrain::River),
+            },
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert!(map.ecology_at(x, y).is_none());
+        map.undo_checked(|_, _, _| Ok(())).unwrap();
+        assert_eq!(map.ecology_at(x, y).unwrap().available, start.capacity - 2);
+        map.occupy_ecology_at(x, y);
+        assert_eq!(map.resource_at(x, y, Resource::Wood), 0);
+    }
+
+    #[test]
+    fn occupied_footprint_hides_a_recovering_habitat_without_resurrecting_it() {
+        use crate::{footprint, Building, Economy, EconomyRejection, Species, Tribe};
+        let mut map = full_map();
+        // Make level construction ground without altering its ecological kind.
+        map.edit_checked(
+            MapEdit {
+                area: EditArea::Rectangle(Rect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 64,
+                    y1: 69,
+                }),
+                operation: EditOperation::SetElevation(0),
+            },
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        let (x, y) = (1..map.height - 1)
+            .flat_map(|y| (1..map.width - 1).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                map.ecology_at(x, y)
+                    .is_some_and(|view| view.kind == EcologyKind::Tree && view.available > 0)
+                    && [(x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                        .into_iter()
+                        .all(|(x, y)| {
+                            map.ecology_at(x, y).is_none_or(|view| {
+                                view.available == 0 || view.kind == EcologyKind::Wildlife
+                            })
+                        })
+            })
+            .unwrap();
+        let tribe = Tribe {
+            id: 1,
+            species: Species::Human,
+            x: x - 1,
+            y,
+            economy: Economy::default(),
+        };
+        let camp = [tribe.clone()];
+        assert_eq!(
+            footprint::check_ground(&map, &camp, &tribe, Building::Settlement, x, y),
+            Err(EconomyRejection::FootprintDeposit)
+        );
+        assert_eq!(
+            map.take_resource(x, y, Resource::Wood, u16::MAX),
+            EcologyKind::Tree.capacity()
+        );
+        let placement =
+            footprint::check_ground(&map, &camp, &tribe, Building::Settlement, x, y).unwrap();
+        map.occupy_ecology_footprint(placement);
+        map.advance_ecology(50_000);
+        assert!(map.ecology_at(x, y).is_none());
+        assert_eq!(map.resource_at(x, y, Resource::Wood), 0);
+        assert!(map.ecology_snapshot().changes.is_empty());
+    }
+
+    #[test]
+    fn restore_rejects_duplicate_full_future_and_early_records() {
+        let mut map = full_map();
+        let (x, y, start) = find(&map, EcologyKind::Stone);
+        assert_eq!(map.take_resource(x, y, Resource::Stone, 1), 1);
+        let good = map.ecology_snapshot();
+        let mut corrupt = good.clone();
+        corrupt.changes.push(corrupt.changes[0]);
+        assert!(map.restore_ecology(corrupt, 0).is_err());
+        let mut corrupt = good.clone();
+        corrupt.changes[0].remaining = start.capacity;
+        assert!(map.restore_ecology(corrupt, 0).is_err());
+        let mut corrupt = good.clone();
+        corrupt.enabled_since = Some(5);
+        assert!(map.restore_ecology(corrupt, 0).is_err());
+        let mut corrupt = good;
+        corrupt.changes[0].remaining = 0;
+        corrupt.changes[0].exhausted_at = Some(0);
+        assert!(map.restore_ecology(corrupt, 0).is_err());
     }
 }

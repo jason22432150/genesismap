@@ -19,8 +19,8 @@ pub use diplomacy::{
     Relation, RelationStatus, DIPLOMACY_COOLDOWN,
 };
 pub use economy::{
-    Building, Commodity, Economy, EconomyEvent, EconomyRejection, Nation, NationPolicy, Stock,
-    Territory, TribeAction,
+    Building, Commodity, Economy, EconomyEvent, EconomyRejection, EquipmentKind, EquipmentStock,
+    Nation, NationPolicy, Stock, Territory, TribeAction,
 };
 pub use footprint::PlacedBuilding;
 pub use life::{Activity, DeathCause, MAX_CARRIED_FOOD, NEED_MAX};
@@ -28,15 +28,16 @@ pub use tribe::{Tribe, DEFAULT_TRIBE_SIZE, MAX_TRIBES, MAX_TRIBE_SIZE};
 
 use hecs::World;
 pub use map::{
-    Deposit, EditArea, EditError, EditOperation, EditOutcome, MapEdit, Rect, Resource, Terrain,
-    TerrainGeneration, Tile, TileEdit, CHUNK_SIDE, DEFAULT_SIDE, MAX_BRUSH_RADIUS,
-    MAX_DEPOSIT_AMOUNT, MAX_EDIT_TILES, MAX_ELEVATION, MAX_MAP_SIDE, MAX_OVERRIDES, MIN_ELEVATION,
+    Deposit, EcologyChange, EcologyKind, EcologySnapshot, EcologyStage, EcologyView, EditArea,
+    EditError, EditOperation, EditOutcome, MapEdit, Rect, Resource, Terrain, TerrainGeneration,
+    Tile, TileEdit, CHUNK_SIDE, DEFAULT_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT,
+    MAX_ECOLOGY_SITES, MAX_EDIT_TILES, MAX_ELEVATION, MAX_MAP_SIDE, MAX_OVERRIDES, MIN_ELEVATION,
 };
 use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 8;
+pub const SNAPSHOT_VERSION: u32 = 9;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -239,6 +240,7 @@ pub struct Snapshot {
     pub tribes: Vec<Tribe>,
     pub relations: Vec<Relation>,
     pub combat_enabled: bool,
+    pub ecology: EcologySnapshot,
     pub edits: Vec<TileEdit>,
     pub pending: Vec<Command>,
 }
@@ -260,6 +262,7 @@ struct SnapshotWire {
     tribes: Option<Vec<Tribe>>,
     relations: Option<Vec<Relation>>,
     combat_enabled: Option<bool>,
+    ecology: Option<EcologySnapshot>,
     edits: Vec<TileEdit>,
     pending: Vec<Command>,
 }
@@ -321,8 +324,14 @@ impl TryFrom<SnapshotWire> for Snapshot {
             (7..=SNAPSHOT_VERSION, Some(generation)) => generation,
             _ => return Err("terrain generator does not match snapshot schema"),
         };
+        let ecology = match (wire.version, wire.ecology) {
+            (1..=8, None) => EcologySnapshot::default(),
+            (9..=SNAPSHOT_VERSION, Some(ecology)) => ecology,
+            _ => return Err("ecology state does not match snapshot schema"),
+        };
         Ok(Self {
             version: wire.version,
+            ecology,
             terrain_generation,
             seed: wire.seed,
             tick: wire.tick,
@@ -360,6 +369,33 @@ impl Simulation {
 
     pub fn with_dimensions(seed: u64, width: u32, height: u32) -> Result<Self, EditError> {
         Self::with_terrain_generation(seed, width, height, TerrainGeneration::default())
+    }
+
+    /// Natural sources are opt-in: older saves and curated, finite-resource
+    /// fixtures keep their original terrain and authored resource behavior.
+    pub fn with_ecology(seed: u64, width: u32, height: u32) -> Result<Self, EditError> {
+        let mut sim = Self::with_dimensions(seed, width, height)?;
+        sim.enable_ecology();
+        Ok(sim)
+    }
+
+    pub fn ecology_enabled(&self) -> bool {
+        self.map.ecology_enabled()
+    }
+
+    /// One-way world setting. No terrain or finite deposit is rewritten.
+    pub fn enable_ecology(&mut self) -> bool {
+        self.map.enable_ecology()
+    }
+
+    pub fn ecology_at(&self, x: u32, y: u32) -> Option<EcologyView> {
+        self.map.ecology_at(x, y)
+    }
+
+    /// Row-major, clipped to exactly the matching map chunk. An absent source
+    /// is included as None, so indices continue to line up with tile_chunk.
+    pub fn ecology_chunk(&self, cx: u32, cy: u32) -> Vec<Option<EcologyView>> {
+        self.map.ecology_chunk(cx, cy)
     }
 
     pub fn with_terrain_generation(
@@ -572,6 +608,7 @@ impl Simulation {
             y,
             economy: Economy::default(),
         });
+        self.map.occupy_ecology_at(x, y);
         for resident_id in self.next_resident_id..next {
             let mut resident = Resident::newborn(resident_id, species, x, y);
             resident.tribe_id = Some(id);
@@ -635,6 +672,7 @@ impl Simulation {
             }];
         };
         self.tick = next;
+        self.map.advance_ecology(next);
         let commands = std::mem::take(&mut self.pending);
         let first_new_id = self.next_resident_id;
         let mut events = Vec::with_capacity(commands.len());
@@ -910,6 +948,7 @@ impl Simulation {
             tribes: self.tribes(),
             relations: self.relations(),
             combat_enabled: self.combat_enabled,
+            ecology: self.map.ecology_snapshot(),
             edits: self.map.edits(),
             pending: self.pending.clone(),
         }
@@ -997,7 +1036,24 @@ impl Simulation {
         {
             return Err("legacy snapshot contains explicit building footprints".into());
         }
+        if snapshot.version < 9 && !snapshot.ecology.is_disabled() {
+            return Err("legacy snapshot contains ecology state".into());
+        }
+        if snapshot.ecology.is_disabled()
+            && tribes
+                .iter()
+                .any(|tribe| tribe.economy.has_autonomy_state())
+        {
+            return Err("disabled ecology contains autonomous settlement state".into());
+        }
         tribe::validate_all(&tribes, &map)?;
+        map.restore_ecology(snapshot.ecology, snapshot.tick)?;
+        for tribe in &tribes {
+            map.occupy_ecology_at(tribe.x, tribe.y);
+            for &placement in &tribe.economy.placed {
+                map.occupy_ecology_footprint(placement);
+            }
+        }
         let relations = Relations::restore(snapshot.relations, &tribes, snapshot.tick)?;
         let mut world = World::new();
         let mut max_id = 0;

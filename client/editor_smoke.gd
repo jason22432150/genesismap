@@ -68,7 +68,10 @@ static func exercise(app: Control) -> String:
 	app.seed_input.text = "42"
 	app.width_input.value = 34
 	app.height_input.value = 33
+	var ecology_default: bool = app.new_ecology_toggle.button_pressed
+	app.new_ecology_toggle.set_pressed_no_signal(false)
 	await _button(app, "Generate")
+	app.new_ecology_toggle.set_pressed_no_signal(ecology_default)
 	if world.map_size() != Vector2i(34, 33):
 		return "Generate button did not apply dimensions: %s %s" % [world.map_size(), app.message]
 	if not app.full_map:

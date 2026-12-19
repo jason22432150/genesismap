@@ -204,6 +204,7 @@ fn original_v6_fingerprint_and_explicit_deposits_survive_migration() {
     assert_eq!(fingerprint(&original), 0x2be9_cb23_de27_51d6);
     let mut old = serde_json::to_value(original.snapshot()).unwrap();
     old["version"] = serde_json::json!(6);
+    old.as_object_mut().unwrap().remove("ecology");
     old.as_object_mut().unwrap().remove("terrain_generation");
     let old_json = old.clone();
     let migrated = Simulation::restore(serde_json::from_value::<Snapshot>(old).unwrap()).unwrap();

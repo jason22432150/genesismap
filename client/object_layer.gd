@@ -24,16 +24,21 @@ const COMPOUND_LAYOUT := [
 var _batches: Dictionary = {}
 var _transforms: Dictionary = {}
 var _deposit_states: Dictionary = {}
+var _source_states: Dictionary = {}
 var _site_states: Dictionary = {}
 var _building_states: Dictionary = {}
 var _building_cells: Dictionary = {}
 var _foundation_mesh: BoxMesh
 var _deposit_hits: Array[Dictionary] = []
+var _source_hits: Array[Dictionary] = []
 var _site_hits: Array[Dictionary] = []
 var _building_hits: Array[Dictionary] = []
 var _mesh_pick_data: Dictionary = {}
 var _detail_deposits := 0
 var _coarse_deposits := 0
+var _detail_sources := 0
+var _coarse_sources := 0
+var _source_uploads := 0
 var _detail_sites := 0
 var _detail_site_models := 0
 var _coarse_sites := 0
@@ -107,6 +112,95 @@ func update_deposits(entries: Array[Dictionary], zoom: float = 26.0) -> void:
 			_add_hit(_deposit_hits, kind, tile, transform)
 	if _upload("r", next):
 		_deposit_uploads += 1
+
+## Update after update_deposits: living and authored resource models share
+## the same visual budgets. Source kinds describe the presented growth stage;
+## strength/capacity are read-only state, not how large a mature tree should be.
+func update_sources(entries: Array[Dictionary], zoom: float = 26.0) -> void:
+	var ranked: Array[Dictionary] = []
+	var seen := {}
+	for i in mini(MAX_RESOURCE_INPUT, entries.size()):
+		var raw := entries[i]
+		var kind := str(raw.get("kind", ""))
+		if kind != "stone" and kind not in Models.LIVING_KINDS:
+			continue
+		var row := _tile_entry(raw)
+		if row.is_empty() or seen.has(row.tile) or _deposit_states.has(row.tile):
+			continue
+		var growth := float(raw.get("growth", 1.0))
+		var remaining := clampi(int(raw.get("strength", raw.get("remaining", 0))), 0, 1000)
+		var capacity := clampi(int(raw.get("capacity", maxi(remaining, 1))), 1, 1000)
+		if kind in ["stone", "wildlife"] and remaining == 0:
+			continue
+		seen[row.tile] = true
+		row.kind = kind
+		row.capacity = capacity
+		row.strength = mini(remaining, capacity)
+		row.growth = clampf(growth, 0.25, 1.0) if is_finite(growth) else 1.0
+		row.family = _source_family(kind)
+		ranked.append(row)
+	ranked.sort_custom(_source_before)
+
+	var next := {}
+	var buckets := {}
+	var pixel_scale := _coarse_scale(zoom)
+	var region_span := clampi(roundi(pixel_scale * 4.0), 3, 48)
+	var detail_budget := maxi(0, MAX_DETAILED_RESOURCES - _detail_deposits)
+	var coarse_budget := maxi(0, MAX_COARSE_RESOURCES - _coarse_deposits)
+	_source_states.clear()
+	_source_hits.clear()
+	_detail_sources = 0
+	_coarse_sources = 0
+	for row in ranked:
+		var detail: bool = row.detail and _detail_sources < detail_budget
+		var tile: Vector2i = row.tile
+		var kind: String = row.kind
+		var growth: float = row.growth
+		var size := Vector3.ONE * growth
+		if detail:
+			_detail_sources += 1
+		else:
+			if _coarse_sources >= coarse_budget:
+				continue
+			@warning_ignore("integer_division")
+			var bucket := Vector3i(tile.x / region_span, tile.y / region_span, int(row.family))
+			if buckets.has(bucket):
+				continue
+			buckets[bucket] = true
+			_coarse_sources += 1
+			# Keep tree crowns readable in the distant atlas without scaling
+			# their vertical relief as aggressively as the screen-space width.
+			size *= Vector3(pixel_scale, 0.3 + 0.7 * pixel_scale, pixel_scale)
+		var position: Vector3 = row.position
+		var transform := Transform3D(Basis.from_scale(size), position)
+		_append(next, "n", kind, detail, transform)
+		_source_states[tile] = {
+			"kind": kind, "tile": tile, "detail": detail, "position": position,
+			"model_position": position, "scale": size, "growth": growth,
+			"strength": int(row.strength), "capacity": int(row.capacity),
+		}
+		if detail:
+			_add_hit(_source_hits, kind, tile, transform)
+	if _upload("n", next):
+		_source_uploads += 1
+
+func _source_family(kind: String) -> int:
+	if kind in ["tree", "sapling", "stump"]:
+		return 0
+	if kind in ["fruit", "fruit_bare"]:
+		return 1
+	return 3 if kind == "stone" else 2
+
+func _source_before(a: Dictionary, b: Dictionary) -> bool:
+	if a.selected != b.selected:
+		return a.selected
+	if a.detail != b.detail:
+		return a.detail
+	# At far zoom, favor a currently usable model over a dormant visual when
+	# both share a density bucket. Near every visible model retains its shape.
+	if not a.detail and int(a.strength > 0) != int(b.strength > 0):
+		return a.strength > 0
+	return _before(a, b)
 
 func update_sites(entries: Array[Dictionary], zoom: float = 26.0) -> void:
 	var ranked: Array[Dictionary] = []
@@ -431,7 +525,7 @@ func tile_at_ray(origin: Vector3, direction: Vector3, limit_distance_squared: fl
 		return INVALID
 	var tile := INVALID
 	var best := limit_distance_squared
-	for layer: Array in [_deposit_hits, _site_hits, _building_hits]:
+	for layer: Array in [_deposit_hits, _source_hits, _site_hits, _building_hits]:
 		for item: Dictionary in layer:
 			var bounds: AABB = item.bounds
 			if not bounds.has_point(origin):
@@ -457,6 +551,9 @@ func tile_at_ray(origin: Vector3, direction: Vector3, limit_distance_squared: fl
 func deposit_state(tile: Vector2i) -> Dictionary:
 	return _deposit_states.get(tile, {}).duplicate(true)
 
+func source_state(tile: Vector2i) -> Dictionary:
+	return _source_states.get(tile, {}).duplicate(true)
+
 func site_state(tile: Vector2i) -> Dictionary:
 	return _site_states.get(tile, {}).duplicate(true)
 
@@ -467,6 +564,7 @@ func building_state(tile: Vector2i) -> Dictionary:
 func reset_objects() -> void:
 	var empty: Array[Dictionary] = []
 	update_deposits(empty)
+	update_sources(empty)
 	update_sites(empty)
 	update_buildings(empty)
 
@@ -475,6 +573,10 @@ func render_diagnostics() -> Dictionary:
 		"resource_models": _detail_deposits + _coarse_deposits,
 		"detailed_resources": _detail_deposits,
 		"coarse_resources": _coarse_deposits,
+		"source_models": _detail_sources + _coarse_sources,
+		"detailed_sources": _detail_sources,
+		"coarse_sources": _coarse_sources,
+		"source_uploads": _source_uploads,
 		"sites": _detail_sites + _coarse_sites,
 		"detailed_sites": _detail_sites,
 		"detailed_site_models": _detail_site_models,

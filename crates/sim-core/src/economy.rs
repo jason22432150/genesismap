@@ -7,6 +7,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+#[path = "autonomous.rs"]
+mod autonomous;
+pub use autonomous::{EquipmentKind, EquipmentStock};
+
 const BASE_CAPACITY: u32 = 40;
 const WAREHOUSE_CAPACITY: u32 = 120;
 const HARVEST_LIMIT: u16 = 12;
@@ -169,9 +173,25 @@ pub struct Economy {
     pub nation: Option<Nation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placed: Vec<PlacedBuilding>,
+    #[serde(default, skip_serializing_if = "EquipmentStock::is_empty")]
+    pub equipment: EquipmentStock,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lodging_used: u16,
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
 }
 
 impl Economy {
+    pub fn lodging_capacity(&self) -> u16 {
+        autonomous::lodging_capacity(self)
+    }
+
+    pub(crate) fn has_autonomy_state(&self) -> bool {
+        self.lodging_used != 0 || !self.equipment.is_empty()
+    }
+
     pub fn capacity(&self) -> u32 {
         if self.warehouse {
             WAREHOUSE_CAPACITY
@@ -182,6 +202,9 @@ impl Economy {
 
     pub(crate) fn validate(&self, x: u32, y: u32, width: u32, height: u32) -> bool {
         if self.stock.total() > u64::from(self.capacity())
+            || self.lodging_used > self.lodging_capacity()
+            || !self.equipment.valid()
+            || (!self.workshop && !self.equipment.is_empty())
             || ((self.warehouse || self.workshop) && !self.settlement)
             || (self.stock.planks > 0 && !self.settlement)
             || self.placed.len() > 3
@@ -264,8 +287,8 @@ pub enum TribeAction {
         tribe_id: u64,
         building: Building,
     },
-    /// Explicit player placement; the offline planner and model allowlist
-    /// intentionally continue to use the legacy compound Build command.
+    /// Explicit player and autonomous local placement. Provider proposals
+    /// do not gain this placement capability.
     BuildAt {
         tribe_id: u64,
         building: Building,
@@ -339,6 +362,15 @@ pub enum EconomyEvent {
     BuiltAt {
         tribe_id: u64,
         placement: PlacedBuilding,
+    },
+    EquipmentCrafted {
+        tribe_id: u64,
+        resident_id: u64,
+        kind: EquipmentKind,
+    },
+    Lodged {
+        tribe_id: u64,
+        resident_id: u64,
     },
     Crafted {
         tribe_id: u64,
@@ -507,6 +539,7 @@ fn checked_apply(
             economy
                 .placed
                 .sort_unstable_by_key(|placement| placement.building.rank());
+            map.occupy_ecology_footprint(placement);
             Ok(EconomyEvent::BuiltAt {
                 tribe_id,
                 placement,
@@ -681,22 +714,35 @@ fn find_harvest(
     None
 }
 
-fn plan(map: &Map, tribe: &Tribe, residents: &[Resident], alive: usize) -> Option<TribeAction> {
+fn plan(
+    map: &Map,
+    tribes: &[Tribe],
+    tribe: &Tribe,
+    residents: &[Resident],
+    alive: usize,
+    allow_founding: bool,
+    tick: u64,
+) -> Option<TribeAction> {
     if alive == 0 || !map.passable(tribe.x, tribe.y) {
         return None;
     }
     let econ = &tribe.economy;
     let id = tribe.id;
-    if econ.warehouse && econ.nation.is_none() && alive >= FOUNDING_POPULATION {
+    if allow_founding && econ.warehouse && econ.nation.is_none() && alive >= FOUNDING_POPULATION {
         return Some(TribeAction::FoundNation { tribe_id: id });
     }
     if let Some(building) = econ.choose_plan() {
         let (wood, stone) = building.cost();
         if econ.stock.wood >= wood && econ.stock.stone >= stone {
-            return Some(TribeAction::Build {
-                tribe_id: id,
-                building,
-            });
+            if !map.ecology_enabled() {
+                return Some(TribeAction::Build {
+                    tribe_id: id,
+                    building,
+                });
+            }
+            if let Some(action) = autonomous::build_order(map, tribes, tribe, residents, building) {
+                return Some(action);
+            }
         }
         for (item, needed) in [
             (Commodity::Wood, wood.saturating_sub(econ.stock.wood)),
@@ -708,8 +754,14 @@ fn plan(map: &Map, tribe: &Tribe, residents: &[Resident], alive: usize) -> Optio
         }
     }
     let policy = econ.nation.map_or(NationPolicy::Subsistence, |n| n.policy);
-    let food_goal = (alive as u32 * 2).min(12);
-    if policy != NationPolicy::Craft {
+    let food_goal = if map.ecology_enabled() {
+        (alive as u32).clamp(2, 5)
+    } else {
+        (alive as u32 * 2).min(12)
+    };
+    let food_window =
+        !map.ecology_enabled() || autonomous::food_window(tribe.id, tick, residents, alive);
+    if (policy != NationPolicy::Craft || map.ecology_enabled()) && food_window {
         if let Some(action) = find_harvest(
             map,
             tribe,
@@ -744,13 +796,19 @@ fn plan(map: &Map, tribe: &Tribe, residents: &[Resident], alive: usize) -> Optio
             return Some(action);
         }
     }
-    find_harvest(
-        map,
-        tribe,
-        residents,
-        Commodity::Food,
-        food_goal.saturating_sub(econ.stock.food),
-    )
+    if map.ecology_enabled() {
+        // A full reserve can refill after work/logistics. Otherwise a
+        // constant ration trickle can monopolize every interval.
+        None
+    } else {
+        find_harvest(
+            map,
+            tribe,
+            residents,
+            Commodity::Food,
+            food_goal.saturating_sub(econ.stock.food),
+        )
+    }
 }
 
 pub(crate) fn run(
@@ -791,39 +849,75 @@ pub(crate) fn run(
         }
     }
 
+    let ecology = map.ecology_enabled();
+    if ecology {
+        autonomous::shelter(map, tribes, residents, tick, events);
+    }
+
     for i in 0..tribes.len() {
         let id = tribes[i].id;
         if !tick.wrapping_add(id).is_multiple_of(TOWN_INTERVAL) {
             continue;
         }
         let alive = residents.iter().filter(|r| live_member(r, id)).count();
-        let Some(mut action) = plan(map, &tribes[i], residents, alive) else {
-            continue;
-        };
-        // A blocked claim must not freeze the rest of the camp forever, or
-        // spam the same rejected autonomous action. Explicit user claims
-        // are still rejected and recorded by apply.
-        if matches!(action, TribeAction::FoundNation { .. }) {
-            let tribe = &tribes[i];
+        let tribe = &tribes[i];
+        let can_found = if tribe.economy.warehouse && tribe.economy.nation.is_none() {
             let candidate = Territory::around(tribe.x, tribe.y, map.width, map.height);
-            if tribes.iter().any(|other| {
+            !tribes.iter().any(|other| {
                 other
                     .economy
                     .nation
                     .is_some_and(|n| n.territory.intersects(candidate))
-            }) {
-                let mut blocked = tribe.clone();
-                blocked.economy.nation = Some(Nation {
-                    policy: NationPolicy::Subsistence,
-                    territory: candidate,
-                });
-                let Some(ok) = plan(map, &blocked, residents, alive) else {
+            })
+        } else {
+            false
+        };
+        let action = if let Some(action) =
+            plan(map, tribes, tribe, residents, alive, can_found, tick)
+        {
+            action
+        } else {
+            if !ecology {
+                continue;
+            }
+            if let Some(event) = autonomous::try_equipment(map, &mut tribes[i], residents, alive) {
+                events.push(EventKind::Economy { event });
+                continue;
+            }
+            if let Some(action) = autonomous::gather_spare(map, &tribes[i], residents, alive) {
+                action
+            } else {
+                if let Some(event) = autonomous::seek_work(map, &tribes[i], residents, alive, tick)
+                {
+                    events.push(event);
+                    continue;
+                }
+                let Some(action) = find_harvest(
+                    map,
+                    &tribes[i],
+                    residents,
+                    Commodity::Food,
+                    (alive as u32 * 2)
+                        .min(12)
+                        .saturating_sub(tribes[i].economy.stock.food),
+                ) else {
                     continue;
                 };
-                action = ok;
+                action
+            }
+        };
+        let event = apply(map, tribes, residents, action);
+        if let EconomyEvent::BuiltAt { placement, .. } = event {
+            if let Some(resident) = residents.iter_mut().find(|r| {
+                live_member(r, id)
+                    && r.energy > 10
+                    && r.hunger < 90
+                    && map.passable(r.x, r.y)
+                    && placement.distance_to(r.x, r.y) <= 1
+            }) {
+                resident.activity = Activity::Working;
             }
         }
-        let event = apply(map, tribes, residents, action);
         if let EconomyEvent::Harvested { worker_id, .. } = event {
             if let Some(resident) = residents.iter_mut().find(|r| r.id == worker_id) {
                 resident.activity = Activity::Working;

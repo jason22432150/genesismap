@@ -181,6 +181,7 @@ fn v3_preserves_id_gaps_while_v4_rejects_impossible_group_membership() {
     sim.step();
     let mut old = serde_json::to_value(sim.snapshot()).unwrap();
     old["version"] = serde_json::json!(3);
+    old.as_object_mut().unwrap().remove("ecology");
     old["next_resident_id"] = serde_json::json!(25);
     old["entities"][0]["id"] = serde_json::json!(16);
     old.as_object_mut().unwrap().remove("tribes");

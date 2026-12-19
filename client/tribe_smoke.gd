@@ -13,7 +13,10 @@ static func exercise(app: Control) -> String:
 	app.seed_input.text = "42"
 	app.width_input.value = 32
 	app.height_input.value = 32
+	var ecology_default: bool = app.new_ecology_toggle.button_pressed
+	app.new_ecology_toggle.set_pressed_no_signal(false)
 	await UI._button(app, "Generate")
+	app.new_ecology_toggle.set_pressed_no_signal(ecology_default)
 	app._focus_detail(Vector2i(8, 8))
 	await app.get_tree().process_frame
 	if not world.edit_rect(0, 0, 31, 31, 0, 0, 0).ok or not world.edit_rect(0, 0, 31, 31, 1, 2, 0).ok:

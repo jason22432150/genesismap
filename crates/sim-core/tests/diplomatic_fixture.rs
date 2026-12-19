@@ -242,6 +242,7 @@ fn v5_pending_model_commit_survives_migration_without_enabling_combat() {
         .unwrap();
     let mut old = serde_json::to_value(original.snapshot()).unwrap();
     old["version"] = serde_json::json!(5);
+    old.as_object_mut().unwrap().remove("ecology");
     old.as_object_mut().unwrap().remove("relations");
     old.as_object_mut().unwrap().remove("combat_enabled");
     old.as_object_mut().unwrap().remove("terrain_generation");
