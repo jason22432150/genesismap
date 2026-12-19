@@ -1,4 +1,7 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
+mod ai_runtime;
+
+use ai_runtime::AiRuntime;
 use genesis_core::{
     Building, Capability, Command, Commodity, Deposit, EditArea, EditOperation, EditOutcome, Event,
     MapEdit, NationPolicy, Rect, Resource, Role, Simulation, Snapshot, Species, Terrain, Tile,
@@ -20,6 +23,7 @@ struct GenesisWorld {
     sim: Simulation,
     mode: Role,
     recent: VecDeque<Event>,
+    ai: AiRuntime,
     base: Base<RefCounted>,
 }
 
@@ -30,6 +34,7 @@ impl IRefCounted for GenesisWorld {
             sim: Simulation::new(0),
             mode: Role::Editor,
             recent: VecDeque::new(),
+            ai: AiRuntime::new(),
             base,
         }
     }
@@ -315,10 +320,12 @@ impl GenesisWorld {
     fn replace_world(&mut self, sim: Simulation) {
         self.sim = sim;
         self.recent.clear();
+        self.ai.clear_world();
     }
 
     fn advance_one(&mut self) -> usize {
         let events = self.sim.step();
+        self.ai.tick(&mut self.sim, &events);
         let n = events.len();
         self.recent
             .extend(events.into_iter().skip(n.saturating_sub(RECENT_EVENTS)));
@@ -521,6 +528,101 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn set_ai_profile(
+        &mut self,
+        id: GString,
+        endpoint: GString,
+        model: GString,
+        require_key: bool,
+    ) -> GString {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI settings require God mode");
+        }
+        ai_runtime::message(self.ai.set_profile(
+            &id.to_string(),
+            &endpoint.to_string(),
+            &model.to_string(),
+            require_key,
+        ))
+    }
+
+    #[func]
+    fn set_ai_key(&mut self, id: GString, secret: GString) -> GString {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI settings require God mode");
+        }
+        ai_runtime::message(self.ai.set_key(&id.to_string(), &secret.to_string()))
+    }
+
+    #[func]
+    fn remove_ai_key(&mut self, id: GString) -> GString {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI settings require God mode");
+        }
+        ai_runtime::message(self.ai.remove_key(&id.to_string()))
+    }
+
+    #[func]
+    fn configure_ai_agent(
+        &mut self,
+        kind: i64,
+        id: i64,
+        profile: GString,
+        period_ticks: i64,
+        budget: i64,
+    ) -> GString {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI settings require God mode");
+        }
+        ai_runtime::message(self.ai.configure(
+            &self.sim,
+            kind,
+            id,
+            &profile.to_string(),
+            period_ticks,
+            budget,
+            false,
+        ))
+    }
+
+    #[func]
+    fn configure_ai_agent_fallback(
+        &mut self,
+        kind: i64,
+        id: i64,
+        profile: GString,
+        period_ticks: i64,
+        budget: i64,
+        pause_agent: bool,
+    ) -> GString {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI settings require God mode");
+        }
+        ai_runtime::message(self.ai.configure(
+            &self.sim,
+            kind,
+            id,
+            &profile.to_string(),
+            period_ticks,
+            budget,
+            pause_agent,
+        ))
+    }
+
+    #[func]
+    fn trigger_ai_agent(&mut self, kind: i64, id: i64) -> GString {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI settings require God mode");
+        }
+        ai_runtime::message(self.ai.trigger(kind, id))
+    }
+
+    #[func]
+    fn ai_status_json(&self) -> GString {
+        GString::from(self.ai.status().as_str())
+    }
+
+    #[func]
     fn set_player_mode(&mut self, mode: i64) -> bool {
         self.mode = match mode {
             0 => Role::Observer,
@@ -533,7 +635,19 @@ impl GenesisWorld {
 
     #[func]
     fn last_events_json(&self) -> GString {
-        serde_json::to_string(&self.recent)
+        // Public play events show outcomes, not rejected private proposals.
+        let visible: Vec<_> = self
+            .recent
+            .iter()
+            .filter(|event| match &event.kind {
+                genesis_core::EventKind::ModelResolved { .. } => false,
+                genesis_core::EventKind::Economy {
+                    event: genesis_core::EconomyEvent::Rejected { .. },
+                } if self.mode == Role::Observer => false,
+                _ => true,
+            })
+            .collect();
+        serde_json::to_string(&visible)
             .map(|s| GString::from(s.as_str()))
             .unwrap_or_default()
     }

@@ -4,6 +4,8 @@ const AtlasView = preload("res://atlas_view.gd")
 const Smoke = preload("res://editor_smoke.gd")
 const TribePanel = preload("res://tribe_panel.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
+const AIPanel = preload("res://ai_panel.gd")
+const AISmoke = preload("res://ai_smoke.gd")
 const EDGE := AtlasView.EDGE
 const TERRAINS := ["Grassland", "Forest", "Mountain", "River", "Desert", "Snow", "Mana"]
 const TERRAIN_ZH := ["草地", "森林", "山脈", "河流", "沙漠", "雪地", "魔力區域"]
@@ -37,6 +39,7 @@ var run_button: Button
 var step_button: Button
 var timeline: Timer
 var tribes_panel: TribePanel
+var ai_panel: AIPanel
 var mode := Mode.OBSERVER
 var paused := true
 var speed_index := 0
@@ -86,6 +89,13 @@ func _ready() -> void:
 	timeline.wait_time = BASE_SECONDS
 	timeline.timeout.connect(_run_tick)
 	add_child(timeline)
+	var ai_poll := Timer.new()
+	ai_poll.wait_time = 0.4
+	ai_poll.autostart = true
+	ai_poll.timeout.connect(func() -> void:
+		if ai_panel != null:
+			ai_panel.refresh())
+	add_child(ai_poll)
 	_make_layout()
 	message = _tr("選擇「地圖編輯」後可開啟生存示範，也可直接讀取存檔。",
 		"Select Map editor to load the survival demo, or open a saved world.")
@@ -238,10 +248,14 @@ func _build_sidebar() -> void:
 	tribes_panel.name = "TribesPanel"
 	sidebar.add_child(tribes_panel)
 	tribes_panel.setup(self)
+	ai_panel = AIPanel.new()
+	ai_panel.name = "AIPanel"
+	sidebar.add_child(ai_panel)
+	ai_panel.setup(self)
 	editor_panel = VBoxContainer.new()
 	sidebar.add_child(editor_panel)
 	editor_panel.add_child(HSeparator.new())
-	editor_panel.add_child(_label(_tr("04   地圖工具", "04   MAP TOOLS"), 12, MINT))
+	editor_panel.add_child(_label(_tr("05   地圖工具", "05   MAP TOOLS"), 12, MINT))
 	tool_select = _options(editor_panel, TOOL_ZH if chinese else TOOLS, "Tool")
 	tool_select.item_selected.connect(_update_tool)
 	controls = VBoxContainer.new()
@@ -268,7 +282,7 @@ func _build_sidebar() -> void:
 	var history := _row(editor_panel)
 	history.add_child(_button(_tr("復原", "Undo"), _undo, "Undo"))
 	history.add_child(_button(_tr("重做", "Redo"), _redo, "Redo"))
-	_section(_tr("05   投影與移動", "05   CAMERA"))
+	_section(_tr("06   投影與移動", "06   CAMERA"))
 	var nav := _row(sidebar)
 	for pair in [["←", Vector2i.LEFT], ["↑", Vector2i.UP], ["↓", Vector2i.DOWN], ["→", Vector2i.RIGHT]]:
 		nav.add_child(_button(pair[0], _pan.bind(pair[1])))
@@ -284,7 +298,7 @@ func _build_sidebar() -> void:
 		atlas.show_grid = show_lines
 		atlas.redraw_overlay())
 	lens.add_child(grid)
-	_section(_tr("06   世界與存檔", "06   WORLD AND ARCHIVE"))
+	_section(_tr("07   世界與存檔", "07   WORLD AND ARCHIVE"))
 	state_label = _label("", 15)
 	sidebar.add_child(state_label)
 	var seed_row := _row(sidebar)
@@ -363,6 +377,8 @@ func _update_mode_controls() -> void:
 		demo.disabled = mode == Mode.OBSERVER or not paused
 	if tribes_panel != null:
 		tribes_panel.demo.disabled = mode == Mode.OBSERVER or not paused
+	if ai_panel != null:
+		ai_panel.refresh_controls()
 
 func _set_paused(value: bool) -> void:
 	paused = value
@@ -549,6 +565,7 @@ func _refresh() -> void:
 	var tribes: Array = ui_snapshot.get("tribes", [])
 	atlas.redraw(world, region, ui_snapshot.residents, tribes)
 	tribes_panel.redraw(tribes)
+	ai_panel.refresh()
 	_update_readout()
 
 func _update_readout() -> void:
@@ -721,6 +738,8 @@ func _smoke() -> void:
 		failure = await Smoke.survival(self)
 	if failure.is_empty():
 		failure = await TribeSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await AISmoke.exercise(self)
 	for suffix in ["", "-wal", "-shm", "-journal"]:
 		if FileAccess.file_exists(archive_override + suffix):
 			DirAccess.remove_absolute(archive_override + suffix)

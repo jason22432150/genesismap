@@ -1,0 +1,12 @@
+[package]
+name = "genesis-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bounded, deterministic decision gateway for GenesisMap"
+
+[dependencies]
+genesis-core = { path = "../sim-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

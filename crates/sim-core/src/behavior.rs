@@ -202,10 +202,20 @@ fn forage(map: &mut Map, resident: &mut Resident, tick: u64, events: &mut Vec<Ev
     }
 }
 
+pub(crate) fn can_request_rest(resident: &Resident, tick: u64) -> bool {
+    resident.age_ticks > 0
+        && resident.energy <= 80
+        && resident.health > 0
+        && tick
+            .wrapping_add(resident.id)
+            .is_multiple_of(ACTION_INTERVAL)
+}
+
 pub(crate) fn run(
     map: &mut Map,
     residents: &mut [Resident],
     tick: u64,
+    rest_requests: &std::collections::BTreeMap<u64, u64>,
     events: &mut Vec<EventKind>,
 ) {
     for resident in residents {
@@ -217,7 +227,13 @@ pub(crate) fn run(
         {
             continue;
         }
-        match utility(resident) {
+        let choice = utility(resident);
+        let choice = if rest_requests.contains_key(&resident.id) && !matches!(choice, Choice::Eat) {
+            Choice::Rest
+        } else {
+            choice
+        };
+        match choice {
             Choice::Eat => {
                 resident.food -= 1;
                 resident.hunger = resident.hunger.saturating_sub(60);

@@ -1,11 +1,14 @@
 """Build and launch the actual native Godot client. Uses only Python stdlib."""
 import argparse
 import hashlib
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import platform
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -43,6 +46,54 @@ def fetch_engine(tmp, host):
     return str(path)
 
 
+def mock_provider_process(check):
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            return
+
+        def do_POST(self):
+            try:
+                size = int(self.headers["Content-Length"])
+                if not 0 < size <= 32_768:
+                    raise ValueError("oversized request")
+                payload = json.loads(self.rfile.read(size))
+                if (
+                    self.path != "/v1/chat/completions"
+                    or self.headers.get("Authorization") is not None
+                    or payload.get("model") != "fixture-model"
+                    or any(k in payload for k in ("tool_calls", "tools", "functions", "function_call"))
+                    or [m["role"] for m in payload["messages"]] != ["system", "user"]
+                ):
+                    raise ValueError("unexpected request contract")
+                received.append("ok")
+                body = json.dumps({
+                    "id": "fixture-response",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "{\"action\":\"build\",\"building\":\"settlement\"}"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (ValueError, KeyError, TypeError):
+                received.append("unexpected")
+                self.send_error(400)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        background = threading.Thread(target=server.serve_forever, daemon=True)
+        background.start()
+        try:
+            check(server.server_address[1])
+        finally:
+            server.shutdown()
+            background.join(timeout=5)
+        if received != ["ok"]:
+            raise RuntimeError("expected exactly one synthetic OpenAI-compatible request")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
@@ -54,7 +105,6 @@ def main():
     if host not in HOSTS:
         parser.error(f"unsupported OS: {host}")
     subprocess.run(["cargo", "build", "--locked", "-p", "genesis-bridge"], cwd=ROOT, check=True)
-    import json
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
     library = HOSTS[host][1]
     out = CLIENT / "bin"
@@ -89,6 +139,10 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "survival_probe.gd")], "GENESIS_SURVIVAL_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "tribes_probe.gd"), "--",
                         str(tmp / "tribal-test.sqlite")], "GENESIS_TRIBES_OK")
+        mock_provider_process(lambda port: assert_process(
+            ["--headless", "--script", str(ROOT / "tools" / "ai_probe.gd"), "--", str(port)],
+            "GENESIS_AI_TRANSPORT_OK",
+        ))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,451 @@
+//! One bounded Chat Completions request to an explicitly configured profile.
+//! No discovery, redirects, proxies, tools, raw logs, or plaintext key fallback.
+use reqwest::{blocking::Client, header, redirect, Url};
+use serde::{Deserialize, Serialize};
+use std::{fmt, io::Read, net::SocketAddr, time::Duration};
+use zeroize::Zeroizing;
+
+const SERVICE: &str = "com.genesismap.providers";
+const MAX_ENDPOINT: usize = 384;
+const MAX_KEY: usize = 1_024;
+const MAX_SYSTEM: usize = 4_096;
+const MAX_OBSERVATION: usize = 64 * 1_024;
+const MAX_HTTP_RESPONSE: usize = 128 * 1_024;
+const MAX_CONTENT: usize = 8 * 1_024;
+const MAX_TOKENS: u32 = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderError {
+    InvalidProfile,
+    InvalidKey,
+    CredentialMissing,
+    CredentialUnavailable,
+    InvalidRequest,
+    Timeout,
+    Unavailable,
+    Redirect,
+    HttpStatus(u16),
+    InvalidResponse,
+    ResponseTooLarge,
+}
+
+impl ProviderError {
+    /// Stable, intentionally non-sensitive scheduler/logging classification.
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::InvalidProfile => "invalid_profile",
+            Self::InvalidKey => "invalid_key",
+            Self::CredentialMissing => "credential_missing",
+            Self::CredentialUnavailable => "credential_unavailable",
+            Self::InvalidRequest => "invalid_request",
+            Self::Timeout => "timeout",
+            Self::Unavailable => "unavailable",
+            Self::Redirect => "redirect",
+            Self::HttpStatus(_) => "http_status",
+            Self::InvalidResponse => "invalid_response",
+            Self::ResponseTooLarge => "response_too_large",
+        }
+    }
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidProfile => f.write_str("Invalid provider configuration"),
+            Self::InvalidKey => f.write_str("Invalid provider key"),
+            Self::CredentialMissing => f.write_str("Provider key not found in system credentials"),
+            Self::CredentialUnavailable => f.write_str("System credentials unavailable or locked"),
+            Self::InvalidRequest => f.write_str("Request exceeds limits or is invalid"),
+            Self::Timeout => f.write_str("Provider request timed out"),
+            Self::Unavailable => f.write_str("Provider unavailable"),
+            Self::Redirect => f.write_str("Provider redirects are not allowed"),
+            Self::HttpStatus(code) => write!(f, "Provider returned HTTP {code}"),
+            Self::InvalidResponse => f.write_str("Invalid provider response"),
+            Self::ResponseTooLarge => f.write_str("Provider response exceeds limits"),
+        }
+    }
+}
+impl std::error::Error for ProviderError {}
+
+/// Validated connection metadata. Deliberately contains no key and does not
+/// implement Debug to avoid exposing endpoint details on mistakes.
+#[derive(Clone)]
+pub struct Profile {
+    alias: String,
+    endpoint: Url,
+    model: String,
+    use_api_key: bool,
+    timeout_ms: u64,
+}
+
+impl Profile {
+    pub fn new(
+        alias: &str,
+        endpoint: &str,
+        model: &str,
+        use_api_key: bool,
+        timeout_ms: u64,
+    ) -> Result<Self, ProviderError> {
+        use ProviderError::InvalidProfile;
+        if alias.is_empty()
+            || alias.len() > 48
+            || !alias
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || endpoint.is_empty()
+            || endpoint.len() > MAX_ENDPOINT
+            || endpoint
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'\\')
+            || model.trim().is_empty()
+            || model.len() > 160
+            || model.chars().any(char::is_control)
+            || !(100..=60_000).contains(&timeout_ms)
+        {
+            return Err(InvalidProfile);
+        }
+        // Parse once and reuse this exact canonical Url in the HTTP request.
+        let raw_endpoint = endpoint;
+        let endpoint = Url::parse(raw_endpoint).map_err(|_| InvalidProfile)?;
+        let authority = raw_endpoint
+            .split_once("://")
+            .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
+            .ok_or(InvalidProfile)?;
+        if authority.contains('@')
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.host_str().is_none()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+            || !endpoint.path().ends_with("/chat/completions")
+        {
+            return Err(InvalidProfile);
+        }
+        let host = endpoint.host_str().ok_or(InvalidProfile)?;
+        let loopback = host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|addr| addr.is_loopback());
+        match endpoint.scheme() {
+            "https" if use_api_key || loopback => {}
+            "http" if loopback => {}
+            _ => return Err(InvalidProfile),
+        }
+        Ok(Self {
+            alias: alias.to_string(),
+            endpoint,
+            model: model.to_string(),
+            use_api_key,
+            timeout_ms,
+        })
+    }
+
+    pub fn alias(&self) -> &str {
+        &self.alias
+    }
+    pub fn endpoint(&self) -> &str {
+        self.endpoint.as_str()
+    }
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+    pub fn uses_api_key(&self) -> bool {
+        self.use_api_key
+    }
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+
+    fn key_slot(&self) -> String {
+        // Changing targets with the same readable alias cannot reuse a secret.
+        format!("{}:{}", self.alias, self.endpoint)
+    }
+}
+
+/// No raw response envelope or headers are exposed. Content is an untrusted
+/// proposal, not a system command, and must be validated by the scheduler.
+pub struct Completion {
+    pub content: String,
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+    pub total_tokens: Option<u32>,
+}
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= MAX_KEY && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod credentials {
+    use super::*;
+
+    fn entry(profile: &Profile) -> Result<keyring::Entry, ProviderError> {
+        if !profile.uses_api_key() {
+            return Err(ProviderError::InvalidProfile);
+        }
+        keyring::Entry::new(SERVICE, &profile.key_slot())
+            .map_err(|_| ProviderError::CredentialUnavailable)
+    }
+
+    pub fn put(profile: &Profile, key: &str) -> Result<(), ProviderError> {
+        if !valid_key(key) {
+            return Err(ProviderError::InvalidKey);
+        }
+        entry(profile)?
+            .set_password(key)
+            .map_err(|_| ProviderError::CredentialUnavailable)
+    }
+
+    pub fn get(profile: &Profile) -> Result<Zeroizing<String>, ProviderError> {
+        let secret = entry(profile)?.get_password().map_err(|err| match err {
+            keyring::Error::NoEntry => ProviderError::CredentialMissing,
+            _ => ProviderError::CredentialUnavailable,
+        })?;
+        let secret = Zeroizing::new(secret);
+        if !valid_key(&secret) {
+            return Err(ProviderError::InvalidKey);
+        }
+        Ok(secret)
+    }
+
+    pub fn remove(profile: &Profile) -> Result<(), ProviderError> {
+        match entry(profile)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(ProviderError::CredentialUnavailable),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+mod credentials {
+    use super::*;
+    pub fn put(_: &Profile, _: &str) -> Result<(), ProviderError> {
+        Err(ProviderError::CredentialUnavailable)
+    }
+    pub fn get(_: &Profile) -> Result<Zeroizing<String>, ProviderError> {
+        Err(ProviderError::CredentialUnavailable)
+    }
+    pub fn remove(_: &Profile) -> Result<(), ProviderError> {
+        Err(ProviderError::CredentialUnavailable)
+    }
+}
+
+pub fn store_api_key(profile: &Profile, key: &str) -> Result<(), ProviderError> {
+    credentials::put(profile, key)
+}
+
+pub fn has_api_key(profile: &Profile) -> Result<bool, ProviderError> {
+    match credentials::get(profile) {
+        Ok(_) => Ok(true),
+        Err(ProviderError::CredentialMissing) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn delete_api_key(profile: &Profile) -> Result<(), ProviderError> {
+    credentials::remove(profile)
+}
+
+/// Run on a provider worker, not the simulation/desktop UI thread. Read the
+/// native credential only when a request actually runs. Never expose it.
+pub fn complete(
+    profile: &Profile,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+) -> Result<Completion, ProviderError> {
+    let key = if profile.uses_api_key() {
+        Some(credentials::get(profile)?)
+    } else {
+        None
+    };
+    complete_inner(
+        profile,
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        key.as_ref().map(|k| k.as_str()),
+    )
+}
+
+#[derive(Serialize)]
+struct ChatRequest<'a> {
+    model: &'a str,
+    messages: [Message<'a>; 2],
+    max_tokens: u32,
+    stream: bool,
+    n: u32,
+}
+#[derive(Serialize)]
+struct Message<'a> {
+    role: &'static str,
+    content: &'a str,
+}
+#[derive(Deserialize)]
+struct ChatResponse {
+    choices: Vec<Choice>,
+    usage: Option<Usage>,
+}
+#[derive(Deserialize)]
+struct Choice {
+    message: Content,
+    finish_reason: Option<String>,
+}
+#[derive(Deserialize)]
+struct Content {
+    role: Option<String>,
+    content: Option<String>,
+    tool_calls: Option<serde_json::Value>,
+    function_call: Option<serde_json::Value>,
+}
+#[derive(Deserialize)]
+struct Usage {
+    prompt_tokens: Option<u32>,
+    completion_tokens: Option<u32>,
+    total_tokens: Option<u32>,
+}
+
+fn complete_inner(
+    profile: &Profile,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    secret: Option<&str>,
+) -> Result<Completion, ProviderError> {
+    use ProviderError as E;
+    if system_prompt.trim().is_empty()
+        || system_prompt.len() > MAX_SYSTEM
+        || observation_json.len() > MAX_OBSERVATION
+        || !observation_json.trim_start().starts_with('{')
+        || !(1..=MAX_TOKENS).contains(&max_output_tokens)
+        || serde_json::from_str::<serde::de::IgnoredAny>(observation_json).is_err()
+    {
+        return Err(E::InvalidRequest);
+    }
+    if secret.is_some_and(|key| {
+        system_prompt.contains(key)
+            || observation_json.contains(key)
+            || profile.model().contains(key)
+            || profile.endpoint().contains(key)
+    }) {
+        return Err(E::InvalidRequest);
+    }
+    let timeout = Duration::from_millis(profile.timeout_ms);
+    let mut builder = Client::builder()
+        .use_rustls_tls()
+        .timeout(timeout)
+        .connect_timeout(timeout.min(Duration::from_secs(5)))
+        .redirect(redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_proxy()
+        .http1_only();
+    if profile.endpoint.host_str() == Some("localhost") {
+        // A modified system DNS/hosts file cannot send plaintext to a remote
+        // server under the localhost name. Use the literal IPv6 address if needed.
+        builder = builder.resolve("localhost", SocketAddr::from(([127, 0, 0, 1], 0)));
+    }
+    let client = builder.build().map_err(|_| E::Unavailable)?;
+    let chat = ChatRequest {
+        model: &profile.model,
+        messages: [
+            Message {
+                role: "system",
+                content: system_prompt,
+            },
+            Message {
+                role: "user",
+                content: observation_json,
+            },
+        ],
+        max_tokens: max_output_tokens,
+        stream: false,
+        n: 1,
+    };
+    let mut request = client.post(profile.endpoint.clone()).json(&chat);
+    if let Some(secret) = secret {
+        let bearer = Zeroizing::new(format!("Bearer {secret}"));
+        let mut auth = header::HeaderValue::from_str(&bearer).map_err(|_| E::InvalidKey)?;
+        auth.set_sensitive(true);
+        request = request.header(header::AUTHORIZATION, auth);
+    }
+    let response = request.send().map_err(|err| {
+        if err.is_timeout() {
+            E::Timeout
+        } else {
+            E::Unavailable
+        }
+    })?;
+    if response.status().is_redirection() {
+        return Err(E::Redirect);
+    }
+    if !response.status().is_success() {
+        return Err(E::HttpStatus(response.status().as_u16()));
+    }
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_HTTP_RESPONSE as u64)
+    {
+        return Err(E::ResponseTooLarge);
+    }
+    let mut body = Vec::new();
+    response
+        .take((MAX_HTTP_RESPONSE + 1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|err| {
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) || err
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                .is_some_and(|e| e.is_timeout())
+            {
+                E::Timeout
+            } else {
+                E::Unavailable
+            }
+        })?;
+    if body.len() > MAX_HTTP_RESPONSE {
+        return Err(E::ResponseTooLarge);
+    }
+    let body = Zeroizing::new(body);
+    let mut output: ChatResponse = serde_json::from_slice(&body).map_err(|_| E::InvalidResponse)?;
+    if output.choices.len() != 1 {
+        return Err(E::InvalidResponse);
+    }
+    let choice = output.choices.pop().ok_or(E::InvalidResponse)?;
+    if choice
+        .finish_reason
+        .as_deref()
+        .is_some_and(|reason| reason != "stop")
+        || choice
+            .message
+            .role
+            .as_deref()
+            .is_some_and(|role| role != "assistant")
+        || choice.message.tool_calls.is_some()
+        || choice.message.function_call.is_some()
+    {
+        return Err(E::InvalidResponse);
+    }
+    let content = choice.message.content.ok_or(E::InvalidResponse)?;
+    if content.trim().is_empty() || content.len() > MAX_CONTENT {
+        return Err(E::InvalidResponse);
+    }
+    // An endpoint is not allowed to feed an echoed credential back into any
+    // game-layer proposal. Check after JSON escape normalization, too.
+    if secret.is_some_and(|key| content.contains(key)) {
+        return Err(E::InvalidResponse);
+    }
+    let usage = output.usage.as_ref();
+    Ok(Completion {
+        content,
+        prompt_tokens: usage.and_then(|u| u.prompt_tokens),
+        completion_tokens: usage.and_then(|u| u.completion_tokens),
+        total_tokens: usage.and_then(|u| u.total_tokens),
+    })
+}
+
+#[cfg(test)]
+mod tests;
