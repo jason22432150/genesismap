@@ -33,7 +33,7 @@ static func exercise(app: Control) -> String:
 	UI._click(app, Vector2i(12, 10))
 	await UI._button(app, "FoundTribe")
 	tribes = app.ui_snapshot.tribes
-	if tribes.size() != 2 or int(tribes[1].members) != 5 or tribes[1].species != "elf" or app.world_atlas.camps.instance_count != 2:
+	if tribes.size() != 2 or int(tribes[1].members) != 5 or tribes[1].species != "elf" or app.world_atlas.object_layer.render_diagnostics().get("sites", 0) != 2:
 		return "second camp, species or live camp markers"
 	await UI._button(app, "LocateTribe")
 	if app.selected != Vector2i(12, 10):

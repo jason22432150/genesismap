@@ -123,6 +123,8 @@ func update_residents(entries: Array[Dictionary], zoom: float) -> void:
 			"heading": heading, "stride": stride, "pose": pose, "time_left": left, "detail": shown,
 			"focused": bool(entry.get("focused", false)), "tint": tint,
 			"guard": str(resident.get("combat_duty", "civilian")) == "guard",
+			"visual_offset": entry.get("visual_offset", Vector3.ZERO),
+			"visual_scale": float(entry.get("visual_scale", 1.0)),
 		}
 		active_ids.append(id)
 	_group()
@@ -206,7 +208,9 @@ func _render(include_markers := true) -> void:
 		var ids: Array = _groups.get(key, [])
 		for i in ids.size():
 			var state: Dictionary = _states[ids[i]]
-			batch.set_instance_transform(i, Transform3D(Basis(Vector3.UP, state.heading), state.display_position))
+			var scale := float(state.visual_scale)
+			var pos: Vector3 = state.display_position + state.visual_offset
+			batch.set_instance_transform(i, Transform3D(Basis(Vector3.UP, state.heading).scaled(Vector3.ONE * scale), pos))
 			# RGB custom data dyes cloth only; the original skin/hair colors remain in the shared mesh.
 			batch.set_instance_custom_data(i, state.tint)
 	if include_markers:
@@ -218,15 +222,17 @@ func _render(include_markers := true) -> void:
 			_marks.set_instance_color(i, GOLD if state.focused else state.tint)
 	for i in _groups.rings.size():
 		var state: Dictionary = _states[_groups.rings[i]]
-		var scale := 1.0 if state.detail else clampf(_zoom / 48.0, 1.0, 11.0)
-		var pos: Vector3 = state.display_position
+		var scale := float(state.visual_scale) if state.detail else clampf(_zoom / 48.0, 1.0, 11.0)
+		var pos: Vector3 = state.display_position + (state.visual_offset if state.detail else Vector3.ZERO)
 		_rings.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * scale), pos + Vector3.UP * (scale * 0.05)))
 		_rings.set_instance_color(i, GOLD)
 	for i in _groups.badges.size():
 		var state: Dictionary = _states[_groups.badges[i]]
 		var rotation := Basis(Vector3.UP, state.heading)
-		var pos: Vector3 = state.display_position
+		var pos: Vector3 = state.display_position + state.visual_offset
+		var scale := float(state.visual_scale)
 		var height := 0.69 if state.species == "dwarf" else 0.85
-		var chest := rotation * Vector3(0.095, height, 0.24)
-		_badges.set_instance_transform(i, Transform3D(rotation.rotated(Vector3.MODEL_FRONT, PI * 0.25), pos + chest))
+		var chest := rotation * Vector3(0.095, height, 0.24) * scale
+		var basis := rotation.rotated(Vector3.MODEL_FRONT, PI * 0.25).scaled(Vector3.ONE * scale)
+		_badges.set_instance_transform(i, Transform3D(basis, pos + chest))
 		_badges.set_instance_color(i, Color("#a8e8f6"))

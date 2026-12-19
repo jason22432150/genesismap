@@ -9,6 +9,7 @@ signal panned()
 signal context_requested(tile: Vector2i, viewport_position: Vector2)
 
 const ResidentLayer = preload("res://resident_layer.gd")
+const ObjectLayer = preload("res://object_layer.gd")
 
 const BASE_GRID := 65
 const DETAIL_EDGE := 48
@@ -23,7 +24,6 @@ const TERRAIN_TINT := [
 	Color("#86aa70"), Color("#48765d"), Color("#969d97"),
 	Color("#5f9ea9"), Color("#c6aa75"), Color("#d7e4db"), Color("#968caf"),
 ]
-const RESOURCE_TINT := [Color.TRANSPARENT, Color("#ffdb83"), Color("#e59d63"), Color("#baaeec")]
 
 var selection := Rect2i():
 	set(value):
@@ -52,7 +52,7 @@ var show_grid := true
 var viewport: SubViewport
 var camera: Camera3D
 var resident_layer: ResidentLayer
-var camps: MultiMesh
+var object_layer: ObjectLayer
 var turn := 0
 var zoom := 26.0
 var pan_on_left := true
@@ -73,8 +73,6 @@ var _broad: MeshInstance3D
 var _drape: ShaderMaterial
 var _texture: ImageTexture
 var _tiles: MultiMesh
-var _deposits: MultiMesh
-var _camp_marks: MultiMesh
 var _lines: ImmediateMesh
 var _grid_material: StandardMaterial3D
 var _selection_lines: ImmediateMesh
@@ -92,6 +90,7 @@ var _grid_size := Vector2i.ZERO
 var _detail := PackedInt32Array()
 var _people: Array = []
 var _camps: Array = []
+var _site_tiles: Dictionary = {}
 var _claims: Array[Rect2i] = []
 var _pointer := 0
 var _gesture_serial := 0
@@ -159,22 +158,12 @@ void fragment() {
 	var cube := BoxMesh.new()
 	cube.size = Vector3.ONE
 	_tiles = _batch(cube)
-	var deposit := CylinderMesh.new()
-	deposit.radial_segments = 5
-	deposit.top_radius = 0.14
-	deposit.bottom_radius = 0.26
-	deposit.height = 0.44
-	_deposits = _batch(deposit)
+	object_layer = ObjectLayer.new()
+	object_layer.name = "WorldObjectModels"
+	viewport.add_child(object_layer)
 	resident_layer = ResidentLayer.new()
 	resident_layer.name = "ResidentModels"
 	viewport.add_child(resident_layer)
-	var camp := CylinderMesh.new()
-	camp.radial_segments = 4
-	camp.top_radius = 0.05
-	camp.bottom_radius = 0.43
-	camp.height = 0.82
-	_camp_marks = _batch(camp)
-	camps = _camp_marks
 	_lines = ImmediateMesh.new()
 	var overlay := MeshInstance3D.new()
 	overlay.mesh = _lines
@@ -239,6 +228,11 @@ func redraw(world: Object, people: Array, tribal_sites: Array = []) -> void:
 	_people = people
 	_camps = tribal_sites
 	world_size = dims
+	var occupied: Dictionary = {}
+	for camp: Dictionary in _camps:
+		occupied[Vector2i(int(camp.x), int(camp.y))] = true
+	var sites_changed := occupied != _site_tiles
+	_site_tiles = occupied
 	var claims_changed := _read_claims()
 	if new_world or revision != _revision:
 		_world_id = id
@@ -249,6 +243,8 @@ func redraw(world: Object, people: Array, tribal_sites: Array = []) -> void:
 		fit_world()
 	else:
 		_refresh_detail(true)
+		if sites_changed and detail_region.has_area():
+			_place_deposits()
 		_refresh_pieces()
 		if claims_changed:
 			_refresh_grid()
@@ -457,7 +453,7 @@ func _refresh_detail(update_live: bool) -> void:
 	if not target.has_area():
 		near_instances = 0
 		_tiles.instance_count = 0
-		_deposits.instance_count = 0
+		object_layer.update_deposits([], zoom)
 		_detail.clear()
 		_drape.set_shader_parameter("mask_detail", false)
 		if changed:
@@ -508,20 +504,23 @@ func _place_tiles() -> void:
 			_tiles.set_instance_color(id, TERRAIN_TINT[_detail[id * 4]])
 
 func _place_deposits() -> void:
-	var slots := PackedInt32Array()
+	var entries: Array[Dictionary] = []
+	# Only this snapped near window supplies detailed resource models. It
+	# is independent of mouse motion and stays bounded on a 4,096² world.
+	var mid := Vector2(detail_region.position) + Vector2(detail_region.size - Vector2i.ONE) * 0.5
 	for id in near_instances:
-		if _detail[id * 4 + 2] > 0:
-			slots.append(id)
-	_deposits.instance_count = slots.size()
-	for i in slots.size():
-		var id := slots[i]
+		var kind := _detail[id * 4 + 2]
+		if kind < 1 or kind > 3 or _detail[id * 4 + 3] <= 0:
+			continue
 		var x := detail_region.position.x + id % detail_region.size.x
 		@warning_ignore("integer_division")
 		var z := detail_region.position.y + id / detail_region.size.x
-		var strength := 0.7 + 0.6 * sqrt(_detail[id * 4 + 3] / 1000.0)
-		var h := _top(_detail[id * 4 + 1]) + 0.22 * strength
-		_deposits.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * strength), Vector3(x, h, z)))
-		_deposits.set_instance_color(i, RESOURCE_TINT[_detail[id * 4 + 2]])
+		var tile := Vector2i(x, z)
+		var h := _top(_detail[id * 4 + 1])
+		entries.append({"kind": ["", "food", "wood", "stone"][kind], "tile": tile,
+			"position": Vector3(x, h, z), "strength": _detail[id * 4 + 3],
+			"distance": mid.distance_squared_to(Vector2(tile)), "shared_site": _site_tiles.has(tile)})
+	object_layer.update_deposits(entries, zoom)
 
 func _refresh_pieces() -> void:
 	if not _ready_for_world:
@@ -531,18 +530,31 @@ func _refresh_pieces() -> void:
 		var p := Vector2i(int(person.x), int(person.y))
 		var at := Vector2(p)
 		var chosen := int(person.id) == focused_id
-		residents.append({"resident": person, "position": Vector3(at.x + 0.07, _surface(at), at.y + 0.06),
-			"detail": detail_region.has_point(p), "focused": chosen, "distance": at.distance_squared_to(center)})
+		var entry := {"resident": person, "position": Vector3(at.x + 0.07, _surface(at), at.y + 0.06),
+			"detail": detail_region.has_point(p), "focused": chosen, "distance": at.distance_squared_to(center)}
+		if _site_tiles.has(p):
+			# Leave the center of an occupied campsite visible. This is a tiny
+			# display-only adjustment inside the same tile, not NPC movement.
+			var side := -0.33 if int(person.id) % 2 == 0 else 0.32
+			entry.visual_offset = Vector3(side - 0.07, 0.0, 0.26)
+			entry.visual_scale = 0.60
+		residents.append(entry)
 	resident_layer.update_residents(residents, zoom)
-	_camp_marks.instance_count = _camps.size()
-	for i in _camps.size():
-		var camp: Dictionary = _camps[i]
-		var p := Vector2(float(camp.x), float(camp.y))
-		var scale := maxf(1.0, zoom / 70.0)
-		var claim := Basis().rotated(Vector3.UP, PI * 0.25).scaled(Vector3.ONE * scale)
-		var y := _surface(p) + scale * 0.43
-		_camp_marks.set_instance_transform(i, Transform3D(claim, Vector3(p.x - 0.17, y, p.y - 0.14)))
-		_camp_marks.set_instance_color(i, Color.from_hsv(fmod(float(camp.id) * 0.382, 1.0), 0.52, 0.97))
+	var sites: Array[Dictionary] = []
+	for camp: Dictionary in _camps:
+		var p := Vector2i(int(camp.x), int(camp.y))
+		if not _in_map(p):
+			continue
+		var at := Vector2(p)
+		var detail := detail_region.has_point(p)
+		var shared := false
+		if detail:
+			var local := p - detail_region.position
+			var i := (local.y * detail_region.size.x + local.x) * 4
+			shared = i + 3 < _detail.size() and _detail[i + 2] > 0 and _detail[i + 3] > 0
+		sites.append({"camp": camp, "tile": p, "position": Vector3(at.x, _surface(at), at.y),
+			"detail": detail, "distance": at.distance_squared_to(center), "shared_deposit": shared})
+	object_layer.update_sites(sites, zoom)
 
 func _surface(at: Vector2) -> float:
 	var cell := Vector2i((at + Vector2.ONE * 0.5).floor())
@@ -697,7 +709,7 @@ func screen_at(tile: Vector2i) -> Vector2:
 	var projected := camera.unproject_position(Vector3(tile.x, _surface(Vector2(tile)), tile.y))
 	return projected * size / Vector2(viewport.size).max(Vector2.ONE)
 
-func at_screen(pos: Vector2) -> Vector2i:
+func at_screen(pos: Vector2, inspect_objects: bool = false) -> Vector2i:
 	if not _ready_for_world or not Rect2(Vector2.ZERO, size).has_point(pos):
 		return Vector2i(-1, -1)
 	var vp := _to_view(pos)
@@ -720,8 +732,15 @@ func at_screen(pos: Vector2) -> Vector2i:
 				else:
 					hi = mid
 			var hit := _ray_point(origin, ray, lo)
+			if inspect_objects:
+				var ground_hit := Vector3(hit.x, lo, hit.y)
+				var object_tile := object_layer.tile_at_ray(origin, ray, origin.distance_squared_to(ground_hit))
+				if _in_map(object_tile):
+					return object_tile
 			return Vector2i((hit + Vector2.ONE * 0.5).floor())
 		previous = h
+	if inspect_objects:
+		return object_layer.tile_at_ray(origin, ray)
 	return Vector2i(-1, -1)
 
 func _cancel_gesture() -> void:
@@ -779,7 +798,8 @@ func _gui_input(event: InputEvent) -> void:
 				if not _pointer_is_pan:
 					picked.emit(at_screen(event.position))
 			elif not event.pressed and button == _pointer:
-				var at := at_screen(event.position)
+				var inspect_objects := button == MOUSE_BUTTON_LEFT and _pointer_is_pan and not _moved
+				var at := at_screen(event.position, inspect_objects)
 				var right_click: bool = button == MOUSE_BUTTON_RIGHT and not _moved and event.position.distance_to(_start) < PAN_THRESHOLD
 				if button == MOUSE_BUTTON_LEFT and not _moved:
 					if _pointer_is_pan:
