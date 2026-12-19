@@ -218,7 +218,8 @@ def main():
             "- 按「查看細節」後，用滾輪拉近居民；或在「觀察」或「居民」選一位追蹤，直接拉近到對方。\n"
             "- 四種族近看有不同面部、髮型與衣飾；居民會依原生狀態走路、採集、工作、進食或休息。"
             "暫停時不會繼續動；遠景保留簡化標記，金色環標出追蹤對象。\n"
-            "- 時間、模式、設定在上方；左側六個入口只展開當前分類。世界、存檔、AI 和教學在「更多」。\n"
+            "- 時間、模式、設定在上方；載入世界或進入示範不會自動切換目前模式。地圖編輯時，請自行切到觀察者或上帝模式再執行。\n"
+            "- 左側六個入口只展開當前分類；世界、存檔、AI 和教學在「更多」。\n"
             "- 右側卡片只在選中項目時出現，可按 × 或 Esc 關閉。需要大字可用上方「設定」。\n"
             "- 「設定 → 畫面解析度」可選螢幕支援的 1080p、1440p、4K 或原生全螢幕；字級獨立。"
             "選「恢復自動畫面」可退回一般視窗，不影響存檔。\n"
@@ -276,7 +277,8 @@ def main():
                "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK",
                "GENESIS_RENEWABLE_ECOLOGY_UI_OK", "GENESIS_CLEAR_HUD_UI_OK",
                "GENESIS_ARTICULATED_RESIDENTS_UI_OK", "GENESIS_NATIVE_DISPLAY_UI_OK",
-               "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK", "GENESIS_RESIDENTIAL_EXPANSION_UI_OK"])
+               "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK", "GENESIS_RESIDENTIAL_EXPANSION_UI_OK",
+               "GENESIS_MODE_CONTINUITY_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

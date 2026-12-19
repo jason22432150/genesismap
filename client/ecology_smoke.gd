@@ -112,8 +112,11 @@ static func _autonomy(app: Control) -> String:
 	var world: Object = app.world
 	await UI._mode(app, 1)
 	await UI._button(app, "EcologyDemo")
-	if app.mode != 0 or not app.paused or app.full_map or not world.ecology_enabled() or world.map_size() != Vector2i(96, 96):
-		return "actual ecology demo did not start paused beside its natural camp"
+	if app.mode != app.Mode.EDITOR or not app.paused or app.full_map or not world.ecology_enabled() or world.map_size() != Vector2i(96, 96):
+		return "actual ecology demo did not retain paused Editor beside its natural camp"
+	await UI._mode(app, app.Mode.OBSERVER)
+	if app.mode != app.Mode.OBSERVER:
+		return "explicit ecology playback mode switch failed"
 	var snapshot: Dictionary = JSON.parse_string(world.view_json())
 	var initial: Dictionary = JSON.parse_string(world.snapshot_json())
 	if snapshot.tribes.is_empty() or not snapshot.tribes[0].economy.get("placed", []).is_empty() or not initial.get("edits", []).is_empty():

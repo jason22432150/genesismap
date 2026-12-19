@@ -332,10 +332,9 @@ func _locate() -> void:
 func _start_demo() -> void:
 	if app.mode == app.Mode.OBSERVER or not app.paused or not app.world.begin_tribal_demo():
 		return
-	app._set_mode(app.Mode.OBSERVER)
 	app._after_world_change()
 	app.world_title_code = "tribal"
-	app.message = app._tr("已開啟雙部落示範。按「執行」觀察離線經濟與建國。", "Two-tribe demo loaded. Press Run to observe offline economy and nation formation.")
+	app.message = app._demo_playback_message("已開啟雙部落示範。按「執行」觀察離線經濟與建國。", "Two-tribe demo loaded. Press Run to observe offline economy and nation formation.")
 	app._update_readout()
 
 func _found() -> void:

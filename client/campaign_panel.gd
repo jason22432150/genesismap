@@ -141,8 +141,7 @@ func _start() -> void:
 		return
 	app._after_world_change()
 	app.world_title_code = "playable"
-	app._set_mode(app.Mode.GOD)
-	app.message = app._tr("沙盒已開啟。可先締盟或宣戰，再按執行觀察。也可切換模式製圖或追蹤居民。",
+	app.message = app._demo_playback_message("沙盒已開啟。可先締盟或宣戰，再按執行觀察。也可切換模式製圖或追蹤居民。",
 		"The sandbox is ready. Make a pact or declare war, then press Run to observe. Switch modes to edit the map or follow residents.")
 	app._update_readout()
 
