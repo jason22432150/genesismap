@@ -43,9 +43,8 @@ static func exercise(app: Control) -> String:
 		return "locating selected tribe did not center its camp"
 	await UI._button(app, "TribalDemo")
 	tribes = app.ui_snapshot.tribes
-	if app.mode != 0 or not app.paused or tribes.size() != 2 or not panel.view.text.contains("Members 20"):
-		return "two-tribe UI demo failed to reopen paused in Observer"
-	await UI._mode(app, 2)
+	if app.mode != app.Mode.GOD or not app.paused or tribes.size() != 2 or not panel.view.text.contains("Members 20"):
+		return "two-tribe UI demo failed to retain paused God mode"
 	UI._click(app, Vector2i(int(tribes[0].x) - 1, int(tribes[0].y)))
 	panel.harvest_resource.select(1)
 	panel.harvest_count.value = 1

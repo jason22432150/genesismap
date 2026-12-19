@@ -217,8 +217,11 @@ static func survival(app: Control) -> String:
 		return "resident follow or translated needs readout"
 	await _mode(app, 1)
 	await _button(app, "SurvivalDemo")
-	if app.mode != 0 or not app.paused or app.ui_snapshot.residents.size() < 4:
-		return "sample scenario did not open paused in observer mode"
+	if app.mode != app.Mode.EDITOR or not app.paused or app.ui_snapshot.residents.size() < 4:
+		return "sample scenario did not open paused in the selected Editor"
+	await _mode(app, app.Mode.OBSERVER)
+	if app.mode != app.Mode.OBSERVER:
+		return "explicit survival playback mode switch failed"
 	var initial := int(app.ui_snapshot.tick)
 	var first: Dictionary = app.ui_snapshot.residents[0]
 	app.resident_select.select(1)

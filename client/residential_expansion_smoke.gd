@@ -94,8 +94,11 @@ static func _verify(app: Control) -> String:
 		await HUD._press(app, "TabMore")
 	await HUD._press(app, "MoreWorld")
 	await HUD._press(app, "ResidentialDemo")
-	if app.world_title_code != "residential" or app.mode != app.Mode.OBSERVER or not app.paused or app.full_map:
-		return "housing demo did not launch through its real control as a paused Observer"
+	if app.world_title_code != "residential" or app.mode != app.Mode.EDITOR or not app.paused or app.full_map:
+		return "housing demo did not preserve the selected paused Editor"
+	await UI._mode(app, app.Mode.OBSERVER)
+	if app.mode != app.Mode.OBSERVER:
+		return "explicit housing playback mode switch failed"
 	if app.ui_snapshot.tribes.size() != 1 or not app.buildings.is_empty() or not world.ecology_enabled():
 		return "housing demo begins outside ecology or with prebuilt structures"
 	var tribe: Dictionary = app.ui_snapshot.tribes[0]

@@ -22,6 +22,7 @@ const AIPanel = preload("res://ai_panel.gd")
 const AISmoke = preload("res://ai_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignSmoke = preload("res://campaign_smoke.gd")
+const ModeContinuitySmoke = preload("res://mode_continuity_smoke.gd")
 const ObjectModelsSmoke = preload("res://object_models_smoke.gd")
 const TutorialPanel = preload("res://tutorial_panel.gd")
 const TutorialSmoke = preload("res://tutorial_smoke.gd")
@@ -1346,7 +1347,6 @@ func _enable_ecology() -> void:
 func _start_ecology_demo() -> void:
 	if tutorial_active or mode == Mode.OBSERVER or not paused or not world.begin_ecology_demo():
 		return
-	_set_mode(Mode.OBSERVER)
 	_after_world_change()
 	world_title_code = "ecology"
 	var tribes: Array = ui_snapshot.get("tribes", [])
@@ -1354,13 +1354,12 @@ func _start_ecology_demo() -> void:
 		var home := Vector2i(int(tribes[0].x), int(tribes[0].y))
 		_focus_detail(home)
 		world_atlas.focus_tile(home, true, 18.0)
-	message = _tr("已開啟生態示範。按「執行」看居民採集、建屋及在工坊工作；可調高速度。", "Ecology demo ready. Press Run to watch gathering, building and work; you can speed up time.")
+	message = _demo_playback_message("已開啟生態示範。按「執行」看居民採集、建屋及在工坊工作；可調高速度。", "Ecology demo ready. Press Run to watch gathering, building and work; you can speed up time.")
 	_update_readout()
 
 func _start_residential_demo() -> void:
 	if tutorial_active or mode == Mode.OBSERVER or not paused or not world.begin_residential_demo():
 		return
-	_set_mode(Mode.OBSERVER)
 	_after_world_change()
 	world_title_code = "residential"
 	var tribes: Array = ui_snapshot.get("tribes", [])
@@ -1371,7 +1370,7 @@ func _start_residential_demo() -> void:
 	_show_tribe_tab("economy")
 	_show_hud_section("tribes")
 	_sync_autosave_note()
-	message = _tr("按「執行」看部落選地加蓋住宅。「部落 → 經濟」顯示進度；本示範暫停自動存檔。", "Press Run to watch residents build. Tribes → Economy shows progress. Autosave is paused in this demo.")
+	message = _demo_playback_message("按「執行」看部落選地加蓋住宅。「部落 → 經濟」顯示進度；本示範暫停自動存檔。", "Press Run to watch residents build. Tribes → Economy shows progress. Autosave is paused in this demo.")
 	_update_readout()
 
 func _start_demo() -> void:
@@ -1379,15 +1378,23 @@ func _start_demo() -> void:
 		return
 	if mode == Mode.OBSERVER or not paused or not world.begin_survival_demo():
 		return
-	_set_mode(Mode.OBSERVER)
 	_after_world_change()
 	world_title_code = "survival"
-	message = _tr("已開啟生存示範。選擇居民後按執行，觀察採集、進食與休息。",
+	message = _demo_playback_message("已開啟生存示範。選擇居民後按執行，觀察採集、進食與休息。",
 		"Survival demo loaded. Follow a resident and press Run to watch gathering, eating, and resting.")
 	_update_readout()
 
+func _demo_playback_message(zh: String, en: String) -> String:
+	if mode == Mode.EDITOR:
+		return _tr("示範已載入，仍在地圖編輯模式。要讓模擬開始，請切換到觀察者或上帝模式，再按「執行」。",
+			"The demo is loaded and still in Map editor mode. Switch to Observer or God mode, then press Run.")
+	return _tr(zh, en)
+
 func _after_world_change() -> void:
 	_close_tile_context()
+	# Replacing/loading simulation data retains the native session role. Only
+	# an explicit mode choice (or the independent practice world) changes it.
+	mode_select.select(mode)
 	world_title_code = ""
 	_sync_autosave_note()
 	world_atlas.resident_layer.reset_residents()
@@ -1952,7 +1959,6 @@ func _load_auto(previous: bool) -> void:
 	else:
 		var error: String = world.read_save(_auto_path(), previous)
 		if error.is_empty():
-			world.set_player_mode(mode)
 			_after_world_change()
 			message = _tr("自動存檔已載入。", "Autosave loaded.")
 		else:
@@ -1975,7 +1981,6 @@ func _load_save(previous: bool) -> void:
 		return
 	var error: String = world.read_save(_save_path(), previous)
 	if error.is_empty():
-		world.set_player_mode(mode)
 		_after_world_change()
 		message = _tr("已載入存檔。編輯歷史已重置。", "Loaded. Edit history was reset.")
 	else:
@@ -2038,7 +2043,7 @@ func _enter_tutorial() -> bool:
 		return false
 	atlas.resident_layer.reset_residents()
 	var practice: Object = ClassDB.instantiate("GenesisWorld")
-	if practice == null or not practice.begin_tutorial():
+	if practice == null or not practice.begin_tutorial() or not practice.set_player_mode(Mode.EDITOR):
 		return false
 	_practice_previous = {
 		"world": world, "mode": mode, "region": region, "selected": selected, "full_map": full_map,
@@ -2057,7 +2062,6 @@ func _enter_tutorial() -> bool:
 	full_map = false
 	world = practice
 	mode = Mode.EDITOR
-	world.set_player_mode(mode)
 	region = Vector2i.ZERO
 	selected = INVALID
 	selection = Rect2i()
@@ -2174,6 +2178,8 @@ func _smoke() -> void:
 		failure = await FullscreenTypographySmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ResidentMotionSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ModeContinuitySmoke.exercise(self)
 	for preferences: String in [tutorial_preferences_override, hud_preferences_override]:
 		if FileAccess.file_exists(preferences):
 			DirAccess.remove_absolute(preferences)
