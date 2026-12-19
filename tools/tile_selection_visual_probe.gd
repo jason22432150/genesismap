@@ -40,6 +40,11 @@ func _physical(app: Control, point: Vector2) -> Vector2:
 	var logical: Vector2 = app.size
 	return point * Vector2(root.size) / logical
 
+func _physical_radius(app: Control, logical_radius: float) -> int:
+	# The application Control uses logical units; the image from the actual
+	# window uses physical pixels and scales the outline at larger resolutions.
+	return ceili(logical_radius * float(root.size.y) / app.size.y)
+
 func _near_count(view: Control, point: Vector2i) -> int:
 	return _gold_count(view.viewport.get_texture().get_image(), view.screen_at(point), 23)
 
@@ -101,10 +106,10 @@ func _run() -> void:
 	await _draw()
 	stationary = view.center
 	var map_location: Vector2 = view.get_global_transform_with_canvas() * view.screen_at(THIRD)
-	var visible_before := _gold_count(root.get_texture().get_image(), _physical(app, map_location), 7)
+	var visible_before := _gold_count(root.get_texture().get_image(), _physical(app, map_location), _physical_radius(app, 10.0))
 	_click(app, map_location)
 	await _draw()
-	var visible_after := _gold_count(root.get_texture().get_image(), _physical(app, map_location), 7)
+	var visible_after := _gold_count(root.get_texture().get_image(), _physical(app, map_location), _physical_radius(app, 10.0))
 	if app.selected != THIRD or view.center != stationary or int(app.ui_snapshot.tick) != tick or visible_after < max(8, visible_before + 6):
 		_fail("far click did not produce a visible stationary selection border")
 		return
@@ -114,10 +119,10 @@ func _run() -> void:
 	var target := Vector2i(267, 260)
 	var flat: Control = app.overview
 	var coord: Vector2 = flat.get_global_transform_with_canvas() * flat.tile_center(target)
-	var flat_before := _gold_count(root.get_texture().get_image(), _physical(app, coord), 10, true)
+	var flat_before := _gold_count(root.get_texture().get_image(), _physical(app, coord), _physical_radius(app, 12.0), true)
 	_click(app, coord)
 	await _draw()
-	var flat_after := _gold_count(root.get_texture().get_image(), _physical(app, coord), 10, true)
+	var flat_after := _gold_count(root.get_texture().get_image(), _physical(app, coord), _physical_radius(app, 12.0), true)
 	if flat.picked != target or app.selected != target or int(app.ui_snapshot.tick) != tick or flat_after < flat_before + 8:
 		_fail("2D selection did not respond while stationary")
 		return
