@@ -26,26 +26,25 @@ func _fit_issue(app: Control, expected_world: Vector2i) -> String:
 	var overview: Control = app.get("overview")
 	var atlas: Control = app.get("world_atlas")
 	var world: Object = app.get("world")
-	if world.map_size() != expected_world or not bool(app.get("full_map")) or overview == null or atlas == null:
-		return "unexpected world dimensions or full-map state"
-	if not overview.is_visible_in_tree() or atlas.is_visible_in_tree():
-		return "full and local view visibility disagree"
-	var fitted: Rect2 = overview.call("fit_rect")
-	var allocated := overview.get_global_rect()
-	if fitted.size.x <= 1.0 or fitted.size.y <= 1.0:
-		return "full-map fit is empty"
-	var global_fit := Rect2(allocated.position + fitted.position, fitted.size)
-	if not allocated.grow(0.75).encloses(global_fit) or not app.get_global_rect().grow(0.75).encloses(global_fit):
+	if world.map_size() != expected_world or bool(app.get("full_map")) or overview == null or atlas == null:
+		return "unexpected world dimensions or fitted 3D state"
+	if overview.is_visible_in_tree() or not atlas.is_visible_in_tree():
+		return "2D and 3D view visibility disagree"
+	var show := Rect2(Vector2.ZERO, atlas.size)
+	for tile: Vector2i in [Vector2i.ZERO, Vector2i(expected_world.x - 1, 0),
+			Vector2i(0, expected_world.y - 1), expected_world - Vector2i.ONE]:
+		var pixel: Vector2 = atlas.call("screen_at", tile)
+		if not show.has_point(pixel):
+			return "fitted 3D camera cropped terrain at " + str(tile)
+	var allocated := atlas.get_global_rect()
+	if not app.get_global_rect().grow(0.75).encloses(allocated):
 		return "terrain extends outside the allocated viewport"
-	var ratio := float(expected_world.x) / float(expected_world.y)
-	if absf(fitted.size.x - fitted.size.y * ratio) > maxf(ratio, 1.0) * 2.0:
-		return "fit does not preserve world proportions"
-	var tool_scroll := app.find_child("ToolScroll", true, false) as Control
+	var tool_scroll := app.find_child("ToolScroll", true, false) as ScrollContainer
 	var chrome: Array = [tool_scroll, app.get("region_label"), app.get("pick_label"),
 		app.get("status_label"), app.get("tutorial_panel")]
 	for item in chrome:
 		var hud := item as Control
-		if hud != null and hud.is_visible_in_tree() and global_fit.intersects(hud.get_global_rect()):
+		if hud != null and hud.is_visible_in_tree() and allocated.intersects(hud.get_global_rect()):
 			return "terrain draw is under visible HUD controls"
 	return ""
 
@@ -81,12 +80,12 @@ func _run() -> void:
 	await _layout_ready()
 	app.call("_maybe_show_launch_tutorial")
 	var welcome: Control = app.get("tutorial_panel")
-	var overview: Control = app.get("overview")
+	var startup_atlas: Control = app.get("world_atlas")
 	for dimensions in [Vector2i(1366, 768), Vector2i(1920, 1080)]:
 		root.size = dimensions
 		await _layout_ready()
 		var welcome_issue := _fit_issue(app, Vector2i(512, 512))
-		var square: Rect2 = overview.call("fit_rect")
+		var square := startup_atlas.get_rect()
 		if not welcome.is_visible_in_tree() or not welcome_issue.is_empty() or square.size.y < 400.0:
 			_fail("fresh launch with welcome at %s must keep a usable 400+ logical pixel terrain: %s (%s)" % [dimensions, welcome_issue, square.size])
 			return
@@ -116,10 +115,12 @@ func _run() -> void:
 	var old_zoom: float = atlas.get("zoom")
 	app.call("_rotate")
 	atlas.call("zoom_by", -2.0)
+	await create_timer(0.26).timeout
 	if int(atlas.get("turn")) == old_rotation or float(atlas.get("zoom")) == old_zoom:
 		_fail("local view no longer supports rotation and zoom")
 		return
 	app.call("_show_full_map")
+	await create_timer(0.44).timeout
 	await _layout_ready()
 	issue = _fit_issue(app, Vector2i(512, 512))
 	if not issue.is_empty() or world.snapshot_json() != initial_snapshot:

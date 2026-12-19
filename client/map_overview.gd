@@ -2,6 +2,7 @@ extends Control
 ## A north-up, single-texture view of the native terrain, with no per-tile nodes.
 signal focused(tile: Vector2i)
 signal detail_requested(tile: Vector2i)
+signal zoom_requested(tile: Vector2i)
 signal context_requested(tile: Vector2i, viewport_position: Vector2)
 
 const INVALID := Vector2i(-1, -1)
@@ -256,7 +257,7 @@ func _gui_input(event: InputEvent) -> void:
 	if not event.pressed or tile == INVALID:
 		return
 	if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-		detail_requested.emit(tile)
+		zoom_requested.emit(tile)
 		accept_event()
 	elif event.button_index == MOUSE_BUTTON_LEFT:
 		if event.double_click:

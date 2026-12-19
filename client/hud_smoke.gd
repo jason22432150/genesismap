@@ -172,6 +172,8 @@ static func _verify(app: Control) -> String:
 	app._set_mode(app.Mode.OBSERVER)
 
 	app._show_hud_section("")
+	if not await _press(app, "FullMap"):
+		return "could not opt in to the explicit 2D HUD fixture"
 	for dimensions in [Vector2i(1366, 768), Vector2i(1920, 1080)]:
 		var issue := await _layout(app, dimensions)
 		if not issue.is_empty():

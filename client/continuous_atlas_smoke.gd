@@ -78,12 +78,14 @@ static func _verify(app: Control) -> String:
 		app.get_tree().root.size = dimensions
 		await app.get_tree().process_frame
 		await app.get_tree().process_frame
+		if not app.full_map and not await _press(app, "FullMap"):
+			return "could not opt in to 2D to inspect native pixels"
 		for i in CORNERS.size():
 			var color: Color = app.overview.pixel_at(CORNERS[i])
 			if not color.is_equal_approx(PALETTE_COLORS[i]):
 				return "each painted terrain corner must be in the authoritative map"
-		if not await _press(app, "DetailMap"):
-			return "the 3D DetailMap header button is missing"
+		if not await _press(app, "FitDetail"):
+			return "the primary 3D full-map header button is missing"
 		if app.full_map or not view.visible or app.atlas.visible or view.world_size != Vector2i(512, 512):
 			return "the normal detail entry did not open the continuous 512² atlas"
 		if view.broad_vertices <= 0 or view.broad_vertices > 4225 or view.near_instances != 0:
@@ -99,7 +101,7 @@ static func _verify(app: Control) -> String:
 		for i in range(4):
 			_mouse(app, transform * midpoint, MOUSE_BUTTON_WHEEL_UP, true)
 			_mouse(app, transform * midpoint, MOUSE_BUTTON_WHEEL_UP, false)
-		await app.get_tree().process_frame
+		await app.get_tree().create_timer(0.25).timeout
 		if not view.zoom < original_zoom:
 			return "mouse wheel did not zoom the continuous view"
 		var before_pan: Vector2 = view.center
@@ -109,6 +111,7 @@ static func _verify(app: Control) -> String:
 			return "continuous drag failed to cross 16 world tiles at %s (from %s to %s)" % [str(dimensions), str(before_pan), str(view.center)]
 		if not await _press(app, "FitDetail") or app.full_map or not view.visible:
 			return "FitDetail did not stay in the continuous 3D view"
+		await app.get_tree().create_timer(0.43).timeout
 		if view.center.distance_to(Vector2(255.5, 255.5)) > 0.05:
 			return "FitDetail input did not reach its handler: center %s, zoom %s at %s" % [str(view.center), str(view.zoom), str(dimensions)]
 		for p: Vector2i in CORNERS:
@@ -119,12 +122,13 @@ static func _verify(app: Control) -> String:
 			return "the FullMap header did not return to 2D"
 		if app.world.snapshot_json() != stable:
 			return "camera-only changes altered the authoritative simulation"
+	var original_selection: Vector2i = app.selected
 	var zoom_point: Vector2 = app.overview.get_global_transform_with_canvas() * app.overview.tile_center(FOCUS)
 	_mouse(app, zoom_point, MOUSE_BUTTON_WHEEL_UP, true)
 	_mouse(app, zoom_point, MOUSE_BUTTON_WHEEL_UP, false)
 	await app.get_tree().process_frame
 	await app.get_tree().process_frame
-	if app.full_map or not view.visible or app.selected != FOCUS or view.center.distance_to(Vector2(FOCUS)) > 3:
+	if app.full_map or not view.visible or app.selected != original_selection or view.center.distance_to(Vector2(FOCUS)) > 3:
 		return "2D wheel did not open the continuous 3D detail near its real cursor tile"
 	if view.near_instances <= 0 or view.near_instances > 2304 or not view.detail_region.has_point(EDIT_TILE):
 		return "close 3D view did not switch to the bounded editable cell batch"

@@ -142,6 +142,7 @@ static func exercise(app: Control) -> String:
 	if app.selected != HOME or atlas.displayed_point != HOME:
 		return "clicking the actual shared site selected a different tile"
 	await _header(app, app.fit_detail_button)
+	await app.get_tree().create_timer(0.46).timeout
 	var coarse: Dictionary = layer.render_diagnostics()
 	if atlas.zoom <= atlas.DETAIL_ZOOM or int(coarse.detailed_site_models) != 0 or int(coarse.coarse_sites) != 2 or int(coarse.resource_models) != 0:
 		return "coarse all-world LOD did not retire close models"

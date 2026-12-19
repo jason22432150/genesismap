@@ -3,6 +3,7 @@ extends Control
 const AtlasView = preload("res://atlas_view.gd")
 const WorldAtlas = preload("res://world_atlas.gd")
 const ContinuousAtlasSmoke = preload("res://continuous_atlas_smoke.gd")
+const CameraMotionSmoke = preload("res://camera_motion_smoke.gd")
 const ResidentModelsSmoke = preload("res://resident_models_smoke.gd")
 const ResidentMotionSmoke = preload("res://resident_motion_smoke.gd")
 const TileSelectionSmoke = preload("res://tile_selection_smoke.gd")
@@ -74,7 +75,7 @@ var tile_context: PopupMenu
 var spawn_species_menu: PopupMenu
 var context_tile := INVALID
 var _context_world_id := 0
-var full_map := true
+var full_map := false # True only in the explicit north-up 2D overview.
 var full_map_button: Button
 var detail_map_button: Button
 var fit_detail_button: Button
@@ -152,6 +153,7 @@ var mode := Mode.OBSERVER
 var paused := true
 var speed_index := 0
 var follow_id := 0
+var follow_camera_enabled := true
 var resident_ids: Array[int] = []
 var terrain_row: HBoxContainer
 var brush_row: HBoxContainer
@@ -345,12 +347,12 @@ func _make_layout() -> void:
 	stage.add_child(map_toolbar)
 	var header_row := _row(map_toolbar)
 	header_row.add_theme_constant_override("separation", 8)
-	full_map_button = _button("", _show_full_map, "FullMap")
+	full_map_button = _button("", _show_2d_map, "FullMap")
 	detail_map_button = _button("", _open_map_detail, "DetailMap")
-	fit_detail_button = _button("", _fit_world_detail, "FitDetail")
+	fit_detail_button = _button("", _show_full_map, "FitDetail")
+	header_row.add_child(fit_detail_button)
 	header_row.add_child(full_map_button)
 	header_row.add_child(detail_map_button)
-	header_row.add_child(fit_detail_button)
 	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -381,6 +383,7 @@ func _make_layout() -> void:
 	overview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	overview.focused.connect(_overview_pick)
 	overview.detail_requested.connect(_focus_detail)
+	overview.zoom_requested.connect(_zoom_from_2d)
 	overview.context_requested.connect(_open_tile_context)
 	world_atlas = WorldAtlas.new()
 	world_atlas.name = "ContinuousMap"
@@ -392,6 +395,7 @@ func _make_layout() -> void:
 	world_atlas.dragged.connect(_drag)
 	world_atlas.released.connect(_release)
 	world_atlas.panned.connect(_detail_panned)
+	world_atlas.camera_changed.connect(_update_camera_readout)
 	world_atlas.context_requested.connect(_open_tile_context)
 	atlas = AtlasView.new()
 	atlas.hide()
@@ -831,6 +835,7 @@ func _build_sidebar() -> void:
 	resident_controls = _column(residents_pane)
 	_panel_heading(resident_controls, _tr("居民追蹤", "Follow resident"))
 	resident_select = _options(resident_controls, [_tr("不追蹤", "No follow")], "Follow")
+	resident_select.allow_reselect = true # Select the same resident again to resume camera tracking.
 	resident_select.item_selected.connect(_follow_choice)
 	resident_details = _panel_hint(resident_controls, "")
 	guard_button = CheckButton.new()
@@ -1216,11 +1221,14 @@ func _sync_map_presentation() -> void:
 	if world_atlas.viewport != null:
 		world_atlas.viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE if world_atlas.visible else SubViewport.UPDATE_DISABLED
 	detail_map_button.visible = not tutorial_active and full_map
-	fit_detail_button.visible = world_atlas.visible
+	fit_detail_button.visible = not tutorial_active
 	full_map_button.visible = not tutorial_active
 	detail_map_button.text = _tr("查看細節", "View detail")
-	fit_detail_button.text = _tr("全覽 3D", "Fit 3D world")
-	full_map_button.text = _tr("顯示全圖", "Show full map")
+	fit_detail_button.text = _tr("顯示全圖", "Show full map")
+	fit_detail_button.tooltip_text = _tr("在同一個 3D 地圖拉遠到全圖。", "Pull back to the full view in the same 3D map.")
+	full_map_button.text = _tr("2D 全圖", "2D overview")
+	HudShell.style_button(fit_detail_button, "primary" if not full_map else "plain")
+	HudShell.style_button(full_map_button, "selected" if full_map else "plain")
 	if camera_nav != null:
 		camera_nav.visible = world_atlas.visible
 	if camera_lens != null:
@@ -1232,11 +1240,26 @@ func _show_full_map() -> void:
 	_close_tile_context()
 	if tutorial_active:
 		return
-	full_map = true
-	follow_id = 0
+	follow_camera_enabled = false
 	drag_start = INVALID
-	message = _tr("已顯示整張地圖。點格子檢視，向上滾動或雙擊查看細節。",
-		"Complete map shown. Click a tile to inspect; scroll up or double-click for detail.")
+	if full_map:
+		full_map = false
+		_sync_map_presentation()
+		_refresh()
+		world_atlas.fit_world()
+	else:
+		world_atlas.animate_fit()
+	message = _tr("在 3D 地圖拉遠到全圖；使用滾輪以游標位置縮放。", "Pulling back to the whole 3D map. Scroll to zoom around the pointer.")
+	_update_readout()
+
+func _show_2d_map() -> void:
+	_close_tile_context()
+	if tutorial_active:
+		return
+	full_map = true
+	follow_camera_enabled = false
+	drag_start = INVALID
+	message = _tr("2D 全圖，北朝上。點選地塊，或向上滾動進入 3D。", "North-up 2D overview. Click to inspect, or scroll up to enter 3D.")
 	_sync_map_presentation()
 	_refresh()
 
@@ -1249,22 +1272,23 @@ func _overview_pick(pos: Vector2i) -> void:
 	_refresh()
 
 func _open_map_detail() -> void:
+	if full_map and not tutorial_active:
+		if selected != INVALID:
+			_zoom_from_2d(selected)
+		else:
+			_show_full_map()
+
+func _zoom_from_2d(pos: Vector2i) -> void:
 	_close_tile_context()
-	if tutorial_active:
+	if not full_map or tutorial_active or world.tile_info(pos.x, pos.y).is_empty():
 		return
 	full_map = false
-	_sync_map_presentation()
-	_fit_world_detail()
-
-func _fit_world_detail() -> void:
-	if full_map or tutorial_active:
-		return
-	follow_id = 0
+	follow_camera_enabled = false
 	drag_start = INVALID
-	message = _tr("整張地圖已在 3D 視窗。按住滑鼠拖曳，滾輪縮放；「顯示全圖」回到 2D。",
-		"The whole world is in 3D. Drag to pan, scroll to zoom, or use Show full map to return to 2D.")
+	_sync_map_presentation()
 	_refresh()
-	world_atlas.fit_world()
+	world_atlas.focus_tile(pos)
+	message = _tr("已開啟游標位置的 3D 視圖，原本的選取不變。", "3D detail opened at the pointer. The existing selection is unchanged.")
 	_update_readout()
 
 func _focus_detail(pos: Vector2i) -> void:
@@ -1276,8 +1300,8 @@ func _focus_detail(pos: Vector2i) -> void:
 	selected = pos
 	selection = Rect2i()
 	drag_start = INVALID
-	message = _tr("已放大這個位置。拖曳可移動到其他地方，按「全覽 3D」看整張地圖。",
-		"Zoomed to this location. Drag anywhere in the world, or use Fit 3D world to see it all.")
+	message = _tr("已放大這個位置。拖曳可移動到其他地方，按「顯示全圖」在 3D 拉遠。",
+		"Zoomed to this location. Drag anywhere, or use Show full map to pull back in 3D.")
 	_sync_map_presentation()
 	_refresh()
 	world_atlas.focus_tile(pos)
@@ -1291,18 +1315,16 @@ func _region_limit() -> Vector2i:
 func _detail_panned() -> void:
 	if full_map or tutorial_active:
 		return
-	if follow_id != 0:
-		follow_id = 0
-		_refresh()
-	else:
-		_update_readout()
+	# Suspend the camera lock, not the inspected resident or selected tile.
+	# A subsequent explicit follow choice lets the camera track again.
+	follow_camera_enabled = false
+	_update_camera_readout()
 
 func _pan(direction: Vector2i) -> void:
 	if full_map or tutorial_active:
 		return
-	follow_id = 0
+	follow_camera_enabled = false
 	world_atlas.pan_world(Vector2(direction) * float(EDGE))
-	_refresh()
 
 func _rotate() -> void:
 	if not full_map and not tutorial_active:
@@ -1400,7 +1422,8 @@ func _after_world_change() -> void:
 	world_title_code = ""
 	_sync_autosave_note()
 	world_atlas.resident_layer.reset_residents()
-	full_map = not tutorial_active
+	full_map = false
+	follow_camera_enabled = true
 	_sync_map_presentation()
 	_set_paused(true)
 	tribes_panel.reset_roster()
@@ -1416,6 +1439,8 @@ func _after_world_change() -> void:
 	region = Vector2i.ZERO
 	_update_tool(tool_select.selected)
 	_refresh()
+	if not tutorial_active:
+		world_atlas.fit_world()
 	_sync_world_fields()
 	_reset_autosave_clock()
 
@@ -1469,6 +1494,7 @@ func _spawn_at(code: int, tile: Vector2i, follow_spawn: bool) -> void:
 		if int(event.tick) == tick and event.kind.get("type") == "spawned":
 			if follow_spawn:
 				follow_id = int(event.kind.id)
+				follow_camera_enabled = true
 			if tile == INVALID or follow_spawn:
 				message = _tr("已新增居民。", "Resident spawned.")
 			else:
@@ -1504,6 +1530,7 @@ func _set_guard(enabled: bool) -> void:
 	_refresh()
 
 func _follow_choice(index: int) -> void:
+	follow_camera_enabled = true
 	follow_id = resident_ids[index - 1] if index > 0 and index <= resident_ids.size() else 0
 	var entering := follow_id != 0 and full_map and not tutorial_active
 	if entering:
@@ -1540,7 +1567,8 @@ func _refresh_people() -> void:
 	else:
 		resident_select.select(resident_ids.find(follow_id) + 1)
 		var p := Vector2i(int(followed.x), int(followed.y))
-		selected = p
+		if follow_camera_enabled or tutorial_active:
+			selected = p
 		if tutorial_active:
 			region = (p - Vector2i.ONE * (EDGE >> 1)).clamp(Vector2i.ZERO, _region_limit())
 		resident_details.text = _resident_readout(followed)
@@ -1591,7 +1619,8 @@ func _refresh() -> void:
 	else:
 		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings, int(ui_snapshot.tick))
 		world_atlas.set_selection_overlay(selected, selection)
-		if follow_id != 0 and selected != INVALID and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
+		if follow_camera_enabled and follow_id != 0 and selected != INVALID \
+				and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
 			world_atlas.focus_tile(selected, false)
 	tribes_panel.redraw(tribes)
 	ai_panel.refresh()
@@ -1599,7 +1628,9 @@ func _refresh() -> void:
 	_update_readout()
 	_tutorial_sync()
 
-func _update_readout() -> void:
+func _update_camera_readout() -> void:
+	if not is_instance_valid(region_label) or not is_instance_valid(world):
+		return
 	var dimensions: Vector2i = world.map_size()
 	var last := (region + Vector2i.ONE * (EDGE - 1)).min(dimensions - Vector2i.ONE)
 	if tutorial_active:
@@ -1611,6 +1642,9 @@ func _update_readout() -> void:
 		var camera_tile := Vector2i(world_atlas.center.round())
 		region_label.text = _tr("3D 地圖 · %d × %d · 中心 %d,%d", "3D WORLD · %d × %d · CENTER %d,%d") % [
 			dimensions.x, dimensions.y, camera_tile.x, camera_tile.y]
+
+func _update_readout() -> void:
+	_update_camera_readout()
 	state_label.text = _tr("模擬步數 %s　／　居民 %d", "Tick %s  /  Residents %d") % [ui_snapshot.tick, ui_snapshot.residents.size()]
 	_update_time_title()
 	if activate_ecology_button != null:
@@ -1713,8 +1747,10 @@ func _update_selection_card(tile: PackedInt32Array, site: String, natural: Strin
 		lines = _resident_readout(person).split("\n")
 		if not lines.is_empty():
 			lines.remove_at(0)
-		lines.insert(0, _tr("%s · %s", "%s · %s") % [place, _activity_name(str(person.activity))])
-		extra.append(ground)
+		var location := Vector2i(int(person.x), int(person.y))
+		var resident_place := _tr("座標 %d, %d", "Tile %d, %d") % [location.x, location.y]
+		lines.insert(0, _tr("%s · %s", "%s · %s") % [resident_place, _activity_name(str(person.activity))])
+		extra.append(ground if location == selected else _tr("選取地塊：%s · %s", "Selected tile: %s · %s") % [place, ground])
 	elif not natural.is_empty():
 		kind = "resource"
 		title = natural.get_slice("：" if chinese else ":", 0)
@@ -1809,6 +1845,7 @@ func _pick(pos: Vector2i) -> void:
 			for person: Dictionary in ui_snapshot.residents:
 				if Vector2i(int(person.x), int(person.y)) == pos:
 					follow_id = int(person.id)
+					follow_camera_enabled = true
 					break
 		_update_pick_overlay(pos)
 		if follow_id != 0 or was_following:
@@ -2070,7 +2107,7 @@ func _enter_tutorial() -> bool:
 		return false
 	_practice_previous = {
 		"world": world, "mode": mode, "region": region, "selected": selected, "full_map": full_map,
-		"selection": selection, "follow": follow_id, "turn": atlas.turn,
+		"selection": selection, "follow": follow_id, "follow_camera": follow_camera_enabled, "turn": atlas.turn,
 		"zoom": atlas.zoom, "grid": atlas.show_grid, "speed": speed_index,
 		"auto_notice": auto_notice, "auto_tick": auto_last_tick, "auto_ms": auto_last_ms,
 		"hud_section": active_section, "hud_more": active_more, "world_title": world_title_code,
@@ -2118,6 +2155,7 @@ func _leave_tutorial() -> void:
 	selection = _practice_previous.selection
 	drag_start = INVALID
 	follow_id = _practice_previous.follow
+	follow_camera_enabled = _practice_previous.follow_camera
 	speed_index = _practice_previous.speed
 	atlas.turn = _practice_previous.turn
 	atlas.zoom = _practice_previous.zoom
@@ -2163,6 +2201,8 @@ func _smoke() -> void:
 		return
 	tutorial_panel.hide()
 	var failure: String = await OverviewSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await CameraMotionSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ContinuousAtlasSmoke.exercise(self)
 	if failure.is_empty():

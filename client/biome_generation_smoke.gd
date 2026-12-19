@@ -85,7 +85,9 @@ static func _generate(app: Control, scroll: ScrollContainer, seed: String, dimen
 		return PackedByteArray()
 	if world.overview_revision() <= previous_revision or world.map_size() != dimensions or str(app.ui_snapshot.seed) != seed:
 		return PackedByteArray()
-	if not app.full_map or not app.overview.is_visible_in_tree() or app.world_atlas.is_visible_in_tree():
+	if app.full_map or app.overview.is_visible_in_tree() or not app.world_atlas.is_visible_in_tree():
+		return PackedByteArray()
+	if not await InputProbe._press(app, "FullMap") or not app.full_map:
 		return PackedByteArray()
 	var fit: Rect2 = app.overview.fit_rect()
 	var aspect := float(dimensions.x) / float(dimensions.y)

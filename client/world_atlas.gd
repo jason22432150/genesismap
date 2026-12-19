@@ -6,6 +6,7 @@ signal picked(pos: Vector2i)
 signal dragged(pos: Vector2i)
 signal released(pos: Vector2i)
 signal panned()
+signal camera_changed()
 signal context_requested(tile: Vector2i, viewport_position: Vector2)
 
 const ResidentLayer = preload("res://resident_layer.gd")
@@ -22,6 +23,12 @@ const A_FLOOR := -4.5
 const H_CEILING := 10.0
 const CAMERA_AIM_Y := 2.5
 const PAN_THRESHOLD := 5.0
+const MIN_ZOOM := 5.5
+const WHEEL_FACTOR := 1.12
+const WHEEL_SECONDS := 0.22
+const FIT_SECONDS := 0.40
+const PIECE_REFRESH_SECONDS := 0.05
+enum CameraMotion { NONE, ZOOM, FIT }
 const TERRAIN_TINT := [
 	Color("#86aa70"), Color("#48765d"), Color("#969d97"),
 	Color("#5f9ea9"), Color("#c6aa75"), Color("#d7e4db"), Color("#968caf"),
@@ -110,8 +117,19 @@ var _start := Vector2.ZERO
 var _last := Vector2.ZERO
 var _fit_mode := true
 var _ready_for_world := false
+var _camera_motion := CameraMotion.NONE
+var _motion_start_center := Vector2.ZERO
+var _motion_start_zoom := 0.0
+var _motion_goal_zoom := 0.0
+var _motion_cursor := Vector2.ZERO
+var _motion_anchor := Vector3.ZERO
+var _motion_anchor_surface := 0.3
+var _camera_detail_hint: Variant = null
+var _motion_started_usec := 0
+var _motion_piece_elapsed := 0.0
 
 func _ready() -> void:
+	set_process(false)
 	clip_contents = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	viewport = SubViewport.new()
@@ -375,14 +393,110 @@ func _fit_zoom() -> float:
 				vertical = maxf(vertical, absf(basis.y.dot(corner)))
 	return maxf(8.0, 2.0 * maxf(horizontal / _viewport_aspect(), vertical) * 1.07 + 1.0)
 
+func _world_middle() -> Vector2:
+	return Vector2(world_size - Vector2i.ONE) * 0.5
+
 func fit_world() -> void:
+	cancel_camera_motion()
 	_fit_mode = true
-	center = Vector2(world_size - Vector2i.ONE) * 0.5
+	center = _world_middle()
 	zoom = _fit_zoom()
+	_apply_camera_pose(true)
+
+func animate_fit() -> void:
+	if not _ready_for_world:
+		return
+	_cancel_gesture()
+	var fitted := _fit_zoom()
+	if center.distance_squared_to(_world_middle()) < 0.000001 and is_equal_approx(zoom, fitted):
+		fit_world()
+		return
+	_begin_camera_motion(CameraMotion.FIT, fitted)
+
+func camera_animating() -> bool:
+	return _camera_motion != CameraMotion.NONE
+
+func cancel_camera_motion() -> void:
+	_camera_motion = CameraMotion.NONE
+	set_process(false)
+
+func _begin_camera_motion(kind: CameraMotion, goal: float) -> void:
+	_fit_mode = false
+	_camera_motion = kind
+	_motion_start_center = center
+	_motion_start_zoom = zoom
+	_motion_goal_zoom = goal
+	_motion_started_usec = Time.get_ticks_usec()
+	_motion_piece_elapsed = PIECE_REFRESH_SECONDS
+	set_process(true)
+
+func _apply_camera_pose(refresh_pieces: bool, detail_hint: Variant = null) -> void:
+	_camera_detail_hint = detail_hint
 	_pose()
+	var old_region := detail_region
 	_refresh_detail(false)
 	_refresh_selection()
-	_refresh_pieces()
+	if refresh_pieces or detail_region != old_region:
+		_refresh_pieces()
+	camera_changed.emit()
+
+func _process(delta: float) -> void:
+	if not _ready_for_world or not camera_animating():
+		cancel_camera_motion()
+		return
+	_motion_piece_elapsed += delta
+	var fitting := _camera_motion == CameraMotion.FIT
+	var duration := FIT_SECONDS if fitting else WHEEL_SECONDS
+	# The frame delta can include work done before the user triggered
+	# motion; use the event-relative clock so that is not a first-frame jump.
+	var elapsed := (Time.get_ticks_usec() - _motion_started_usec) / 1_000_000.0
+	var progress := clampf(elapsed / duration, 0.0, 1.0)
+	# Log-space preserves smoothness at all scales. Ease both ends for the
+	# much longer full-map move, and favor responsiveness for wheel input.
+	var ease := smoothstep(0.0, 1.0, progress) if fitting else 1.0 - pow(1.0 - progress, 3.0)
+	var goal := _fit_zoom() if fitting else _motion_goal_zoom
+	zoom = goal if progress >= 1.0 else exp(lerpf(log(_motion_start_zoom), log(goal), ease))
+	var detail_hint: Variant = null
+	if fitting:
+		# Grow the center translation with scale, not ahead of it. The
+		# inspected corner should not whip past the viewport on pullback.
+		var span := goal - _motion_start_zoom
+		var mix := ease if absf(span) < 0.001 else clampf((zoom - _motion_start_zoom) / span, 0.0, 1.0)
+		center = _motion_start_center.lerp(_world_middle(), mix)
+	else:
+		detail_hint = _pin_visible_anchor()
+	var rebuild_pieces := progress >= 1.0 or _motion_piece_elapsed >= PIECE_REFRESH_SECONDS
+	if rebuild_pieces:
+		_motion_piece_elapsed = 0.0
+	_apply_camera_pose(rebuild_pieces, detail_hint)
+	if progress >= 1.0:
+		_fit_mode = fitting
+		cancel_camera_motion()
+
+func _pin_visible_anchor() -> Rect2i:
+	# Reproject the same X/Z, using the geometry that will actually be
+	# drawn this frame. At the LOD threshold it can be a different height
+	# from the exact tile. Do not let that change move the visible target.
+	var anchor := Vector2(_motion_anchor.x, _motion_anchor.z)
+	var cell := Vector2i((anchor + Vector2.ONE * 0.5).floor())
+	var cursor := _motion_cursor.clamp(Vector2.ZERO, size)
+	center = _motion_start_center
+	_pose()
+	center += anchor - _at_elevation(cursor, _motion_anchor.y)
+	_limit_center()
+	var desired := _detail_rect()
+	if not _in_map(cell):
+		return desired
+	var height := _surface_for_detail(anchor, desired)
+	# The actual camera pose still has the start center; apply its new
+	# transform only once after computing the corrected translation.
+	center = _motion_start_center + anchor - _at_elevation(cursor, _motion_anchor.y + height - _motion_anchor_surface)
+	_limit_center()
+	var shifted := _detail_rect()
+	# If the height correction crosses the rim of the near patch, retain
+	# the first candidate rather than oscillating between exact and broad.
+	# The hint is stored for live redraws until the camera next moves.
+	return shifted if shifted.has_point(cell) == desired.has_point(cell) else desired
 
 func _handle_resize() -> void:
 	if not _ready_for_world:
@@ -392,62 +506,65 @@ func _handle_resize() -> void:
 	else:
 		_pose()
 		_refresh_selection()
+		camera_changed.emit()
 
 func _limit_center() -> void:
 	center = center.clamp(Vector2.ZERO, Vector2(world_size - Vector2i.ONE))
 
 func focus_tile(p: Vector2i, close: bool = true, close_zoom: float = START_DETAIL_ZOOM) -> void:
+	cancel_camera_motion()
 	_fit_mode = false
 	center = Vector2(p)
 	_limit_center()
 	if close:
 		zoom = minf(zoom, close_zoom)
-	_pose()
-	_refresh_detail(false)
-	_refresh_selection()
-	_refresh_pieces()
+	_apply_camera_pose(true)
 
 func pan_world(delta: Vector2) -> void:
 	if not _ready_for_world or delta.is_zero_approx():
 		return
+	cancel_camera_motion()
 	var previous := center
 	center += delta
 	_limit_center()
 	if center == previous:
 		return
 	_fit_mode = false
-	_pose()
-	_refresh_detail(false)
-	_refresh_selection()
-	_refresh_pieces()
+	_apply_camera_pose(true)
 	panned.emit()
 
 func rotate_view() -> void:
+	var refit := _fit_mode or _camera_motion == CameraMotion.FIT
+	cancel_camera_motion()
 	turn = (turn + 1) % 4
-	if _fit_mode:
+	if refit:
 		fit_world()
 	else:
 		_pose()
+		_refresh_selection()
+		camera_changed.emit()
 
 func zoom_by(delta: float) -> void:
 	_zoom_at(delta, size * 0.5)
 
 func _zoom_at(delta: float, pos: Vector2) -> void:
-	if not _ready_for_world:
+	if not _ready_for_world or _pointer != 0 or not is_finite(delta):
 		return
-	var before := _ground_at(pos)
-	var next := clampf(zoom * pow(1.12, delta), 5.5, maxf(14.0, _fit_zoom() * 1.35))
-	if is_equal_approx(next, zoom):
+	var current_goal := _motion_goal_zoom if _camera_motion == CameraMotion.ZOOM else zoom
+	var goal := clampf(current_goal * pow(WHEEL_FACTOR, delta), MIN_ZOOM, maxf(14.0, _fit_zoom() * 1.35))
+	if is_equal_approx(goal, current_goal):
 		return
-	_fit_mode = false
-	zoom = next
-	_pose()
-	center += before - _ground_at(pos)
-	_limit_center()
-	_pose()
-	_refresh_detail(false)
-	_refresh_selection()
-	_refresh_pieces()
+	var pixel := _to_view(pos)
+	var origin := camera.project_ray_origin(pixel)
+	var ray := camera.project_ray_normal(pixel)
+	var hit := _terrain_ray_hit(origin, ray)
+	if not hit.is_finite():
+		var ground := _ray_point(origin, ray, 0.3)
+		hit = Vector3(ground.x, 0.3, ground.y)
+	_motion_anchor = hit
+	_motion_anchor_surface = _surface(Vector2(hit.x, hit.z))
+	_motion_cursor = pos
+	_begin_camera_motion(CameraMotion.ZOOM, goal)
 	panned.emit()
 
 func _detail_rect() -> Rect2i:
@@ -462,7 +579,7 @@ func _detail_rect() -> Rect2i:
 func _refresh_detail(update_live: bool) -> void:
 	if not _ready_for_world:
 		return
-	var target := _detail_rect()
+	var target: Rect2i = _detail_rect() if _camera_detail_hint == null else _camera_detail_hint
 	var changed := target != detail_region or _detail_revision != _revision
 	if not changed and not update_live:
 		return
@@ -656,6 +773,19 @@ func _surface(at: Vector2) -> float:
 		var index := (p.y * detail_region.size.x + p.x) * 4
 		if index + 1 < _detail.size():
 			return _top(_detail[index + 1])
+	return _broad_surface(at)
+
+func _surface_for_detail(at: Vector2, bounds: Rect2i) -> float:
+	var cell := Vector2i((at + Vector2.ONE * 0.5).floor())
+	if not bounds.has_point(cell):
+		return _broad_surface(at)
+	if _detail_revision == _revision and detail_region.has_point(cell):
+		return _surface(at)
+	# Only the anchored tile is inspected when a patch will enter detail.
+	var tile: PackedInt32Array = _world.tile_info(cell.x, cell.y)
+	return _top(tile[1]) if tile.size() >= 2 else _broad_surface(at)
+
+func _broad_surface(at: Vector2) -> float:
 	if _heights.is_empty():
 		return 0.3
 	var grid := ((at + Vector2.ONE * 0.5) / Vector2(world_size) * Vector2(_grid_size - Vector2i.ONE)).clamp(Vector2.ZERO, Vector2(_grid_size - Vector2i.ONE))
@@ -722,7 +852,8 @@ func _refresh_selection() -> void:
 	# Near tiles use their exact 3D geometry. At coarse scale a single cell
 	# can be smaller than a pixel, so identify its projection with a bounded frame.
 	var use_screen := valid_point.x >= 0 and not detail_region.has_point(valid_point) and size.y / maxf(zoom, 1.0) < 13.0
-	var key := [_world_id, _revision, detail_region, valid_point, clipped, use_screen, focus_rect, ghost, preview_allowed]
+	var draw_ghost := ghost.has_area() and size.y / maxf(zoom, 1.0) >= 13.0
+	var key := [_world_id, _revision, detail_region, valid_point, clipped, use_screen, focus_rect, ghost, preview_allowed, draw_ghost]
 	if key == _selection_key:
 		return
 	_selection_key = key
@@ -732,7 +863,6 @@ func _refresh_selection() -> void:
 	_selection_lines.clear_surfaces()
 	_screen_selection.queue_redraw()
 	var draw_tile := valid_point.x >= 0 and not use_screen
-	var draw_ghost := ghost.has_area() and size.y / maxf(zoom, 1.0) >= 13.0
 	if not clipped.has_area() and not draw_tile and not draw_ghost:
 		return
 	_selection_lines.surface_begin(Mesh.PRIMITIVE_TRIANGLES, _selection_material)
@@ -829,9 +959,12 @@ func _ray_point(origin: Vector3, ray: Vector3, elevation: float) -> Vector2:
 	var p := origin + ray * ((elevation - origin.y) / ray.y)
 	return Vector2(p.x, p.z)
 
-func _ground_at(pos: Vector2) -> Vector2:
+func _at_elevation(pos: Vector2, elevation: float) -> Vector2:
 	var view := _to_view(pos)
-	return _ray_point(camera.project_ray_origin(view), camera.project_ray_normal(view), 0.3)
+	return _ray_point(camera.project_ray_origin(view), camera.project_ray_normal(view), elevation)
+
+func _ground_at(pos: Vector2) -> Vector2:
+	return _at_elevation(pos, 0.3)
 
 func screen_at(tile: Vector2i) -> Vector2:
 	if not _ready_for_world or not _in_map(tile):
@@ -839,12 +972,7 @@ func screen_at(tile: Vector2i) -> Vector2:
 	var projected := camera.unproject_position(Vector3(tile.x, _surface(Vector2(tile)), tile.y))
 	return from_frame(projected)
 
-func at_screen(pos: Vector2, inspect_objects: bool = false) -> Vector2i:
-	if not _ready_for_world or not Rect2(Vector2.ZERO, size).has_point(pos):
-		return Vector2i(-1, -1)
-	var vp := _to_view(pos)
-	var origin := camera.project_ray_origin(vp)
-	var ray := camera.project_ray_normal(vp)
+func _terrain_ray_hit(origin: Vector3, ray: Vector3) -> Vector3:
 	var previous := H_CEILING
 	# Walk down the finite relief band, then refine the first visible surface.
 	for i in range(1, 49):
@@ -862,15 +990,24 @@ func at_screen(pos: Vector2, inspect_objects: bool = false) -> Vector2i:
 				else:
 					hi = mid
 			var hit := _ray_point(origin, ray, lo)
-			if inspect_objects:
-				var ground_hit := Vector3(hit.x, lo, hit.y)
-				var object_tile := object_layer.tile_at_ray(origin, ray, origin.distance_squared_to(ground_hit))
-				if _in_map(object_tile):
-					return object_tile
-			return Vector2i((hit + Vector2.ONE * 0.5).floor())
+			return Vector3(hit.x, lo, hit.y)
 		previous = h
+	return Vector3.INF
+
+func at_screen(pos: Vector2, inspect_objects: bool = false) -> Vector2i:
+	if not _ready_for_world or not Rect2(Vector2.ZERO, size).has_point(pos):
+		return Vector2i(-1, -1)
+	var vp := _to_view(pos)
+	var origin := camera.project_ray_origin(vp)
+	var ray := camera.project_ray_normal(vp)
+	var hit := _terrain_ray_hit(origin, ray)
 	if inspect_objects:
-		return object_layer.tile_at_ray(origin, ray)
+		var limit := origin.distance_squared_to(hit) if hit.is_finite() else INF
+		var object_tile := object_layer.tile_at_ray(origin, ray, limit)
+		if _in_map(object_tile):
+			return object_tile
+	if hit.is_finite():
+		return Vector2i((Vector2(hit.x, hit.z) + Vector2.ONE * 0.5).floor())
 	return Vector2i(-1, -1)
 
 func _cancel_gesture() -> void:
@@ -883,6 +1020,7 @@ func _cancel_gesture() -> void:
 func _cancel_when_hidden() -> void:
 	if not is_visible_in_tree():
 		_cancel_gesture()
+		cancel_camera_motion()
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
@@ -916,9 +1054,11 @@ func _gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton:
 		var button: int = event.button_index
 		if event.pressed and button in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
-			_zoom_at(-1.0 if button == MOUSE_BUTTON_WHEEL_UP else 1.0, event.position)
+			var factor := clampf(event.factor, 0.10, 4.0) if is_finite(event.factor) and event.factor > 0.0 else 1.0
+			_zoom_at(-factor if button == MOUSE_BUTTON_WHEEL_UP else factor, event.position)
 		elif button in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 			if event.pressed and _pointer == 0:
+				cancel_camera_motion()
 				_pointer = button
 				_gesture_serial += 1
 				_pointer_is_pan = button != MOUSE_BUTTON_LEFT or pan_on_left

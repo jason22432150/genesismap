@@ -103,6 +103,7 @@ func _run() -> void:
 		return
 	print("GENESIS_VISIBLE_NEAR_SELECTION_OK initial=%d selected=%d cleared=%d tick=%d" % [initial, clicked_second, remaining, tick])
 	(app.find_child("FitDetail", true, false) as Button).pressed.emit()
+	await create_timer(0.46).timeout
 	await _draw()
 	stationary = view.center
 	var map_location: Vector2 = view.get_global_transform_with_canvas() * view.screen_at(THIRD)
