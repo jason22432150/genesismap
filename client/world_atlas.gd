@@ -1,4 +1,4 @@
-extends SubViewportContainer
+extends "res://physical_scene_view.gd"
 ## A continuous orthographic view. The base map is one draped texture/mesh;
 ## a small moving MultiMesh window gives nearby terrain and pieces full detail.
 
@@ -112,7 +112,6 @@ var _fit_mode := true
 var _ready_for_world := false
 
 func _ready() -> void:
-	stretch = true
 	clip_contents = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	viewport = SubViewport.new()
@@ -120,6 +119,7 @@ func _ready() -> void:
 	viewport.gui_disable_input = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	add_child(viewport)
+	mount_scene(viewport)
 	camera = Camera3D.new()
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.keep_aspect = Camera3D.KEEP_HEIGHT
@@ -202,6 +202,7 @@ void fragment() {
 	_screen_selection.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_screen_selection.draw.connect(_draw_screen_selection)
 	resized.connect(_handle_resize)
+	scene_buffer_changed.connect(_handle_resize)
 	visibility_changed.connect(_cancel_when_hidden)
 	_pose()
 
@@ -234,6 +235,7 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 	var new_world := id != _world_id or dims != world_size or not _ready_for_world
 	if new_world:
 		_detail_revision = -1
+		resident_layer.reset_residents()
 	_world = world
 	_source_tick = simulation_tick
 	_people = people
@@ -599,7 +601,7 @@ func _refresh_pieces() -> void:
 			entry.visual_offset = Vector3(side - 0.07, 0.0, 0.26)
 			entry.visual_scale = 0.60
 		residents.append(entry)
-	resident_layer.update_residents(residents, zoom)
+	resident_layer.update_residents(residents, zoom, _source_tick)
 	var sites: Array[Dictionary] = []
 	for camp: Dictionary in _camps:
 		var p := Vector2i(int(camp.x), int(camp.y))
@@ -754,9 +756,8 @@ func _screen_footprint(rect: Rect2i) -> Rect2:
 	var a := Vector2(r.position) - Vector2.ONE * 0.46
 	var b := Vector2(r.end) - Vector2.ONE * 0.54
 	var bounds := Rect2()
-	var ratio := size / Vector2(viewport.size).max(Vector2.ONE)
 	for p: Vector2 in [a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]:
-		var projection := camera.unproject_position(Vector3(p.x, _surface(p), p.y)) * ratio
+		var projection := from_frame(camera.unproject_position(Vector3(p.x, _surface(p), p.y)))
 		if not bounds.has_area() and p == a:
 			bounds = Rect2(projection, Vector2.ONE * 0.01)
 		else:
@@ -801,7 +802,7 @@ func _in_map(p: Vector2i) -> bool:
 	return Rect2i(Vector2i.ZERO, world_size).has_point(p)
 
 func _to_view(p: Vector2) -> Vector2:
-	return p * Vector2(viewport.size) / size.max(Vector2.ONE)
+	return to_frame(p)
 
 func _ray_point(origin: Vector3, ray: Vector3, elevation: float) -> Vector2:
 	var p := origin + ray * ((elevation - origin.y) / ray.y)
@@ -815,7 +816,7 @@ func screen_at(tile: Vector2i) -> Vector2:
 	if not _ready_for_world or not _in_map(tile):
 		return Vector2(-1, -1)
 	var projected := camera.unproject_position(Vector3(tile.x, _surface(Vector2(tile)), tile.y))
-	return projected * size / Vector2(viewport.size).max(Vector2.ONE)
+	return from_frame(projected)
 
 func at_screen(pos: Vector2, inspect_objects: bool = false) -> Vector2i:
 	if not _ready_for_world or not Rect2(Vector2.ZERO, size).has_point(pos):

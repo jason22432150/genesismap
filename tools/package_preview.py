@@ -201,10 +201,13 @@ def main():
             "使用編輯工具時，左鍵仍用於原本的選取或編輯。\n"
             "- 在 3D 滾動滾輪會以游標位置縮放；按「全覽 3D」重設全景，按「顯示全圖」返回 2D。\n\n"
             "## 看居民\n\n"
-            "- 按「查看細節」後，用滾輪拉近居民；或從左側「居民追蹤」選一位，直接拉近到對方。\n"
-            "- 四種族近看有不同輪廓，遠看是簡化標記；金色環標出目前追蹤的居民。\n"
+            "- 按「查看細節」後，用滾輪拉近居民；或在「觀察」或「居民」選一位追蹤，直接拉近到對方。\n"
+            "- 四種族近看有不同面部、髮型與衣飾；居民會依原生狀態走路、採集、工作、進食或休息。"
+            "暫停時不會繼續動；遠景保留簡化標記，金色環標出追蹤對象。\n"
             "- 時間、模式、設定在上方；左側六個入口只展開當前分類。世界、存檔、AI 和教學在「更多」。\n"
             "- 右側卡片只在選中項目時出現，可按 × 或 Esc 關閉。需要大字可用上方「設定」。\n"
+            "- 「設定 → 畫面解析度」可選螢幕支援的 1080p、1440p、4K 或原生全螢幕；字級獨立。"
+            "選「恢復自動畫面」可退回一般視窗，不影響存檔。\n"
             "- 想新增角色：切「上帝模式」，在陸地按一下右鍵，選「新增角色」再選種族。"
             "3D 按住右鍵拖曳仍是平移。\n\n"
             "新生成的地圖預設使用較大片的連續地形；舊存檔地形不會被改寫。\n\n"
@@ -217,7 +220,7 @@ def main():
             "- 新世界預設有可採完的自然樹、野果及野生動物棲地；耗盡後按遊戲步數慢慢恢復。"
             "顯示的動物代表棲地資源，還不是會四處移動的個體。3D 拉近、點地塊查看剩餘份數。\n"
             "- 切地圖編輯或上帝模式，從「更多 → 世界」開啟生態生活示範，再按執行觀察自主採集、建住所和工作。"
-            "裝備只是有限的遊戲庫存，可在「部落與國家」查看。"
+            "裝備只是有限的遊戲庫存，可到「部落 → 經濟」查看。"
             "舊世界保持原樣，可暫停後在「更多 → 世界」手動啟用自然生態。\n"
             "- 此版新寫入的存檔為 v9；回舊版前備份手動與自動存檔。\n",
             encoding="utf-8",
@@ -257,7 +260,8 @@ def main():
                "GENESIS_RESIDENT_MODELS_UI_OK", "GENESIS_TILE_SELECTION_UI_OK",
                "GENESIS_CONTEXT_SPAWN_UI_OK", "GENESIS_BIOME_GENERATION_UI_OK",
                "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK",
-               "GENESIS_RENEWABLE_ECOLOGY_UI_OK", "GENESIS_CLEAR_HUD_UI_OK"])
+               "GENESIS_RENEWABLE_ECOLOGY_UI_OK", "GENESIS_CLEAR_HUD_UI_OK",
+               "GENESIS_ARTICULATED_RESIDENTS_UI_OK", "GENESIS_NATIVE_DISPLAY_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

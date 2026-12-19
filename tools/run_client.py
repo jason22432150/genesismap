@@ -147,7 +147,8 @@ def main():
                 raise RuntimeError(f"Godot did not complete the real entry-point assertions: {missing or [marker]}")
 
         assert_process(["--headless", "--", "--genesis-smoke"], "GENESIS_SMOKE_OK",
-                       additional_markers=("GENESIS_CLEAR_HUD_UI_OK",))
+                       additional_markers=("GENESIS_CLEAR_HUD_UI_OK", "GENESIS_ARTICULATED_RESIDENTS_UI_OK",
+                                           "GENESIS_NATIVE_DISPLAY_UI_OK"))
         probe = ["--headless", "--script", str(ROOT / "tools" / "roundtrip_probe.gd"), "--"]
         database = str(tmp / "two-process-test.sqlite")
         assert_process(probe + ["write", database], "GENESIS_EDIT_WRITE_OK")
