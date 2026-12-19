@@ -3,6 +3,7 @@ extends Control
 const AtlasView = preload("res://atlas_view.gd")
 const WorldAtlas = preload("res://world_atlas.gd")
 const ContinuousAtlasSmoke = preload("res://continuous_atlas_smoke.gd")
+const ResidentModelsSmoke = preload("res://resident_models_smoke.gd")
 const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
@@ -670,6 +671,7 @@ func _start_demo() -> void:
 	_update_readout()
 
 func _after_world_change() -> void:
+	world_atlas.resident_layer.reset_residents()
 	full_map = not tutorial_active
 	_sync_map_presentation()
 	_set_paused(true)
@@ -747,8 +749,8 @@ func _follow_choice(index: int) -> void:
 		full_map = false
 		_sync_map_presentation()
 	_refresh()
-	if entering and follow_id != 0 and selected != INVALID:
-		world_atlas.focus_tile(selected)
+	if follow_id != 0 and selected != INVALID and not tutorial_active and not full_map:
+		world_atlas.focus_tile(selected, true, 15.5)
 		_update_readout()
 
 func _refresh_people() -> void:
@@ -1107,6 +1109,7 @@ func _tutorial_switch_mode(next: int) -> void:
 func _enter_tutorial() -> bool:
 	if tutorial_active:
 		return false
+	atlas.resident_layer.reset_residents()
 	var practice: Object = ClassDB.instantiate("GenesisWorld")
 	if practice == null or not practice.begin_tutorial():
 		return false
@@ -1199,6 +1202,8 @@ func _smoke() -> void:
 	var failure: String = await OverviewSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ContinuousAtlasSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ResidentModelsSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.exercise(self)
 	if failure.is_empty():

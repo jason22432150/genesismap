@@ -199,6 +199,6 @@ static func survival(app: Control) -> String:
 	for person: Dictionary in app.ui_snapshot.residents:
 		if int(person.id) == app.follow_id:
 			var live := Vector2i(int(person.x), int(person.y))
-			if app.selected == live and app.world_atlas.residents.instance_count > 0 and person.age_ticks > first.age_ticks:
+			if app.selected == live and app.world_atlas.resident_layer.detailed_count > 0 and person.age_ticks > first.age_ticks:
 				return ""
 	return "live resident view did not match the advancing Rust core"
