@@ -14,6 +14,33 @@ use std::collections::VecDeque;
 
 struct GenesisExtension;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WorldSession {
+    Fresh,
+    Normal,
+    Tutorial,
+}
+
+impl WorldSession {
+    fn allows_tutorial(self, role: Role) -> bool {
+        self == Self::Fresh && role == Role::Editor && role.allows(Capability::ManageWorld)
+    }
+
+    fn allows_io(self) -> bool {
+        self != Self::Tutorial
+    }
+
+    fn allows_role(self, role: Role) -> bool {
+        self != Self::Tutorial || role != Role::God
+    }
+
+    fn mark_used(&mut self) {
+        if *self == Self::Fresh {
+            *self = Self::Normal;
+        }
+    }
+}
+
 // SAFETY: the binding owns initialization; this type overrides no callbacks.
 #[gdextension]
 unsafe impl ExtensionLibrary for GenesisExtension {}
@@ -22,6 +49,7 @@ unsafe impl ExtensionLibrary for GenesisExtension {}
 #[class(base=RefCounted)]
 struct GenesisWorld {
     sim: Simulation,
+    session: WorldSession,
     mode: Role,
     recent: VecDeque<Event>,
     recent_control: VecDeque<Event>,
@@ -34,6 +62,7 @@ impl IRefCounted for GenesisWorld {
     fn init(base: Base<RefCounted>) -> Self {
         Self {
             sim: Simulation::new(0),
+            session: WorldSession::Fresh,
             mode: Role::Editor,
             recent: VecDeque::new(),
             recent_control: VecDeque::new(),
@@ -51,6 +80,61 @@ fn species(code: i64) -> Option<Species> {
     [Species::Human, Species::Elf, Species::Dwarf, Species::Orc]
         .get(usize::try_from(code).ok()?)
         .copied()
+}
+
+const TUTORIAL_SIDE: u32 = 16;
+const TUTORIAL_HOME: (u32, u32) = (7, 7);
+const TUTORIAL_POPULATION: u16 = 6;
+
+fn tutorial_world() -> Option<Simulation> {
+    let mut sim = Simulation::with_dimensions(24, TUTORIAL_SIDE, TUTORIAL_SIDE).ok()?;
+    let area = EditArea::Rectangle(Rect {
+        x0: 0,
+        y0: 0,
+        x1: TUTORIAL_SIDE - 1,
+        y1: TUTORIAL_SIDE - 1,
+    });
+    for operation in [
+        EditOperation::SetTerrain(Terrain::Grassland),
+        EditOperation::SetElevation(1),
+    ] {
+        sim.edit(MapEdit { area, operation }).ok()?;
+    }
+    for (x, y, resource) in [(7, 8, Resource::Wood), (6, 7, Resource::Stone)] {
+        sim.edit(MapEdit {
+            area: EditArea::Brush { x, y, radius: 0 },
+            operation: EditOperation::SetDeposit(Some(Deposit {
+                resource,
+                amount: 90,
+            })),
+        })
+        .ok()?;
+    }
+    // The food tile (8,7) is deliberately blank. The learner paints it using
+    // the same validated editor route as the sandbox.
+    let (x, y) = TUTORIAL_HOME;
+    sim.queue(Command::FoundTribe {
+        species: Species::Human,
+        count: TUTORIAL_POPULATION,
+        x,
+        y,
+    })
+    .ok()?;
+    let events = sim.step();
+    if !events.iter().any(|event| {
+        matches!(
+            event.kind,
+            genesis_core::EventKind::TribeFounded {
+                id: 1,
+                count: TUTORIAL_POPULATION
+            }
+        )
+    }) || sim.combat_enabled()
+    {
+        return None;
+    }
+    // Tutorial undo history begins with learner edits, not fixture creation.
+    Simulation::restore(sim.snapshot()).ok()
 }
 
 fn survival_demo() -> Option<Simulation> {
@@ -328,6 +412,9 @@ impl GenesisWorld {
             .and_then(|area| operation.map(|operation| MapEdit { area, operation }))
             .map_err(str::to_owned)
             .and_then(|edit| self.sim.edit(edit).map_err(|err| err.to_string()));
+        if result.as_ref().is_ok_and(|edit| edit.changed_tiles != 0) {
+            self.session.mark_used();
+        }
         outcome(result)
     }
     fn submit_tribe(&mut self, action: TribeAction) -> bool {
@@ -337,14 +424,18 @@ impl GenesisWorld {
 
     fn replace_world(&mut self, sim: Simulation) {
         self.sim = sim;
+        self.session = WorldSession::Normal;
         self.recent.clear();
         self.recent_control.clear();
         self.ai.clear_world();
     }
 
     fn advance_one(&mut self) -> usize {
+        self.session.mark_used();
         let events = self.sim.step();
-        self.ai.tick(&mut self.sim, &events);
+        if self.session != WorldSession::Tutorial {
+            self.ai.tick(&mut self.sim, &events);
+        }
         let n = events.len();
         for event in events {
             use genesis_core::{CombatEvent, EventKind};
@@ -380,8 +471,21 @@ impl GenesisWorld {
 #[godot_api]
 impl GenesisWorld {
     #[func]
+    fn begin_tutorial(&mut self) -> bool {
+        if !self.session.allows_tutorial(self.mode) {
+            return false;
+        }
+        let Some(sim) = tutorial_world() else {
+            return false;
+        };
+        self.replace_world(sim);
+        self.session = WorldSession::Tutorial;
+        true
+    }
+
+    #[func]
     fn begin_world(&mut self, seed: i64) -> bool {
-        if !self.mode.allows(Capability::ManageWorld) {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
         let Ok(seed) = u64::try_from(seed) else {
@@ -393,7 +497,7 @@ impl GenesisWorld {
 
     #[func]
     fn begin_world_sized(&mut self, seed: i64, width: i64, height: i64) -> bool {
-        if !self.mode.allows(Capability::ManageWorld) {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
         let (Ok(seed), Ok(width), Ok(height)) = (
@@ -412,7 +516,7 @@ impl GenesisWorld {
 
     #[func]
     fn begin_survival_demo(&mut self) -> bool {
-        if !self.mode.allows(Capability::ManageWorld) {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
         let Some(sim) = survival_demo() else {
@@ -424,7 +528,7 @@ impl GenesisWorld {
 
     #[func]
     fn begin_tribal_demo(&mut self) -> bool {
-        if !self.mode.allows(Capability::ManageWorld) {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
         let Some(sim) = tribal_demo() else {
@@ -436,7 +540,7 @@ impl GenesisWorld {
 
     #[func]
     fn begin_playable_demo(&mut self) -> bool {
-        if !self.mode.allows(Capability::ManageWorld) {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
         let Some(sim) = playable_demo() else {
@@ -644,6 +748,9 @@ impl GenesisWorld {
         model: GString,
         require_key: bool,
     ) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial uses local rules only");
+        }
         if !self.mode.allows(Capability::ManageTribes) {
             return GString::from("AI settings require God mode");
         }
@@ -657,6 +764,9 @@ impl GenesisWorld {
 
     #[func]
     fn set_ai_key(&mut self, id: GString, secret: GString) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial uses local rules only");
+        }
         if !self.mode.allows(Capability::ManageTribes) {
             return GString::from("AI settings require God mode");
         }
@@ -665,6 +775,9 @@ impl GenesisWorld {
 
     #[func]
     fn remove_ai_key(&mut self, id: GString) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial uses local rules only");
+        }
         if !self.mode.allows(Capability::ManageTribes) {
             return GString::from("AI settings require God mode");
         }
@@ -680,6 +793,9 @@ impl GenesisWorld {
         period_ticks: i64,
         budget: i64,
     ) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial uses local rules only");
+        }
         if !self.mode.allows(Capability::ManageTribes) {
             return GString::from("AI settings require God mode");
         }
@@ -704,6 +820,9 @@ impl GenesisWorld {
         budget: i64,
         pause_agent: bool,
     ) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial uses local rules only");
+        }
         if !self.mode.allows(Capability::ManageTribes) {
             return GString::from("AI settings require God mode");
         }
@@ -720,6 +839,9 @@ impl GenesisWorld {
 
     #[func]
     fn trigger_ai_agent(&mut self, kind: i64, id: i64) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial uses local rules only");
+        }
         if !self.mode.allows(Capability::ManageTribes) {
             return GString::from("AI settings require God mode");
         }
@@ -733,12 +855,19 @@ impl GenesisWorld {
 
     #[func]
     fn set_player_mode(&mut self, mode: i64) -> bool {
-        self.mode = match mode {
+        let role = match mode {
             0 => Role::Observer,
             1 => Role::Editor,
             2 => Role::God,
             _ => return false,
         };
+        if !self.session.allows_role(role) {
+            return false;
+        }
+        self.mode = role;
+        if role != Role::Editor {
+            self.session.mark_used();
+        }
         true
     }
 
@@ -1034,6 +1163,9 @@ impl GenesisWorld {
     /// The trusted local client supplies a fixed app-private save path, never AI input.
     #[func]
     fn write_save(&self, path: GString) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial world cannot access save files");
+        }
         let result = serde_json::to_string(&self.sim.snapshot())
             .map_err(|e| e.to_string())
             .and_then(|s| genesis_storage::save(path.to_string(), &s).map_err(|e| e.to_string()));
@@ -1042,6 +1174,9 @@ impl GenesisWorld {
 
     #[func]
     fn read_save(&mut self, path: GString, previous: bool) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial world cannot access save files");
+        }
         if !self.mode.allows(Capability::LoadWorld) {
             return GString::from("mode does not allow world loading");
         }
@@ -1067,6 +1202,120 @@ impl GenesisWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tutorial_is_restricted_to_a_fresh_editor_session() {
+        assert!(WorldSession::Fresh.allows_tutorial(Role::Editor));
+        assert!(!WorldSession::Fresh.allows_tutorial(Role::God));
+        assert!(!WorldSession::Fresh.allows_tutorial(Role::Observer));
+        let mut session = WorldSession::Fresh;
+        session.mark_used();
+        assert!(!session.allows_tutorial(Role::Editor));
+        session = WorldSession::Tutorial;
+        session.mark_used();
+        assert_eq!(session, WorldSession::Tutorial);
+        assert!(!session.allows_tutorial(Role::Editor));
+        assert!(!session.allows_io());
+        assert!(!session.allows_role(Role::God));
+        assert!(session.allows_role(Role::Editor));
+        assert!(session.allows_role(Role::Observer));
+        assert!(WorldSession::Normal.allows_io());
+    }
+
+    #[test]
+    fn tutorial_fixture_is_isolated_flat_and_unstocked_until_learner_edit() {
+        let mut sim = tutorial_world().expect("tutorial fixture");
+        assert_eq!(sim.snapshot(), tutorial_world().unwrap().snapshot());
+        assert_eq!(
+            (sim.width(), sim.height(), sim.tick(), sim.population()),
+            (16, 16, 1, 6)
+        );
+        assert!(!sim.combat_enabled());
+        assert!(sim.undo().is_err());
+        let tribes = sim.tribes();
+        assert_eq!(tribes.len(), 1);
+        assert_eq!(
+            (tribes[0].x, tribes[0].y, tribes[0].economy.stock.food),
+            (7, 7, 0)
+        );
+        for y in 0..16 {
+            for x in 0..16 {
+                let tile = sim.tile_at(x, y).unwrap();
+                assert_eq!((tile.terrain, tile.elevation), (Terrain::Grassland, 1));
+                assert!(tile
+                    .deposit
+                    .is_none_or(|deposit| deposit.resource != Resource::Food));
+            }
+        }
+        assert_eq!(
+            sim.tile_at(7, 8).unwrap().deposit.unwrap().resource,
+            Resource::Wood
+        );
+        assert_eq!(
+            sim.tile_at(6, 7).unwrap().deposit.unwrap().resource,
+            Resource::Stone
+        );
+        assert!(sim.tile_at(8, 7).unwrap().deposit.is_none());
+    }
+
+    #[test]
+    fn tutorial_food_paint_advances_real_native_harvest_and_eating() {
+        use genesis_core::{EconomyEvent, EventKind};
+        let mut sim = tutorial_world().unwrap();
+        let edit = MapEdit {
+            area: EditArea::Brush {
+                x: 8,
+                y: 7,
+                radius: 0,
+            },
+            operation: operation(4, 1, 40).unwrap(),
+        };
+        assert!(Role::Editor.allows(Capability::EditMap));
+        assert!(!Role::Editor.allows(Capability::ControlTime));
+        assert_eq!(sim.edit(edit).unwrap().changed_tiles, 1);
+        assert_eq!(sim.tile_at(8, 7).unwrap().deposit.unwrap().amount, 40);
+        assert!(Role::Observer.allows(Capability::ControlTime));
+        assert!(!Role::Observer.allows(Capability::EditMap));
+        let mut eaten = 0;
+        let mut gathered = 0;
+        for _ in 0..70 {
+            for event in sim.step() {
+                match event.kind {
+                    EventKind::Ate { .. } => eaten += 1,
+                    EventKind::Gathered {
+                        x: 8,
+                        y: 7,
+                        resource: Resource::Food,
+                        amount,
+                        ..
+                    }
+                    | EventKind::Economy {
+                        event:
+                            EconomyEvent::Harvested {
+                                x: 8,
+                                y: 7,
+                                resource: Commodity::Food,
+                                amount,
+                                ..
+                            },
+                    } => gathered += amount,
+                    _ => {}
+                }
+            }
+        }
+        let remaining = sim.tile_at(8, 7).unwrap().deposit.map_or(0, |d| d.amount);
+        assert!(
+            eaten > 0 && gathered > 0,
+            "workers must use the actual food"
+        );
+        assert_eq!(40, remaining + gathered);
+        assert_eq!(sim.tick(), 71);
+        assert!(sim
+            .residents()
+            .iter()
+            .all(|resident| resident.tribe_id == Some(1) && resident.health > 0));
+        assert!(sim.tribes()[0].economy.stock.total() > 0);
+    }
 
     #[test]
     fn numeric_inputs_do_not_wrap_or_mutate_on_invalid_values() {

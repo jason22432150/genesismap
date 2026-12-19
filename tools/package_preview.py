@@ -192,7 +192,8 @@ def main():
             "Linux：執行 ./play-genesismap.sh。\n"
             "不需要 Rust、Python、另裝 Godot 或伺服器。這是 Actions 測試包，不是正式簽署發行。"
             "請從對應的 GitHub Actions Run 下載並核對外部 SHA-256 檔。\n\n"
-            "用地圖編輯或上帝模式開啟首版情境，玩地形、部落、外交與抽象對抗。"
+            "第一次開啟先選「開始練習」。也可隨時按左上「新手教學」。\n"
+            "練習不改動原世界或存檔；結束後可用上帝模式開啟首版沙盒。"
             "預設用離線規則；不需要模型 API Key。\n",
             encoding="utf-8",
         )
@@ -226,7 +227,7 @@ def main():
                 archive.extractall(verify,filter="data")
         unpacked = verify / slug
         start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
-              ["GENESIS_SMOKE_OK","GENESIS_PLAYABLE_UI_OK"])
+              ["GENESIS_SMOKE_OK","GENESIS_PLAYABLE_UI_OK","GENESIS_TUTORIAL_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

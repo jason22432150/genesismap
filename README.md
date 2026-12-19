@@ -6,6 +6,10 @@ GenesisMap 是一款原創的奇幻文明與多 AI 自主生存沙盒。玩家�
 
 使用 Godot 3D Low Poly 正交渲染與獨立 Rust 模擬核心，目標平台 macOS、Windows、Linux。參考 MMOS 的地圖編輯玩法與俯視操作概念，不複製其專有介面、美術、素材或地圖。
 
+## 第一次玩：先從一個部落開始
+
+安裝並開啟包含教學的版本後，按側欄「新手教學」→「開始練習」。你會在獨立的 16 × 16 練習世界放置食物、前進時間，看居民採集。不需要連網或模型金鑰；離開後回到原世界，不會動到手動或自動存檔。見 [新手教學步驟](docs/BEGINNER-TUTORIAL.md)。
+
 ## 下載 P06 預覽
 
 在 [Foundation Actions](https://github.com/jason22432150/genesismap/actions/workflows/foundation.yml) 選 P06 的成功 Run，登入 GitHub 後到 Artifacts 下載對應平台。預覽件保留 14 天。外層與內層封存檔都解壓、保留結構，核對同包的 SHA-256：

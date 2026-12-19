@@ -8,6 +8,9 @@ const AIPanel = preload("res://ai_panel.gd")
 const AISmoke = preload("res://ai_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignSmoke = preload("res://campaign_smoke.gd")
+const TutorialPanel = preload("res://tutorial_panel.gd")
+const TutorialSmoke = preload("res://tutorial_smoke.gd")
+const TUTORIAL_PREFERENCES := "user://tutorial-preferences.cfg"
 const EDGE := AtlasView.EDGE
 const TERRAINS := ["Grassland", "Forest", "Mountain", "River", "Desert", "Snow", "Mana"]
 const TERRAIN_ZH := ["草地", "森林", "山脈", "河流", "沙漠", "雪地", "魔力區域"]
@@ -26,6 +29,11 @@ enum Tool { INSPECT, SELECT, PAINT, FILL, RAISE, LOWER, HEIGHT, SMOOTH, DEPOSIT 
 const INVALID := Vector2i(-1, -1)
 
 var world: Object
+var tutorial_panel: TutorialPanel
+var tutorial_active := false
+var _practice_previous := {}
+var _tutorial_notice: Label
+var tutorial_preferences_override := "" # Headless tests only.
 var chinese := true
 var atlas: AtlasView
 var sidebar: VBoxContainer
@@ -115,6 +123,8 @@ func _ready() -> void:
 	_reset_autosave_clock()
 	if "--genesis-smoke" in OS.get_cmdline_user_args():
 		call_deferred("_smoke")
+	elif DisplayServer.get_name() != "headless":
+		_maybe_show_launch_tutorial()
 
 func _tr(zh: String, en: String) -> String:
 	return zh if chinese else en
@@ -198,6 +208,11 @@ func _make_layout() -> void:
 	region_label = _label("", 15, MINT)
 	region_label.custom_minimum_size.y = 40
 	header.add_child(region_label)
+	tutorial_panel = TutorialPanel.new()
+	tutorial_panel.name = "TutorialPanel"
+	tutorial_panel.hide()
+	stage.add_child(tutorial_panel)
+	tutorial_panel.setup(self)
 	atlas = AtlasView.new()
 	atlas.name = "MapViewport"
 	atlas.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -224,12 +239,24 @@ func _build_sidebar() -> void:
 	for child in sidebar.get_children():
 		sidebar.remove_child(child)
 		child.queue_free()
-	sidebar.add_child(_label("GENESIS  /  MAP", 27, Color("#f3eddb")))
+	var title := _label("GENESIS  /  MAP", 27, Color("#f3eddb"))
+	title.name = "TutorialTitle"
+	sidebar.add_child(title)
 	var brand := _row(sidebar)
+	brand.name = "TutorialBrand"
 	var label := _label(_tr("製圖工作臺　P02", "Atlas workshop   P02"), 14, MINT)
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	brand.add_child(label)
 	brand.add_child(_button(_tr("English", "繁體中文"), _toggle_language, "Language"))
+	var beginner := _button(_tr("新手教學", "Beginner tutorial"), _open_tutorial, "BeginnerTutorial")
+	beginner.custom_minimum_size.y = 40
+	beginner.add_theme_color_override("font_color", Color("#d1f0d1"))
+	sidebar.add_child(beginner)
+	_tutorial_notice = _label(_tr("目前在獨立練習世界。\n練習不會動到正式存檔。\n右側照指示操作；隨時可離開。",
+		"You are in a separate practice world.\nPractice never touches game saves.\nFollow the guide on the right, or leave any time."), 15, MUTED)
+	_tutorial_notice.name = "TutorialNotice"
+	_tutorial_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sidebar.add_child(_tutorial_notice)
 	_section(_tr("01   模式與時間", "01   MODE AND TIME"))
 	var mode_names := ["觀察者", "地圖編輯", "上帝模式"] if chinese else ["Observer", "Map editor", "God mode"]
 	mode_select = _options(sidebar, mode_names, "Mode")
@@ -356,6 +383,7 @@ func _build_sidebar() -> void:
 	auto_note = _label(auto_notice, 12, MUTED)
 	auto_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sidebar.add_child(auto_note)
+	_set_tutorial_sidebar()
 	_update_mode_controls()
 	_update_tool(tool_select.selected)
 
@@ -379,8 +407,12 @@ func _toggle_language() -> void:
 	height_input.value = settings[10]
 	_update_tool(tool_select.selected)
 	_refresh()
+	_tutorial_sync()
 
 func _set_mode(next: int) -> void:
+	if tutorial_active and next == Mode.GOD:
+		mode_select.select(mode)
+		return
 	if not world.set_player_mode(next):
 		mode_select.select(mode)
 		return
@@ -398,8 +430,8 @@ func _set_mode(next: int) -> void:
 
 func _update_mode_controls() -> void:
 	var editor := mode == Mode.EDITOR
-	editor_panel.visible = editor
-	god_panel.visible = mode == Mode.GOD
+	editor_panel.visible = editor and not tutorial_active
+	god_panel.visible = mode == Mode.GOD and not tutorial_active
 	run_button.disabled = editor
 	step_button.disabled = editor or not paused
 	speed_select.disabled = editor
@@ -426,11 +458,11 @@ func _set_paused(value: bool) -> void:
 	_update_mode_controls()
 
 func _toggle_run() -> void:
-	if mode != Mode.EDITOR:
+	if not tutorial_active and mode != Mode.EDITOR:
 		_set_paused(not paused)
 
 func _run_tick() -> void:
-	if paused or mode == Mode.EDITOR:
+	if tutorial_active or paused or mode == Mode.EDITOR:
 		return
 	if world.advance_ticks(SPEEDS[speed_index]) <= 0:
 		_set_paused(true)
@@ -468,6 +500,8 @@ func _rotate() -> void:
 	_update_readout()
 
 func _reset() -> void:
+	if tutorial_active:
+		return
 	if mode == Mode.OBSERVER or not paused:
 		return
 	var raw := seed_input.text.strip_edges()
@@ -486,6 +520,8 @@ func _reset() -> void:
 	_update_readout()
 
 func _start_demo() -> void:
+	if tutorial_active:
+		return
 	if mode == Mode.OBSERVER or not paused or not world.begin_survival_demo():
 		return
 	_set_mode(Mode.OBSERVER)
@@ -626,6 +662,7 @@ func _refresh() -> void:
 	ai_panel.refresh()
 	campaign_panel.refresh()
 	_update_readout()
+	_tutorial_sync()
 
 func _update_readout() -> void:
 	var dimensions: Vector2i = world.map_size()
@@ -650,6 +687,11 @@ func _update_readout() -> void:
 
 func _pick(pos: Vector2i) -> void:
 	if pos == INVALID:
+		return
+	if tutorial_active:
+		selected = pos
+		follow_id = 0
+		_refresh()
 		return
 	selected = pos
 	follow_id = 0
@@ -758,6 +800,8 @@ func _redo() -> void:
 		_report_edit(world.redo_edit())
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if tutorial_active:
+		return
 	if world != null and mode == Mode.EDITOR and event is InputEventKey and event.pressed and not event.echo and event.is_command_or_control_pressed():
 		if event.keycode == KEY_Z:
 			if event.shift_pressed:
@@ -781,6 +825,8 @@ func _reset_autosave_clock() -> void:
 	auto_last_ms = Time.get_ticks_msec()
 
 func _maybe_autosave() -> void:
+	if tutorial_active:
+		return
 	var tick := int(ui_snapshot.get("tick", 0))
 	var now := Time.get_ticks_msec()
 	if not auto_enabled or tick - auto_last_tick < auto_interval_ticks or now - auto_last_ms < auto_min_ms:
@@ -792,6 +838,10 @@ func _maybe_autosave() -> void:
 	auto_note.text = auto_notice
 
 func _load_auto(previous: bool) -> void:
+	if tutorial_active:
+		message = _tr("練習不讀寫正式存檔。離開教學後再試。", "Practice does not read or write game saves. Leave the lesson first.")
+		_update_readout()
+		return
 	if not FileAccess.file_exists(_auto_path()):
 		message = _tr("沒有可讀取的自動存檔。", "No autosave to load.")
 	else:
@@ -805,11 +855,19 @@ func _load_auto(previous: bool) -> void:
 	_update_readout()
 
 func _save() -> void:
+	if tutorial_active:
+		message = _tr("練習不讀寫正式存檔。離開教學後再試。", "Practice does not read or write game saves. Leave the lesson first.")
+		_update_readout()
+		return
 	var error: String = world.write_save(_save_path())
 	message = _tr("存檔已寫入。上一份可由「上一份存檔」讀取。", "Saved. The prior revision remains available.") if error.is_empty() else error
 	_update_readout()
 
 func _load_save(previous: bool) -> void:
+	if tutorial_active:
+		message = _tr("練習不讀寫正式存檔。離開教學後再試。", "Practice does not read or write game saves. Leave the lesson first.")
+		_update_readout()
+		return
 	var error: String = world.read_save(_save_path(), previous)
 	if error.is_empty():
 		world.set_player_mode(mode)
@@ -819,12 +877,144 @@ func _load_save(previous: bool) -> void:
 		message = error
 	_update_readout()
 
+func _tutorial_preferences_path() -> String:
+	return TUTORIAL_PREFERENCES if tutorial_preferences_override.is_empty() else tutorial_preferences_override
+
+func _tutorial_welcome_seen() -> bool:
+	var preferences := ConfigFile.new()
+	return preferences.load(_tutorial_preferences_path()) == OK and bool(preferences.get_value("tutorial", "seen", false))
+
+func _maybe_show_launch_tutorial() -> void:
+	if not _tutorial_welcome_seen():
+		tutorial_panel.show_welcome()
+
+func _dismiss_tutorial_welcome() -> void:
+	var preferences := ConfigFile.new()
+	preferences.load(_tutorial_preferences_path())
+	preferences.set_value("tutorial", "seen", true)
+	# This preference contains one Boolean; no world or credential is written.
+	preferences.save(_tutorial_preferences_path())
+
+func _open_tutorial() -> void:
+	if not tutorial_active:
+		tutorial_panel.show_welcome()
+	else:
+		_tutorial_sync()
+
+func _set_tutorial_sidebar() -> void:
+	if tutorial_active:
+		for child in sidebar.get_children():
+			var control := child as Control
+			if control != null:
+				control.visible = child.name in ["TutorialTitle", "TutorialBrand", "BeginnerTutorial", "TutorialNotice"]
+	else:
+		_tutorial_notice.hide()
+
+func _tutorial_sync() -> void:
+	if tutorial_panel != null and tutorial_panel.visible:
+		tutorial_panel.sync()
+
+func _tutorial_locate(pos: Vector2i) -> void:
+	if not tutorial_active or world.tile_info(pos.x, pos.y).is_empty():
+		return
+	region = Vector2i.ZERO
+	selection = Rect2i()
+	_pick(pos)
+
+func _tutorial_switch_mode(next: int) -> void:
+	if tutorial_active and next in [Mode.OBSERVER, Mode.EDITOR]:
+		_set_mode(next)
+
+func _enter_tutorial() -> bool:
+	if tutorial_active:
+		return false
+	var practice: Object = ClassDB.instantiate("GenesisWorld")
+	if practice == null or not practice.begin_tutorial():
+		return false
+	_practice_previous = {
+		"world": world, "mode": mode, "region": region, "selected": selected,
+		"selection": selection, "follow": follow_id, "turn": atlas.turn,
+		"zoom": atlas.zoom, "grid": atlas.show_grid, "speed": speed_index,
+		"auto_notice": auto_notice, "auto_tick": auto_last_tick, "auto_ms": auto_last_ms,
+		"tools": [tool_select.selected, terrain_select.selected, resource_select.selected,
+			species_select.selected, radius_input.value, elevation_input.value, amount_input.value,
+			density_input.value, seed_input.text, width_input.value, height_input.value],
+	}
+	_set_paused(true)
+	tutorial_active = true
+	world = practice
+	mode = Mode.EDITOR
+	world.set_player_mode(mode)
+	region = Vector2i.ZERO
+	selected = INVALID
+	selection = Rect2i()
+	drag_start = INVALID
+	follow_id = 0
+	speed_index = 0
+	atlas.turn = 0
+	atlas.zoom = 26.0
+	atlas.show_grid = true
+	atlas._pose()
+	_build_sidebar()
+	message = ""
+	_refresh()
+	_sync_world_fields()
+	_dismiss_tutorial_welcome()
+	return true
+
+func _leave_tutorial() -> void:
+	if not tutorial_active:
+		return
+	timeline.stop()
+	paused = true
+	tutorial_active = false
+	world = _practice_previous.world
+	mode = _practice_previous.mode
+	region = _practice_previous.region
+	selected = _practice_previous.selected
+	selection = _practice_previous.selection
+	drag_start = INVALID
+	follow_id = _practice_previous.follow
+	speed_index = _practice_previous.speed
+	atlas.turn = _practice_previous.turn
+	atlas.zoom = _practice_previous.zoom
+	atlas.show_grid = _practice_previous.grid
+	atlas._pose()
+	auto_notice = _practice_previous.auto_notice
+	auto_last_tick = _practice_previous.auto_tick
+	auto_last_ms = _practice_previous.auto_ms
+	var tools: Array = _practice_previous.tools
+	_practice_previous.clear()
+	_build_sidebar()
+	tool_select.select(tools[0])
+	terrain_select.select(tools[1])
+	resource_select.select(tools[2])
+	species_select.select(tools[3])
+	radius_input.value = tools[4]
+	elevation_input.value = tools[5]
+	amount_input.value = tools[6]
+	density_input.value = tools[7]
+	seed_input.text = tools[8]
+	width_input.value = tools[9]
+	height_input.value = tools[10]
+	_update_tool(tool_select.selected)
+	message = _tr("已回到原本的世界，遊戲暫停中。", "Back in your original world. The game is paused.")
+	tutorial_panel.hide()
+	_refresh()
+
 func _smoke() -> void:
 	# The headless display defaults to 64×64; match the interactive viewport.
 	get_tree().root.size = Vector2i(1120, 720)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	archive_override = ProjectSettings.globalize_path("user://smoke-%s-%s.sqlite3" % [OS.get_process_id(), Time.get_ticks_usec()])
+	tutorial_preferences_override = archive_override + ".tutorial.cfg"
+	_maybe_show_launch_tutorial()
+	if not tutorial_panel.visible:
+		push_error("GENESIS_SMOKE_FAIL: beginner welcome missing on a fresh launch")
+		get_tree().quit(1)
+		return
+	tutorial_panel.hide()
 	var failure: String = await Smoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.survival(self)
@@ -834,6 +1024,10 @@ func _smoke() -> void:
 		failure = await AISmoke.exercise(self)
 	if failure.is_empty():
 		failure = await CampaignSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await TutorialSmoke.exercise(self)
+	if FileAccess.file_exists(tutorial_preferences_override):
+		DirAccess.remove_absolute(tutorial_preferences_override)
 	for archive in [archive_override, _auto_path()]:
 		for suffix in ["", "-wal", "-shm", "-journal"]:
 			if FileAccess.file_exists(archive + suffix):
