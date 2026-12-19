@@ -2,11 +2,13 @@ extends Control
 ## A north-up, single-texture view of the native terrain, with no per-tile nodes.
 signal focused(tile: Vector2i)
 signal detail_requested(tile: Vector2i)
+signal context_requested(tile: Vector2i, viewport_position: Vector2)
 
 const INVALID := Vector2i(-1, -1)
 const SIDE_PAD := 18.0
 const TOP_PAD := 27.0
 const BOTTOM_PAD := 27.0
+const CONTEXT_THRESHOLD := 5.0
 var chinese := true:
 	set(value):
 		if chinese != value:
@@ -24,6 +26,10 @@ var _source: Object
 var _revision := -1
 var _camps: Array[Vector2i] = []
 var _occupied := false
+var _right_start := Vector2.ZERO
+var _right_down := false
+var _right_moved := false
+var _right_serial := 0
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -31,6 +37,9 @@ func _ready() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	mouse_exited.connect(_clear_hover)
+	visibility_changed.connect(func() -> void:
+		if not is_visible_in_tree():
+			_right_down = false)
 
 func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array) -> void:
 	if world == null:
@@ -149,6 +158,17 @@ func _draw() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_RESIZED:
 		queue_redraw()
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_right_down = false
+
+func _input(event: InputEvent) -> void:
+	if _right_down and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and not event.pressed:
+		# If another Control receives the release first, don't keep a stale gesture.
+		_cancel_right_release.call_deferred(_right_serial)
+
+func _cancel_right_release(serial: int) -> void:
+	if serial == _right_serial:
+		_right_down = false
 
 func _clear_hover() -> void:
 	if hovered != INVALID:
@@ -157,15 +177,32 @@ func _clear_hover() -> void:
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
+		if _right_down and event.position.distance_to(_right_start) >= CONTEXT_THRESHOLD:
+			_right_moved = true
 		var current := screen_to_tile(event.position)
 		if current != hovered:
 			hovered = current
 			queue_redraw()
 		return
-	if not (event is InputEventMouseButton) or not event.pressed:
+	if not (event is InputEventMouseButton):
 		return
 	var tile := screen_to_tile(event.position)
-	if tile == INVALID:
+	if event.button_index == MOUSE_BUTTON_RIGHT:
+		if event.pressed:
+			if tile == INVALID:
+				return
+			_right_down = true
+			_right_moved = false
+			_right_start = event.position
+			_right_serial += 1
+		else:
+			var click: bool = _right_down and not _right_moved and event.position.distance_to(_right_start) < CONTEXT_THRESHOLD
+			_right_down = false
+			if click and tile != INVALID:
+				context_requested.emit(tile, get_global_transform_with_canvas() * event.position)
+		accept_event()
+		return
+	if not event.pressed or tile == INVALID:
 		return
 	if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 		detail_requested.emit(tile)

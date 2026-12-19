@@ -6,6 +6,7 @@ signal picked(pos: Vector2i)
 signal dragged(pos: Vector2i)
 signal released(pos: Vector2i)
 signal panned()
+signal context_requested(tile: Vector2i, viewport_position: Vector2)
 
 const ResidentLayer = preload("res://resident_layer.gd")
 
@@ -779,12 +780,16 @@ func _gui_input(event: InputEvent) -> void:
 					picked.emit(at_screen(event.position))
 			elif not event.pressed and button == _pointer:
 				var at := at_screen(event.position)
+				var right_click: bool = button == MOUSE_BUTTON_RIGHT and not _moved and event.position.distance_to(_start) < PAN_THRESHOLD
 				if button == MOUSE_BUTTON_LEFT and not _moved:
 					if _pointer_is_pan:
 						picked.emit(at)
 					released.emit(at)
 				_pointer = 0
 				_moved = false
+				if right_click and _in_map(at):
+					# Reset the pan gesture before a popup takes focus.
+					context_requested.emit(at, get_global_transform_with_canvas() * event.position)
 		else:
 			return
 		accept_event()
