@@ -19,6 +19,8 @@ pub enum Activity {
     Eating,
     Resting,
     Working,
+    Fighting,
+    Withdrawing,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -27,6 +29,7 @@ pub enum DeathCause {
     Starvation,
     Exhaustion,
     OldAge,
+    Combat,
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +94,7 @@ impl Resident {
             activity: Activity::Idle,
             nav: Navigation::default(),
             tribe_id: None,
+            combat_duty: crate::CombatDuty::default(),
         }
     }
 

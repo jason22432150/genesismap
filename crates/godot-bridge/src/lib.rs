@@ -3,9 +3,10 @@ mod ai_runtime;
 
 use ai_runtime::AiRuntime;
 use genesis_core::{
-    Building, Capability, Command, Commodity, Deposit, EditArea, EditOperation, EditOutcome, Event,
-    MapEdit, NationPolicy, Rect, Resource, Role, Simulation, Snapshot, Species, Terrain, Tile,
-    TribeAction, CHUNK_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT, MAX_ELEVATION, MIN_ELEVATION,
+    Building, Capability, Command, Commodity, Deposit, DiplomaticAction, DiplomaticKind, EditArea,
+    EditOperation, EditOutcome, Event, MapEdit, NationPolicy, Rect, Resource, Role, Simulation,
+    Snapshot, Species, Terrain, Tile, TribeAction, CHUNK_SIDE, MAX_BRUSH_RADIUS,
+    MAX_DEPOSIT_AMOUNT, MAX_ELEVATION, MIN_ELEVATION,
 };
 use genesis_storage::Slot;
 use godot::prelude::*;
@@ -23,6 +24,7 @@ struct GenesisWorld {
     sim: Simulation,
     mode: Role,
     recent: VecDeque<Event>,
+    recent_control: VecDeque<Event>,
     ai: AiRuntime,
     base: Base<RefCounted>,
 }
@@ -34,6 +36,7 @@ impl IRefCounted for GenesisWorld {
             sim: Simulation::new(0),
             mode: Role::Editor,
             recent: VecDeque::new(),
+            recent_control: VecDeque::new(),
             ai: AiRuntime::new(),
             base,
         }
@@ -42,6 +45,7 @@ impl IRefCounted for GenesisWorld {
 
 const MAX_ADVANCE: i64 = 100;
 const RECENT_EVENTS: usize = 32;
+const RESERVED_CONTROL_EVENTS: usize = 8;
 
 fn species(code: i64) -> Option<Species> {
     [Species::Human, Species::Elf, Species::Dwarf, Species::Orc]
@@ -94,7 +98,17 @@ fn survival_demo() -> Option<Simulation> {
 
 /// Starter world for comparing two local tribes without editing an archive.
 fn tribal_demo() -> Option<Simulation> {
-    let mut sim = Simulation::with_dimensions(42, 64, 64).ok()?;
+    realm_demo(false)
+}
+
+fn playable_demo() -> Option<Simulation> {
+    realm_demo(true)
+}
+
+fn realm_demo(playable: bool) -> Option<Simulation> {
+    let size = if playable { 512 } else { 64 };
+    let second = if playable { 13 } else { 26 };
+    let mut sim = Simulation::with_dimensions(42, size, size).ok()?;
     let patch = EditArea::Rectangle(Rect {
         x0: 2,
         y0: 2,
@@ -111,7 +125,7 @@ fn tribal_demo() -> Option<Simulation> {
         })
         .ok()?;
     }
-    for (home_x, home_y) in [(6, 7), (26, 7)] {
+    for (home_x, home_y) in [(6, 7), (second, 7)] {
         for (x, y, resource) in [
             (home_x - 1, home_y, Resource::Wood),
             (home_x + 1, home_y, Resource::Stone),
@@ -130,7 +144,7 @@ fn tribal_demo() -> Option<Simulation> {
             .ok()?;
         }
     }
-    for (species, x, y) in [(Species::Human, 6, 7), (Species::Elf, 26, 7)] {
+    for (species, x, y) in [(Species::Human, 6, 7), (Species::Elf, second, 7)] {
         sim.queue(Command::FoundTribe {
             species,
             count: 20,
@@ -138,6 +152,10 @@ fn tribal_demo() -> Option<Simulation> {
             y,
         })
         .ok()?;
+    }
+    if playable {
+        sim.queue(Command::SetCombatEnabled { enabled: true })
+            .ok()?;
     }
     sim.step();
     if sim.tribes().len() != 2 || sim.population() != 40 {
@@ -320,6 +338,7 @@ impl GenesisWorld {
     fn replace_world(&mut self, sim: Simulation) {
         self.sim = sim;
         self.recent.clear();
+        self.recent_control.clear();
         self.ai.clear_world();
     }
 
@@ -327,10 +346,32 @@ impl GenesisWorld {
         let events = self.sim.step();
         self.ai.tick(&mut self.sim, &events);
         let n = events.len();
-        self.recent
-            .extend(events.into_iter().skip(n.saturating_sub(RECENT_EVENTS)));
-        while self.recent.len() > RECENT_EVENTS {
-            self.recent.pop_front();
+        for event in events {
+            use genesis_core::{CombatEvent, EventKind};
+            match event.kind {
+                EventKind::Moved { .. }
+                | EventKind::Gathered { .. }
+                | EventKind::Ate { .. }
+                | EventKind::Rested { .. }
+                | EventKind::Combat {
+                    event: CombatEvent::Approached { .. },
+                } => {}
+                EventKind::Diplomacy { .. }
+                | EventKind::Combat {
+                    event: CombatEvent::GuardAssigned { .. } | CombatEvent::Enabled { .. },
+                } => {
+                    self.recent_control.push_back(event);
+                    if self.recent_control.len() > RESERVED_CONTROL_EVENTS {
+                        self.recent_control.pop_front();
+                    }
+                }
+                _ => {
+                    self.recent.push_back(event);
+                    if self.recent.len() > RECENT_EVENTS - RESERVED_CONTROL_EVENTS {
+                        self.recent.pop_front();
+                    }
+                }
+            }
         }
         n
     }
@@ -391,6 +432,74 @@ impl GenesisWorld {
         };
         self.replace_world(sim);
         true
+    }
+
+    #[func]
+    fn begin_playable_demo(&mut self) -> bool {
+        if !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let Some(sim) = playable_demo() else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn queue_diplomacy(&mut self, actor: i64, target: i64, code: i64) -> bool {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let (Ok(actor), Ok(target)) = (u64::try_from(actor), u64::try_from(target)) else {
+            return false;
+        };
+        if actor == 0 || target == 0 || actor == target {
+            return false;
+        }
+        let kind = match code {
+            0 => DiplomaticKind::Pact,
+            1 => DiplomaticKind::DeclareWar,
+            2 => DiplomaticKind::Betray,
+            3 => DiplomaticKind::Peace,
+            _ => return false,
+        };
+        self.sim
+            .queue(Command::Diplomacy {
+                action: DiplomaticAction {
+                    actor,
+                    target,
+                    kind,
+                },
+            })
+            .is_ok()
+    }
+
+    #[func]
+    fn set_combat_enabled(&mut self, enabled: bool) -> bool {
+        self.mode.allows(Capability::ManageTribes)
+            && self
+                .sim
+                .queue(Command::SetCombatEnabled { enabled })
+                .is_ok()
+    }
+
+    #[func]
+    fn set_guard(&mut self, id: i64, enabled: bool) -> bool {
+        if !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let Ok(resident_id) = u64::try_from(id) else {
+            return false;
+        };
+        resident_id != 0
+            && self
+                .sim
+                .queue(Command::SetGuard {
+                    resident_id,
+                    enabled,
+                })
+                .is_ok()
     }
 
     #[func]
@@ -636,9 +745,10 @@ impl GenesisWorld {
     #[func]
     fn last_events_json(&self) -> GString {
         // Public play events show outcomes, not rejected private proposals.
-        let visible: Vec<_> = self
+        let mut visible: Vec<_> = self
             .recent
             .iter()
+            .chain(self.recent_control.iter())
             .filter(|event| match &event.kind {
                 genesis_core::EventKind::ModelResolved { .. } => false,
                 genesis_core::EventKind::Economy {
@@ -647,6 +757,7 @@ impl GenesisWorld {
                 _ => true,
             })
             .collect();
+        visible.sort_by_key(|event| event.tick);
         serde_json::to_string(&visible)
             .map(|s| GString::from(s.as_str()))
             .unwrap_or_default()
@@ -689,7 +800,7 @@ impl GenesisWorld {
                 serde_json::json!({
                     "id":r.id, "tribe_id":r.tribe_id, "species":r.species, "x":r.x, "y":r.y,
                     "age_ticks":r.age_ticks, "hunger":r.hunger, "energy":r.energy,
-                    "health":r.health, "activity":r.activity,
+                    "health":r.health, "activity":r.activity, "combat_duty":r.combat_duty,
                 })
             })
             .collect();
@@ -700,6 +811,8 @@ impl GenesisWorld {
             "height": self.sim.height(),
             "residents": residents,
             "tribes": tribes,
+            "relations": self.sim.relations(),
+            "combat_enabled": self.sim.combat_enabled(),
         });
         GString::from(view.to_string().as_str())
     }

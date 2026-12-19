@@ -6,6 +6,8 @@ const TribePanel = preload("res://tribe_panel.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
 const AISmoke = preload("res://ai_smoke.gd")
+const CampaignPanel = preload("res://campaign_panel.gd")
+const CampaignSmoke = preload("res://campaign_smoke.gd")
 const EDGE := AtlasView.EDGE
 const TERRAINS := ["Grassland", "Forest", "Mountain", "River", "Desert", "Snow", "Mana"]
 const TERRAIN_ZH := ["草地", "森林", "山脈", "河流", "沙漠", "雪地", "魔力區域"]
@@ -40,6 +42,15 @@ var step_button: Button
 var timeline: Timer
 var tribes_panel: TribePanel
 var ai_panel: AIPanel
+var campaign_panel: CampaignPanel
+var guard_button: CheckButton
+var auto_enabled := true
+var auto_interval_ticks := 300
+var auto_min_ms := 20000
+var auto_last_tick := 0
+var auto_last_ms := 0
+var auto_note: Label
+var auto_notice := ""
 var mode := Mode.OBSERVER
 var paused := true
 var speed_index := 0
@@ -97,10 +108,11 @@ func _ready() -> void:
 			ai_panel.refresh())
 	add_child(ai_poll)
 	_make_layout()
-	message = _tr("選擇「地圖編輯」後可開啟生存示範，也可直接讀取存檔。",
-		"Select Map editor to load the survival demo, or open a saved world.")
+	message = _tr("切到上帝模式可開啟首版沙盒；切到地圖編輯可建立自己的世界。",
+		"Switch to God mode to start the playable sandbox, or Map editor to create your own world.")
 	_refresh()
 	_sync_world_fields()
+	_reset_autosave_clock()
 	if "--genesis-smoke" in OS.get_cmdline_user_args():
 		call_deferred("_smoke")
 
@@ -231,18 +243,27 @@ func _build_sidebar() -> void:
 	speed_select = _options(time_panel, ["1×", "2×", "4×", "8×"], "Speed")
 	speed_select.select(speed_index)
 	speed_select.item_selected.connect(func(next: int) -> void: speed_index = next)
+	campaign_panel = CampaignPanel.new()
+	campaign_panel.name = "CampaignPanel"
+	sidebar.add_child(campaign_panel)
+	campaign_panel.setup(self)
 	var probe := HBoxContainer.new()
 	probe.name = "GodActions"
 	god_panel = probe
 	sidebar.add_child(probe)
 	species_select = _options(probe, SPECIES_ZH if chinese else SPECIES, "Species")
 	probe.add_child(_button(_tr("新增居民", "Spawn"), _spawn, "Spawn"))
-	_section(_tr("02   居民追蹤", "02   FOLLOW RESIDENT"))
+	_section(_tr("03   居民追蹤", "03   FOLLOW RESIDENT"))
 	resident_select = _options(sidebar, [_tr("不追蹤", "No follow")], "Follow")
 	resident_select.item_selected.connect(_follow_choice)
 	resident_details = _label("", 13, MUTED)
 	resident_details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sidebar.add_child(resident_details)
+	guard_button = CheckButton.new()
+	guard_button.name = "GuardDuty"
+	guard_button.text = _tr("將追蹤居民設為守衛", "Assign followed resident as guard")
+	guard_button.toggled.connect(_set_guard)
+	sidebar.add_child(guard_button)
 	resident_ids.clear()
 	tribes_panel = TribePanel.new()
 	tribes_panel.name = "TribesPanel"
@@ -255,7 +276,7 @@ func _build_sidebar() -> void:
 	editor_panel = VBoxContainer.new()
 	sidebar.add_child(editor_panel)
 	editor_panel.add_child(HSeparator.new())
-	editor_panel.add_child(_label(_tr("05   地圖工具", "05   MAP TOOLS"), 12, MINT))
+	editor_panel.add_child(_label(_tr("06   地圖工具", "06   MAP TOOLS"), 12, MINT))
 	tool_select = _options(editor_panel, TOOL_ZH if chinese else TOOLS, "Tool")
 	tool_select.item_selected.connect(_update_tool)
 	controls = VBoxContainer.new()
@@ -282,7 +303,7 @@ func _build_sidebar() -> void:
 	var history := _row(editor_panel)
 	history.add_child(_button(_tr("復原", "Undo"), _undo, "Undo"))
 	history.add_child(_button(_tr("重做", "Redo"), _redo, "Redo"))
-	_section(_tr("06   投影與移動", "06   CAMERA"))
+	_section(_tr("07   投影與移動", "07   CAMERA"))
 	var nav := _row(sidebar)
 	for pair in [["←", Vector2i.LEFT], ["↑", Vector2i.UP], ["↓", Vector2i.DOWN], ["→", Vector2i.RIGHT]]:
 		nav.add_child(_button(pair[0], _pan.bind(pair[1])))
@@ -298,7 +319,7 @@ func _build_sidebar() -> void:
 		atlas.show_grid = show_lines
 		atlas.redraw_overlay())
 	lens.add_child(grid)
-	_section(_tr("07   世界與存檔", "07   WORLD AND ARCHIVE"))
+	_section(_tr("08   世界與存檔", "08   WORLD AND ARCHIVE"))
 	state_label = _label("", 15)
 	sidebar.add_child(state_label)
 	var seed_row := _row(sidebar)
@@ -321,6 +342,20 @@ func _build_sidebar() -> void:
 	slots.add_child(_button(_tr("儲存", "Save"), _save, "Save"))
 	slots.add_child(_button(_tr("讀取", "Load"), _load_save.bind(false), "Load"))
 	slots.add_child(_button(_tr("上一份存檔", "Previous save"), _load_save.bind(true), "Previous"))
+	var auto := CheckButton.new()
+	auto.name = "AutosaveEnabled"
+	auto.text = _tr("自動存檔（獨立欄位）", "Autosave (separate slot)")
+	auto.button_pressed = auto_enabled
+	auto.toggled.connect(func(value: bool) -> void:
+		auto_enabled = value
+		_reset_autosave_clock())
+	sidebar.add_child(auto)
+	var autoslots := _row(sidebar)
+	autoslots.add_child(_button(_tr("讀取自動存檔", "Load autosave"), _load_auto.bind(false), "AutoLoad"))
+	autoslots.add_child(_button(_tr("上一份自動檔", "Previous auto"), _load_auto.bind(true), "AutoPrevious"))
+	auto_note = _label(auto_notice, 12, MUTED)
+	auto_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sidebar.add_child(auto_note)
 	_update_mode_controls()
 	_update_tool(tool_select.selected)
 
@@ -379,6 +414,8 @@ func _update_mode_controls() -> void:
 		tribes_panel.demo.disabled = mode == Mode.OBSERVER or not paused
 	if ai_panel != null:
 		ai_panel.refresh_controls()
+	if campaign_panel != null:
+		campaign_panel.scenario.disabled = mode == Mode.OBSERVER or not paused
 
 func _set_paused(value: bool) -> void:
 	paused = value
@@ -399,6 +436,7 @@ func _run_tick() -> void:
 		_set_paused(true)
 		message = _tr("無法繼續步進。", "Could not advance the simulation.")
 	_refresh()
+	_maybe_autosave()
 
 func _update_tool(index: int) -> void:
 	terrain_row.visible = index == Tool.PAINT or index == Tool.FILL
@@ -459,6 +497,8 @@ func _start_demo() -> void:
 func _after_world_change() -> void:
 	_set_paused(true)
 	tribes_panel.reset_roster()
+	campaign_panel.reset_state()
+	_reset_autosave_clock()
 	resident_ids.clear()
 	resident_select.clear()
 	resident_select.add_item(_tr("不追蹤", "No follow"))
@@ -470,12 +510,14 @@ func _after_world_change() -> void:
 	_update_tool(tool_select.selected)
 	_refresh()
 	_sync_world_fields()
+	_reset_autosave_clock()
 
 func _step() -> void:
 	if mode == Mode.EDITOR or not paused:
 		return
 	world.advance_ticks(1)
 	_refresh()
+	_maybe_autosave()
 
 func _spawn() -> void:
 	if mode != Mode.GOD:
@@ -509,6 +551,18 @@ func _spawn() -> void:
 	message = _tr("已處理新增指令，請查看居民清單。", "Spawn command processed; check the resident list.")
 	_refresh()
 
+func _set_guard(enabled: bool) -> void:
+	if mode != Mode.GOD or follow_id <= 0:
+		return
+	if not world.set_guard(follow_id, enabled):
+		message = _tr("未排入：守衛須為部落成員。", "Not queued: guards must belong to a tribe.")
+	elif paused:
+		_step()
+		message = _tr("核心已處理守衛指令，請查看居民職責。", "Guard order processed. Check resident duty.")
+	else:
+		message = _tr("守衛指令已排入下一 Tick。", "Guard order queued for the next tick.")
+	_refresh()
+
 func _follow_choice(index: int) -> void:
 	follow_id = resident_ids[index - 1] if index > 0 and index <= resident_ids.size() else 0
 	_refresh()
@@ -527,6 +581,9 @@ func _refresh_people() -> void:
 		resident_select.add_item(_tr("不追蹤", "No follow"))
 		for person: Dictionary in ui_snapshot.residents:
 			resident_select.add_item("#%d · %s" % [int(person.id), _species_name(str(person.species))])
+	guard_button.visible = mode == Mode.GOD
+	guard_button.disabled = followed.is_empty() or followed.get("tribe_id") == null
+	guard_button.set_pressed_no_signal(not followed.is_empty() and followed.get("combat_duty") == "guard")
 	if followed.is_empty():
 		if follow_id != 0:
 			message = _tr("追蹤對象已離開世界。", "That resident is no longer in this world.")
@@ -543,6 +600,7 @@ func _refresh_people() -> void:
 		resident_details.text = format % [follow_id, _species_name(str(followed.species)), p.x, p.y,
 			_activity_name(str(followed.get("activity","idle"))), followed.age_ticks, followed.hunger,
 			followed.energy, followed.health]
+		resident_details.text += "\n" + (_tr("職責：守衛", "Duty: guard") if followed.get("combat_duty") == "guard" else _tr("職責：平民", "Duty: civilian"))
 	atlas.focused_id = follow_id
 
 func _activity_name(raw: String) -> String:
@@ -566,6 +624,7 @@ func _refresh() -> void:
 	atlas.redraw(world, region, ui_snapshot.residents, tribes)
 	tribes_panel.redraw(tribes)
 	ai_panel.refresh()
+	campaign_panel.refresh()
 	_update_readout()
 
 func _update_readout() -> void:
@@ -712,6 +771,39 @@ func _save_path() -> String:
 		return archive_override
 	return ProjectSettings.globalize_path("user://world.sqlite3")
 
+func _auto_path() -> String:
+	if not archive_override.is_empty():
+		return archive_override + ".auto.sqlite3"
+	return ProjectSettings.globalize_path("user://world-auto.sqlite3")
+
+func _reset_autosave_clock() -> void:
+	auto_last_tick = int(ui_snapshot.get("tick", 0))
+	auto_last_ms = Time.get_ticks_msec()
+
+func _maybe_autosave() -> void:
+	var tick := int(ui_snapshot.get("tick", 0))
+	var now := Time.get_ticks_msec()
+	if not auto_enabled or tick - auto_last_tick < auto_interval_ticks or now - auto_last_ms < auto_min_ms:
+		return
+	auto_last_tick = tick
+	auto_last_ms = now
+	var error: String = world.write_save(_auto_path())
+	auto_notice = (_tr("已自動存檔 · Tick %d", "Autosaved · Tick %d") % tick) if error.is_empty() else _tr("自動存檔失敗，手動存檔不受影響。", "Autosave failed. The manual slot is unchanged.")
+	auto_note.text = auto_notice
+
+func _load_auto(previous: bool) -> void:
+	if not FileAccess.file_exists(_auto_path()):
+		message = _tr("沒有可讀取的自動存檔。", "No autosave to load.")
+	else:
+		var error: String = world.read_save(_auto_path(), previous)
+		if error.is_empty():
+			world.set_player_mode(mode)
+			_after_world_change()
+			message = _tr("自動存檔已載入。", "Autosave loaded.")
+		else:
+			message = _tr("這份自動存檔無法讀取，手動存檔不受影響。", "Could not read that autosave. The manual slot is unchanged.")
+	_update_readout()
+
 func _save() -> void:
 	var error: String = world.write_save(_save_path())
 	message = _tr("存檔已寫入。上一份可由「上一份存檔」讀取。", "Saved. The prior revision remains available.") if error.is_empty() else error
@@ -740,9 +832,12 @@ func _smoke() -> void:
 		failure = await TribeSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await AISmoke.exercise(self)
-	for suffix in ["", "-wal", "-shm", "-journal"]:
-		if FileAccess.file_exists(archive_override + suffix):
-			DirAccess.remove_absolute(archive_override + suffix)
+	if failure.is_empty():
+		failure = await CampaignSmoke.exercise(self)
+	for archive in [archive_override, _auto_path()]:
+		for suffix in ["", "-wal", "-shm", "-journal"]:
+			if FileAccess.file_exists(archive + suffix):
+				DirAccess.remove_absolute(archive + suffix)
 	if not failure.is_empty():
 		push_error("GENESIS_SMOKE_FAIL: " + failure)
 		get_tree().quit(1)

@@ -44,7 +44,7 @@ var camps: Array = []
 func setup(owner_app: Control) -> void:
 	app = owner_app
 	add_child(HSeparator.new())
-	add_child(app._label(app._tr("03   部落與國家", "03   TRIBES AND NATIONS"), 12, app.MINT))
+	add_child(app._label(app._tr("04   部落與國家", "04   TRIBES AND NATIONS"), 12, app.MINT))
 	var choose: HBoxContainer = app._row(self)
 	roster = app._options(choose, [], "TribeRoster")
 	roster.item_selected.connect(_select)

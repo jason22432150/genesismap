@@ -1,10 +1,20 @@
 # GenesisMap
 
-> P05 多 AI 原型｜含地圖、生存和部落經濟，不是 P06 首次可遊玩版｜MIT
+> P06 首次可玩預覽｜尚未正式發行｜MIT
 
 GenesisMap 是一款原創的奇幻文明與多 AI 自主生存沙盒。玩家建立世界，讓不同模型控制部落與重要人物，在共同規則下生存、繁衍、建國、結盟、背叛及戰鬥。
 
 使用 Godot 3D Low Poly 正交渲染與獨立 Rust 模擬核心，目標平台 macOS、Windows、Linux。參考 MMOS 的地圖編輯玩法與俯視操作概念，不複製其專有介面、美術、素材或地圖。
+
+## 下載 P06 預覽
+
+在 [Foundation Actions](https://github.com/jason22432150/genesismap/actions/workflows/foundation.yml) 選 P06 的成功 Run，登入 GitHub 後到 Artifacts 下載對應平台。預覽件保留 14 天。外層與內層封存檔都解壓、保留結構，核對同包的 SHA-256：
+
+- Windows x64：開啟 Play-GenesisMap.cmd
+- macOS Apple Silicon／Intel：下載相應版本，執行 Play-GenesisMap.command
+- Linux x64：執行 ./play-genesismap.sh
+
+這是含同版 Godot 與平台原生模組的試玩包；不需另裝 Godot、Rust、Python 或伺服器，但不是簽署發行或正式 Release。見 [P06 試玩和實機驗收](docs/P06-PREVIEW.md)。
 
 ## 先跑原型
 
@@ -46,7 +56,7 @@ Windows 的 Python 啟動器可將 `python3` 換成 `py -3`。首次建置會下
 
 儲存世界資料時仍由 Rust 作為唯一依據，Godot 顯示的是其投影。P01 建立的世界可在 P02 開啟；P02 儲存後使用新版世界格式，**不要用 P01 開啟新版存檔**。若要在兩分支間往返，先另存系統層級的備份。
 
-這不是 P06 首次可玩版：已有本機人物生存、部落經濟及可選外部模型；沒有外交和戰鬥；也沒有驗證 1080p/60 FPS。P02 的尺寸、筆刷與歷史限制是原型的可更改安全界限，不是最終規格，詳見 [P02 使用及驗收紀錄](docs/P02-MAP-EDITOR.md)。
+這是 P06 首次可玩預覽：有本機生存、部落經濟、可選模型、外交與抽象方格對抗；也沒有驗證 1080p/60 FPS。P02 的尺寸、筆刷與歷史限制是原型的可更改安全界限，不是最終規格，詳見 [P02 使用及驗收紀錄](docs/P02-MAP-EDITOR.md)。
 
 ## 規劃文件
 

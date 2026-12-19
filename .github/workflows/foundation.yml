@@ -40,6 +40,20 @@ jobs:
       - run: cargo test --locked --workspace
       - name: Measure 512 × 512 chunk traversal (not rendering FPS)
         run: cargo test --locked --release -p genesis-core --test map_editor measure_streamed_512_square_map -- --ignored --nocapture
+      - name: Measure populated 512 × 512 fixed-tick workload (not GPU FPS)
+        run: cargo test --locked --release -p genesis-core --test playable_perf measure_playable_tick_workload -- --ignored --nocapture
       - run: cargo run --locked -p genesis-core -- --seed 42 --ticks 12
       - name: Build bridge and exercise the actual Godot entry
         run: python tools/run_client.py --fetch-engine --smoke
+
+      - name: Assemble native preview and boot the unpacked artifact
+        run: python tools/package_preview.py --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GenesisMap-preview-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,229 @@
+"""Build a self-contained native preview, smoke-test an unpacked copy, and print its checksum."""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from run_client import CLIENT, HOSTS, RELEASE, ROOT, fetch_engine
+
+LICENSES = {
+    "LICENSE.txt": "b0435e3b3e4e55238f05f4b306f30524a1b2e20147810d436eaa554fa6855c80",
+    "COPYRIGHT.txt": "54345b2362747231e34b138b191914b852d44f15443acff17f04a76d86a5c584",
+}
+PLATFORMS = {
+    "x86_64-unknown-linux-gnu": ("Linux", "linux-x64"),
+    "x86_64-pc-windows-msvc": ("Windows", "windows-x64"),
+    "aarch64-apple-darwin": ("Darwin", "macos-arm64"),
+    "x86_64-apple-darwin": ("Darwin", "macos-x64"),
+}
+
+
+def process(args, cwd=ROOT):
+    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def add_credits(folder, metadata):
+    out = folder / "licenses"
+    out.mkdir()
+    shutil.copy2(ROOT / "LICENSE", out / "GenesisMap.txt")
+    for name, digest in LICENSES.items():
+        target = out / ("Godot-" + name)
+        url = f"https://raw.githubusercontent.com/godotengine/godot/{RELEASE}/{name}"
+        urllib.request.urlretrieve(url, target)
+        if sha256(target) != digest:
+            raise RuntimeError(f"Godot {name} checksum mismatch")
+    records = []
+    for package in metadata["packages"]:
+        if package["source"] is None:
+            continue
+        name, version = package["name"], package["version"]
+        root = Path(package["manifest_path"]).parent
+        licenses = []
+        candidates = set(
+            p for p in root.iterdir() if p.is_file()
+            and p.name.upper().startswith(("LICENSE", "LICENCE", "NOTICE", "COPYING"))
+        )
+        if package.get("license_file"):
+            path = (root / package["license_file"]).resolve()
+            if root.resolve() in path.parents and path.is_file():
+                candidates.add(path)
+        for source in sorted(candidates):
+            filename = f"{name}-{version}-{source.name}"
+            shutil.copy2(source, out / filename)
+            licenses.append(filename)
+        records.append({
+            "name": name, "version": version,
+            "license": package.get("license"),
+            "license_files": licenses,
+            "registry_source": f"https://crates.io/crates/{name}/{version}",
+        })
+    (out / "rust-licenses.json").write_text(
+        json.dumps(records, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def safe_env(temp):
+    env = os.environ.copy()
+    for name in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA"):
+        env[name] = str(temp)
+    temp.mkdir(exist_ok=True)
+    return env
+
+
+def engine_location(root, host):
+    if host == "Darwin":
+        return root / "engine/Godot.app/Contents/MacOS/Godot"
+    return root / "engine" / ("Godot.exe" if host == "Windows" else "godot")
+
+
+def install_launchers(root, host):
+    if host == "Windows":
+        (root / "Play-GenesisMap.cmd").write_text(
+            '@echo off\r\n"%~dp0engine\\Godot.exe" --path "%~dp0game" %*\r\n',
+            encoding="ascii", newline="",
+        )
+    else:
+        cli = root / ("Play-GenesisMap.command" if host == "Darwin" else "play-genesismap.sh")
+        engine = engine_location(root, host).relative_to(root).as_posix()
+        cli.write_text(
+            '#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec "./' + engine + '" --path "./game" "$@"\n',
+            encoding="ascii", newline="\n",
+        )
+        cli.chmod(0o755)
+
+
+def start(root, host, env, args, markers):
+    # Execute the included engine with the same arguments used by the preview
+    # launcher; no source tree, host Godot, cargo, or Python is needed for it.
+    command = [str(engine_location(root, host)), "--path", str(root / "game")] + args
+    result = subprocess.run(command, cwd=root, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, errors="replace", timeout=160)
+    print(result.stdout, end="")
+    if result.returncode != 0 or "SCRIPT ERROR:" in result.stdout or any(
+        marker not in result.stdout.splitlines() for marker in markers
+    ):
+        raise RuntimeError("included native game failed packaged entry check")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", choices=PLATFORMS, required=True)
+    parser.add_argument("--output", default=ROOT / "dist", type=Path)
+    # Local developers can reuse the same Godot executable already verified by
+    # the entry smoke. CI does not use this escape hatch.
+    parser.add_argument("--local-engine", type=Path)
+    args = parser.parse_args()
+    host, label = PLATFORMS[args.target]
+    expected_archs = {"x86_64-unknown-linux-gnu":{"AMD64","x86_64"},
+                      "x86_64-pc-windows-msvc":{"AMD64","x86_64"},
+                      "aarch64-apple-darwin":{"arm64","aarch64"},
+                      "x86_64-apple-darwin":{"AMD64","x86_64"}}
+    if platform.system() != host or platform.machine() not in expected_archs[args.target]:
+        raise RuntimeError("preview must be built and tested on target architecture")
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "genesis-bridge"], cwd=ROOT, check=True)
+    metadata = json.loads(
+        process(["cargo", "metadata", "--locked", "--filter-platform", args.target, "--format-version", "1"])
+    )
+    head = process(["git","rev-parse","HEAD"])
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    slug = f"GenesisMap-preview-{label}-{head[:12]}"
+    with tempfile.TemporaryDirectory(prefix="genesismap-preview-") as directory:
+        tmp = Path(directory)
+        engine_dir = tmp / "download"
+        engine_dir.mkdir()
+        engine = args.local_engine.resolve() if args.local_engine else Path(fetch_engine(engine_dir, host))
+        root = tmp / slug
+        (root / "engine").mkdir(parents=True)
+        packaged = engine_location(root, host)
+        if host == "Darwin":
+            shutil.copytree(engine.parent.parent.parent, packaged.parent.parent.parent, symlinks=True)
+        else:
+            shutil.copy2(engine, packaged)
+        game = root / "game"
+        game.mkdir()
+        for name in process(["git","ls-files","client"]).splitlines():
+            source = (ROOT / name).resolve()
+            relative = source.relative_to(CLIENT)
+            if relative.suffix not in (".gd",".uid",".tscn",".godot",".gdextension"):
+                continue
+            target = game / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        dll = HOSTS[host][1]
+        (game / "bin").mkdir()
+        shutil.copy2(Path(metadata["target_directory"]) / "release" / dll, game / "bin" / dll)
+        add_credits(root, metadata)
+        install_launchers(root,host)
+        (root / "BUILD.json").write_text(
+            json.dumps({"commit":head,"target":args.target,"godot":RELEASE,"status":"preview"}, indent=2)+"\n",
+            encoding="utf-8",
+        )
+        (root / "START-HERE.md").write_text(
+            "# GenesisMap P06 預覽\n\n先將整包解壓，保留資料夾結構。\n"
+            "Windows：執行 Play-GenesisMap.cmd。macOS：執行 Play-GenesisMap.command。"
+            "Linux：執行 ./play-genesismap.sh。\n"
+            "不需要 Rust、Python、另裝 Godot 或伺服器。這是 Actions 測試包，不是正式簽署發行。"
+            "請從對應的 GitHub Actions Run 下載並核對外部 SHA-256 檔。\n\n"
+            "用地圖編輯或上帝模式開啟首版情境，玩地形、部落、外交與抽象對抗。"
+            "預設用離線規則；不需要模型 API Key。\n",
+            encoding="utf-8",
+        )
+        save_env = safe_env(tmp / "saves")
+        start(root,host,save_env,["--headless","--editor","--import"],[])
+        # Only the GDExtension index is needed by this source-style project
+        # for clean starts. Editor layout, shader caches and test saves are not delivered.
+        index = game / ".godot/extension_list.cfg"
+        if not index.is_file():
+            raise RuntimeError("missing native extension index")
+        contents = index.read_text(encoding="utf-8")
+        if "res://bridge.gdextension" not in contents or "/" in contents.replace("res://bridge.gdextension",""):
+            raise RuntimeError("unexpected extension records in packaged preview")
+        shutil.rmtree(game / ".godot")
+        index.parent.mkdir()
+        index.write_text(contents, encoding="utf-8")
+        if host == "Windows":
+            artifact = output / (slug + ".zip")
+            with zipfile.ZipFile(artifact, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+                for path in root.rglob("*"):
+                    if path.is_file():
+                        archive.write(path,path.relative_to(tmp))
+            verify = tmp / "unpacked"
+            with zipfile.ZipFile(artifact) as archive:
+                if archive.testzip() is not None:
+                    raise RuntimeError("preview ZIP integrity")
+                archive.extractall(verify)
+        else:
+            artifact = output / (slug + ".tar.gz")
+            with tarfile.open(artifact,"w:gz",compresslevel=6) as archive:
+                archive.add(root,arcname=slug)
+            verify = tmp / "unpacked"
+            with tarfile.open(artifact) as archive:
+                archive.extractall(verify,filter="data")
+        unpacked = verify / slug
+        start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
+              ["GENESIS_SMOKE_OK","GENESIS_PLAYABLE_UI_OK"])
+        (output / (artifact.name + ".sha256")).write_text(
+            f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
+        )
+        print(f"GENESIS_PACKAGED_OK {artifact.name}")
+
+
+if __name__=="__main__":
+    main()

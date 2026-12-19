@@ -184,6 +184,12 @@ fn v3_preserves_id_gaps_while_v4_rejects_impossible_group_membership() {
     old["next_resident_id"] = serde_json::json!(25);
     old["entities"][0]["id"] = serde_json::json!(16);
     old.as_object_mut().unwrap().remove("tribes");
+    old.as_object_mut().unwrap().remove("relations");
+    old.as_object_mut().unwrap().remove("combat_enabled");
+    old["entities"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("combat_duty");
     let mut sim = Simulation::restore(serde_json::from_value::<Snapshot>(old).unwrap()).unwrap();
     assert_eq!(sim.residents()[0].id, 16);
     sim.queue(Command::Spawn {
