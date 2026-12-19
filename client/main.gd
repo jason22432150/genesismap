@@ -2108,6 +2108,7 @@ func _enter_tutorial() -> bool:
 	_practice_previous = {
 		"world": world, "mode": mode, "region": region, "selected": selected, "full_map": full_map,
 		"selection": selection, "follow": follow_id, "follow_camera": follow_camera_enabled, "turn": atlas.turn,
+		"world_view_pose": world_atlas.capture_view_pose(),
 		"zoom": atlas.zoom, "grid": atlas.show_grid, "speed": speed_index,
 		"auto_notice": auto_notice, "auto_tick": auto_last_tick, "auto_ms": auto_last_ms,
 		"hud_section": active_section, "hud_more": active_more, "world_title": world_title_code,
@@ -2115,6 +2116,7 @@ func _enter_tutorial() -> bool:
 			species_select.selected, radius_input.value, elevation_input.value, amount_input.value,
 			density_input.value, seed_input.text, width_input.value, height_input.value],
 	}
+	world_atlas.cancel_camera_motion()
 	_set_paused(true)
 	tutorial_active = true
 	tutorial_panel.reparent(map_stage, false)
@@ -2168,6 +2170,7 @@ func _leave_tutorial() -> void:
 	active_more = _practice_previous.hud_more
 	world_title_code = _practice_previous.world_title
 	var tools: Array = _practice_previous.tools
+	var world_view_pose: Dictionary = _practice_previous.world_view_pose
 	_practice_previous.clear()
 	_build_sidebar()
 	tool_select.select(tools[0])
@@ -2185,6 +2188,7 @@ func _leave_tutorial() -> void:
 	message = _tr("已回到原本的世界，遊戲暫停中。", "Back in your original world. The game is paused.")
 	tutorial_panel.hide()
 	_refresh()
+	world_atlas.restore_view_pose(world_view_pose)
 
 func _smoke() -> void:
 	# The headless display defaults to 64×64; match the interactive viewport.

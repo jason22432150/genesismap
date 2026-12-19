@@ -14,6 +14,7 @@ static func exercise(app: Control) -> String:
 	var old_mode: int = app.mode
 	var old_section: String = app.active_section
 	var old_paused: bool = app.paused
+	var old_camera: Dictionary = app.world_atlas.capture_view_pose()
 	app._set_paused(true)
 	app.world = ClassDB.instantiate("GenesisWorld")
 	var error := await _test(app)
@@ -22,6 +23,7 @@ static func exercise(app: Control) -> String:
 	app.get_window().size = old_size
 	app._set_mode(old_mode)
 	app._after_world_change()
+	app.world_atlas.restore_view_pose(old_camera)
 	app._show_hud_section(old_section)
 	app._set_paused(old_paused)
 	await app.get_tree().process_frame
@@ -143,7 +145,8 @@ static func _test(app: Control) -> String:
 	var subject: Vector2i = app.selected
 	var follow_cursor := atlas.get_global_transform_with_canvas() * (atlas.size * Vector2(0.46, 0.55))
 	_wheel(app, follow_cursor, MOUSE_BUTTON_WHEEL_UP)
-	await app.get_tree().create_timer(0.25).timeout
+	if not await _motion_finished(app, atlas):
+		return "camera wheel did not settle before inspecting the resident"
 	var frame_center: Vector2 = atlas.center
 	var frame_zoom: float = atlas.zoom
 	var moved := false
@@ -159,17 +162,22 @@ static func _test(app: Control) -> String:
 				moved = true
 				break
 	await _layout(app)
-	if not moved or id <= 0 or app.follow_id != id or app.follow_camera_enabled or app.selected != subject 			or atlas.displayed_point != subject or atlas.center.distance_to(frame_center) > 0.01:
+	if (not moved or id <= 0 or app.follow_id != id or app.follow_camera_enabled or app.selected != subject
+			or atlas.displayed_point != subject or atlas.center.distance_to(frame_center) > 0.01
+			or not is_equal_approx(atlas.zoom, frame_zoom)):
 		return "pointer zoom lost the resident card, changed a selection, or snapped after a moving resident tick"
 	if not app.selection_card.summary_label.text.contains("%d, %d" % [live_position.x, live_position.y]):
 		return "resident card is showing the frozen tile instead of the resident's current coordinates"
-	if not app._enter_tutorial():
-		return "camera fixture could not enter the separate practice"
-	await _layout(app)
-	app._leave_tutorial()
-	await _layout(app)
-	if app.world != world or app.full_map or app.follow_id != id or app.follow_camera_enabled or app.selected != subject 			or atlas.center.distance_to(frame_center) > 0.01 or not is_equal_approx(atlas.zoom, frame_zoom):
-		return "tutorial did not restore the 3D camera pose and retained resident inspection"
+	var lesson := await _tutorial_roundtrip(app, atlas, world, id, subject, false)
+	if not lesson.is_empty():
+		return lesson
+	# Also open the lesson during real wheel input. The normal view should
+	# freeze at the current pose, not finish its animation behind practice.
+	app._rotate()
+	_wheel(app, follow_cursor, MOUSE_BUTTON_WHEEL_DOWN)
+	lesson = await _tutorial_roundtrip(app, atlas, world, id, subject, true)
+	if not lesson.is_empty():
+		return lesson
 	if not app.resident_select.allow_reselect:
 		return "the same resident cannot be chosen again to resume camera tracking"
 	app.resident_select.item_selected.emit(app.resident_select.selected)
@@ -177,6 +185,24 @@ static func _test(app: Control) -> String:
 	var resumed := Vector2i(int(tracking.x), int(tracking.y))
 	if not app.follow_camera_enabled or app.selected != resumed or atlas.center.distance_to(Vector2(resumed)) > 0.01:
 		return "explicitly resuming follow did not track the same resident's new location"
+	return ""
+
+
+static func _tutorial_roundtrip(app: Control, atlas: Control, world: Object, resident: int,
+		tile: Vector2i, in_flight: bool) -> String:
+	var before_lesson: Dictionary = atlas.capture_view_pose()
+	if atlas.camera_animating() != in_flight or not app._enter_tutorial() or atlas.camera_animating():
+		return "practice did not isolate the normal camera motion (in_flight=%s)" % in_flight
+	await _layout(app)
+	app._leave_tutorial()
+	await _layout(app)
+	if (app.world != world or app.full_map or app.follow_id != resident or app.follow_camera_enabled
+			or app.selected != tile or atlas.displayed_point != tile or atlas.turn != before_lesson.turn
+			or atlas.center.distance_to(before_lesson.center) > 0.01 or not is_equal_approx(atlas.zoom, before_lesson.zoom)):
+		return ("tutorial did not restore 3D state: in_flight=%s world=%s 2d=%s follow=%s lock=%s tile=%s outline=%s yaw=%s center_delta=%.4f zoom_delta=%.4f"
+			% [in_flight, app.world == world, app.full_map, app.follow_id == resident, app.follow_camera_enabled,
+				app.selected == tile, atlas.displayed_point == tile, atlas.turn == before_lesson.turn,
+				atlas.center.distance_to(before_lesson.center), absf(atlas.zoom - float(before_lesson.zoom))])
 	return ""
 
 
@@ -214,6 +240,15 @@ static func _fits(atlas: Control) -> bool:
 static func _wheel(app: Control, pos: Vector2, button: MouseButton) -> void:
 	InputProbe._mouse(app, pos, button, true)
 	InputProbe._mouse(app, pos, button, false)
+
+
+static func _motion_finished(app: Control, atlas: Control) -> bool:
+	# Godot's SceneTree timers and the camera's monotonic clock need not
+	# advance together on a headless CI host. Await the real camera state.
+	var timeout := Time.get_ticks_msec() + 1500
+	while atlas.camera_animating() and Time.get_ticks_msec() < timeout:
+		await app.get_tree().process_frame
+	return not atlas.camera_animating()
 
 
 static func _layout(app: Control) -> void:

@@ -420,6 +420,23 @@ func cancel_camera_motion() -> void:
 	_camera_motion = CameraMotion.NONE
 	set_process(false)
 
+# The tutorial owns a separate atlas. Take a stable snapshot of the last
+# visible normal pose, even if a wheel animation has not reached its goal.
+func capture_view_pose() -> Dictionary:
+	return {"center": center, "zoom": zoom, "turn": turn, "fitted": _fit_mode, "detail_hint": _camera_detail_hint}
+
+func restore_view_pose(pose: Dictionary) -> void:
+	cancel_camera_motion()
+	turn = int(pose.turn)
+	if pose.fitted:
+		fit_world()
+		return
+	_fit_mode = false
+	center = pose.center
+	zoom = float(pose.zoom)
+	_limit_center()
+	_apply_camera_pose(true, pose.detail_hint)
+
 func _begin_camera_motion(kind: CameraMotion, goal: float) -> void:
 	_fit_mode = false
 	_camera_motion = kind
