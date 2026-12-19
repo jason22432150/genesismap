@@ -86,9 +86,12 @@ def add_credits(folder, metadata):
 
 
 def copy_client_payload(game):
+    # Resolve both paths: Windows TEMP can be an NTFS 8.3 alias (e.g.
+    # RUNNER~1) and macOS may expose /var via a symlink.
+    client_root = CLIENT.resolve()
     for name in process(["git", "ls-files", "client"]).splitlines():
         source = (ROOT / name).resolve()
-        relative = source.relative_to(CLIENT)
+        relative = source.relative_to(client_root)
         if relative.suffix not in CLIENT_RESOURCE_SUFFIXES:
             continue
         target = game / relative

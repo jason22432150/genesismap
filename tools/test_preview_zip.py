@@ -25,7 +25,10 @@ class PreviewArchiveTests(unittest.TestCase):
             for name, data in (runtime | non_runtime).items():
                 (source / name).write_bytes(data)
             files = "\n".join(f"client/{path}" for path in runtime | non_runtime)
-            with patch("package_preview.ROOT", root), patch("package_preview.CLIENT", source), patch(
+            # Exercise normalization rather than relying on the lexical
+            # spelling of the temp root (like Windows short paths).
+            aliased_client = source / "materials" / ".."
+            with patch("package_preview.ROOT", root), patch("package_preview.CLIENT", aliased_client), patch(
                 "package_preview.process", return_value=files
             ):
                 copy_client_payload(game)
