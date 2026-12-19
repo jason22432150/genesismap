@@ -1,5 +1,6 @@
 extends PanelContainer
 ## First-time practice UI. The app swaps the native world; this panel never saves.
+const HudShell = preload("res://hud_shell.gd")
 const FOOD_TILE := Vector2i(8, 7)
 const FOOD_AMOUNT := 40
 const OBSERVE_BATCH := 20
@@ -64,6 +65,7 @@ func setup(owner_app: Control) -> void:
 	actions.add_theme_constant_override("v_separation", 4)
 	body.add_child(actions)
 	start = _button("TutorialStart", actions, _start)
+	HudShell.style_button(start, "primary")
 	locate = _button("TutorialLocate", actions, _locate)
 	place = _button("TutorialPlaceFood", actions, _place_food)
 	step = _button("TutorialStep", actions, _one_step)
@@ -134,6 +136,7 @@ func _tr(zh: String, en: String) -> String:
 
 func _render() -> void:
 	heading.text = _tr("從一個部落開始", "Start with one tribe")
+	badge.visible = stage != Stage.WELCOME
 	badge.text = _tr("入門 · 可隨時跳過", "GETTING STARTED · OPTIONAL") if stage == Stage.WELCOME else _tr("獨立練習 · %d／4", "PRACTICE WORLD · %d / 4") % clampi(int(stage), 1, 4)
 	start.text = _tr("開始練習", "Start practice")
 	skip.text = _tr("略過", "Skip") if stage == Stage.WELCOME else _tr("離開練習", "Leave practice")
@@ -156,8 +159,8 @@ func _render() -> void:
 	feedback.text = note
 	match stage:
 		Stage.WELCOME:
-			objective.text = _tr("在獨立練習世界，選一格、放食物，再看時間如何推動部落。", "In a separate practice world, pick a tile, add food, and watch how time moves the tribe.")
-			detail.text = _tr("練習不會改動原世界或存檔。跳過後，仍可從「新手教學」再開啟。", "Practice does not change your world or saves. You can reopen the Tutorial after skipping.")
+			objective.text = _tr("選地塊、放食物，再看居民怎麼採集。", "Pick a tile, add food, and watch the residents gather it.")
+			detail.text = _tr("練習不會改動存檔。也可從「更多 → 教學」重開。", "Practice leaves saves untouched. Reopen it from More → Tutorial.")
 		Stage.SELECT:
 			objective.text = _tr("1. 選取營地東邊的地塊 (8, 7)。", "1. Pick tile (8, 7), immediately east of the camp.")
 			detail.text = _tr("可以直接點地圖，也可用定位按鈕。用滾輪縮放不會改動地圖。", "Click the map or use Locate. Scroll to zoom without changing the map.")
@@ -174,7 +177,7 @@ func _render() -> void:
 				detail.text += _tr(" 目前尚未取用，可重新練習或回原世界。", " Nothing was taken yet. Restart or return to your world.")
 		Stage.DONE:
 			objective.text = _tr("完成！部落已從這個地塊取用 %d 份食物。", "Done! The tribe took %d food from this tile.") % maxi(0, FOOD_AMOUNT - _stock_on_tile())
-			detail.text = _tr("返回後切到「上帝模式」，在「沙盒／外交」選「開啟首版沙盒情境」。想留進度，就到「世界與存檔」選「儲存」。", "Back in your world, use God mode → Sandbox and Diplomacy → Start playable sandbox. To keep progress, choose World and Archive → Save.")
+			detail.text = _tr("切到「上帝模式」，在「更多 → 世界」開啟首版沙盒。要留進度，到「更多 → 存檔」選「儲存」。", "Switch to God mode and open the sandbox in More → World. To keep progress, use More → Saves → Save.")
 
 func _start() -> void:
 	stage = Stage.SELECT

@@ -17,7 +17,7 @@ static func _mouse(app: Control, position: Vector2, pressed: bool) -> void:
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.pressed = pressed
 	event.position = position
-	app.get_tree().root.push_input(event)
+	app.get_tree().root.push_input(event, true)
 
 static func _click(app: Control, tile: Vector2i) -> void:
 	var p := _screen(app, tile)
@@ -32,13 +32,58 @@ static func _drag(app: Control, a: Vector2i, b: Vector2i) -> void:
 	event.position = last
 	event.relative = last - first
 	event.button_mask = MOUSE_BUTTON_MASK_LEFT
-	app.get_tree().root.push_input(event)
+	app.get_tree().root.push_input(event, true)
 	_mouse(app, last, false)
 
+static func _open_for(app: Control, id: String) -> void:
+	var section := ""
+	var tab := ""
+	match id:
+		"Generate", "SurvivalDemo", "EcologyDemo", "TribalDemo", "PlayableDemo", "ActivateEcology":
+			section = "more"
+			tab = "MoreWorld"
+		"Save", "Load", "Previous", "AutoLoad", "AutoPrevious", "AutosaveEnabled":
+			section = "more"
+			tab = "MoreSave"
+		"BeginnerTutorial":
+			section = "more"
+			tab = "MoreHelp"
+		"Rotate", "Grid", "Undo", "Redo", "ApplySelection", "ClearSelection":
+			section = "map"
+		"Spawn", "GuardDuty", "Follow":
+			section = "residents"
+		"Language":
+			section = "settings"
+		"Pact", "DeclareWar", "Betray", "Peace", "CombatRule":
+			section = "tribes"
+			tab = "TribeDiplomacy"
+		"FoundTribe", "LocateTribe", "SendTribeOrder":
+			section = "build" if app.tribes_panel.build_panel and id == "SendTribeOrder" else "tribes"
+			tab = "TribeEconomy" if section == "tribes" else ""
+		_:
+			if id.begins_with("AI"):
+				section = "more"
+				tab = "MoreAI"
+	if not section.is_empty() and app.active_section != section:
+		await _press_visible(app, "Settings" if section == "settings" else "Tab" + section.capitalize())
+	if not tab.is_empty():
+		await _press_visible(app, tab)
+
 static func _button(app: Control, id: String) -> void:
-	var control: Control = app.find_child(id, true, false)
-	var scroll: ScrollContainer = app.find_child("ToolScroll", true, false)
-	scroll.ensure_control_visible(control)
+	await _open_for(app, id)
+	await _press_visible(app, id)
+
+static func _press_visible(app: Control, id: String) -> void:
+	var control := app.find_child(id, true, false) as Control
+	if control == null or not control.is_visible_in_tree():
+		return
+	await app.get_tree().process_frame
+	var ancestor := control.get_parent()
+	while ancestor != null:
+		if ancestor is ScrollContainer:
+			ancestor.ensure_control_visible(control)
+		ancestor = ancestor.get_parent()
+	await app.get_tree().process_frame
 	await app.get_tree().process_frame
 	var p := control.get_global_rect().get_center()
 	_mouse(app, p, true)

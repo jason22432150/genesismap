@@ -4,6 +4,7 @@ const InputProbe = preload("res://editor_smoke.gd")
 const Lesson = preload("res://tutorial_panel.gd")
 
 static func _press(app: Control, id: String) -> void:
+	await InputProbe._open_for(app, id)
 	var control: Control = app.find_child(id, true, false)
 	if control == null:
 		return

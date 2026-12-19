@@ -32,8 +32,7 @@ var restore_actor_id := 0
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
-	add_child(HSeparator.new())
-	add_child(app._label(app._tr("05   模型與 AI", "05   MODELS AND AI"), 12, app.MINT))
+	add_child(app._label(app._tr("模型與 AI", "Models and AI"), 16, app.MINT))
 	status = app._label("", 13, app.MUTED)
 	status.name = "AIReports"
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -65,7 +64,8 @@ func setup(owner_app: Control) -> void:
 	credential.secret = true
 	credential.context_menu_enabled = false
 	credential.text_submitted.connect(func(_value: String) -> void: _store_key())
-	var vault := _row()
+	var vault := VBoxContainer.new()
+	settings_box.add_child(vault)
 	vault.add_child(app._button(app._tr("存入系統憑證", "Store in system keychain"), _store_key, "AIKeySave"))
 	vault.add_child(app._button(app._tr("移除金鑰", "Remove key"), _remove_key, "AIKeyRemove"))
 	profile_status = app._label("", 12, app.MUTED)
@@ -92,7 +92,8 @@ func setup(owner_app: Control) -> void:
 	pause_on_failure.text = app._tr("失敗時暫停此模型代理", "Pause this model agent on failure")
 	pause_on_failure.tooltip_text = app._tr("未勾選時回到傳統規則；不會停止世界模擬。", "Unchecked: fall back to traditional rules. This does not pause the world.")
 	settings_box.add_child(pause_on_failure)
-	var apply := _row()
+	var apply := VBoxContainer.new()
+	settings_box.add_child(apply)
 	configure_button = app._button(app._tr("套用配置", "Apply assignment"), _assign, "AIAssign")
 	trigger_button = app._button(app._tr("手動觸發", "Trigger decision"), _trigger, "AITrigger")
 	apply.add_child(configure_button)
