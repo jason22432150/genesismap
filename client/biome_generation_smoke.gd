@@ -1,6 +1,7 @@
 extends RefCounted
 ## Exercise actual app generation and 2D/3D buttons, without reading/writing saves.
 const InputProbe = preload("res://continuous_atlas_smoke.gd")
+const UI = preload("res://editor_smoke.gd")
 const SQUARE := Vector2i(512, 512)
 const RECTANGULAR := Vector2i(701, 389)
 const MIN_COHERENCE := 0.94
@@ -65,6 +66,7 @@ static func _generate(app: Control, scroll: ScrollContainer, seed: String, dimen
 	app.seed_input.text = seed
 	app.width_input.value = dimensions.x
 	app.height_input.value = dimensions.y
+	await UI._open_for(app, "Generate")
 	var button := app.find_child("Generate", true, false) as Button
 	if button == null or button.disabled:
 		return PackedByteArray()

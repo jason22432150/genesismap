@@ -1,5 +1,6 @@
 extends RefCounted
 ## Uses true viewport input at two desktop aspect ratios and real native save/load.
+const UI = preload("res://editor_smoke.gd")
 const CORNERS := [Vector2i(0, 0), Vector2i(511, 0), Vector2i(0, 511), Vector2i(511, 511)]
 const CODES := [5, 4, 6, 3]
 const COLORS := [Color("#d7e4db"), Color("#c6aa75"), Color("#968caf"), Color("#5f9ea9")]
@@ -18,6 +19,7 @@ static func _click(app: Control, coordinate: Vector2, double_click := false) -> 
 	_button_event(app, coordinate, MOUSE_BUTTON_LEFT, false)
 
 static func _press(app: Control, id: String) -> void:
+	await UI._open_for(app, id)
 	var button: Control = app.find_child(id, true, false)
 	if button == null or not button.is_visible_in_tree():
 		return
@@ -90,7 +92,8 @@ static func _verify(app: Control) -> String:
 		for i in CORNERS.size():
 			var tile: Vector2i = CORNERS[i]
 			var local: Vector2 = view.tile_center(tile)
-			if not fit.has_point(local) or view.screen_to_tile(local) != tile:
+			var current_fit: Rect2 = view.fit_rect() # A selected card can reserve its own gutter.
+			if not Rect2(Vector2.ZERO, view.size).encloses(current_fit) or not current_fit.has_point(local) or view.screen_to_tile(local) != tile:
 				return "corner mapping failed for %s at %s" % [str(tile), str(dimensions)]
 			if not view.pixel_at(tile).is_equal_approx(COLORS[i]):
 				return "painted corner missing from the native texture at %s" % str(tile)

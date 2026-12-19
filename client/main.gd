@@ -23,6 +23,11 @@ const CampaignSmoke = preload("res://campaign_smoke.gd")
 const ObjectModelsSmoke = preload("res://object_models_smoke.gd")
 const TutorialPanel = preload("res://tutorial_panel.gd")
 const TutorialSmoke = preload("res://tutorial_smoke.gd")
+const HudShell = preload("res://hud_shell.gd")
+const SelectionCard = preload("res://selection_card.gd")
+const HudSmoke = preload("res://hud_smoke.gd")
+const HUD_PREFERENCES := "user://interface-preferences.cfg"
+const HUD_KEYS := ["observe", "map", "residents", "build", "tribes", "more", "settings"]
 const TUTORIAL_PREFERENCES := "user://tutorial-preferences.cfg"
 const EDGE := AtlasView.EDGE
 const TERRAINS := ["Grassland", "Forest", "Mountain", "River", "Desert", "Snow", "Mana"]
@@ -33,8 +38,9 @@ const TOOLS := ["Inspect", "Select rectangle", "Paint terrain", "Connected fill"
 const TOOL_ZH := ["檢視地塊", "矩形選取", "塗繪地形", "連通填滿", "提高地勢", "降低地勢", "設定高度", "平滑地勢", "配置資源"]
 const SPECIES := ["Human", "Elf", "Dwarf", "Orc"]
 const SPECIES_ZH := ["人類", "精靈", "矮人", "獸人"]
-const MINT := Color("#a6d5b3")
-const MUTED := Color("#adc2b6")
+const MINT := Color("#d7e9ae")
+const MUTED := Color("#c1cdbf")
+const CREAM := Color("#f5ecd6")
 enum Mode { OBSERVER, EDITOR, GOD }
 const SPEEDS := [1, 2, 4, 8]
 const BASE_SECONDS := 0.1
@@ -42,6 +48,7 @@ enum Tool { INSPECT, SELECT, PAINT, FILL, RAISE, LOWER, HEIGHT, SMOOTH, DEPOSIT 
 const INVALID := Vector2i(-1, -1)
 const ADD_RESIDENT_MENU := 900
 const MAP_POPULATION_LIMIT := 1000
+const INSPECTOR_INSET := 280.0
 
 var world: Object
 var tutorial_panel: TutorialPanel
@@ -68,7 +75,33 @@ var build_preview := Rect2i()
 var build_preview_valid := false
 var camera_nav: HBoxContainer
 var camera_lens: HBoxContainer
-var sidebar: VBoxContainer
+var sidebar: VBoxContainer # Container for the seven mutually exclusive panes.
+var hud_navigation: HudShell
+var hud_sections := {}
+var active_section := "observe"
+var hud_scroll: ScrollContainer
+var hud_top: HBoxContainer
+var hud_panel: PanelContainer
+var hud_settings: Button
+var selection_card: SelectionCard
+var hud_large_text := false
+var hud_preferences_override := "" # Smoke tests use a separate temporary settings file.
+var more_tabs := {}
+var more_buttons := {}
+var active_more := "world"
+var tribe_tabs := {}
+var tribe_buttons := {}
+var active_tribe := "economy"
+var resident_controls: VBoxContainer
+var world_title_code := ""
+var world_title_label: Label
+var time_status_label: Label
+var editor_notice: Label
+var welcome_host: VBoxContainer
+var map_stage: VBoxContainer
+var generate_button: Button
+var survival_demo_button: Button
+var ecology_demo_button: Button
 var controls: VBoxContainer
 var editor_panel: VBoxContainer
 var god_panel: HBoxContainer
@@ -150,9 +183,10 @@ func _ready() -> void:
 		if ai_panel != null:
 			ai_panel.refresh())
 	add_child(ai_poll)
+	_read_hud_preferences()
 	_make_layout()
-	message = _tr("切到上帝模式可開啟首版沙盒；切到地圖編輯可建立自己的世界。",
-		"Switch to God mode to start the playable sandbox, or Map editor to create your own world.")
+	message = _tr("第一次玩？到「更多 → 教學」練習，或點地圖開始探索。",
+		"First time? Try More → Tutorial, or click the map to explore.")
 	_refresh()
 	_sync_world_fields()
 	_reset_autosave_clock()
@@ -164,10 +198,12 @@ func _ready() -> void:
 func _tr(zh: String, en: String) -> String:
 	return zh if chinese else en
 
-func _label(value: String, size_px := 16, tint := Color.WHITE) -> Label:
+func _label(value: String, size_px := 16, tint := CREAM) -> Label:
 	var label := Label.new()
 	label.text = value
-	label.add_theme_font_size_override("font_size", size_px)
+	var base := maxi(size_px, 13)
+	label.set_meta("hud_base_font_size", base)
+	label.add_theme_font_size_override("font_size", base + (2 if hud_large_text else 0))
 	label.add_theme_color_override("font_color", tint)
 	return label
 
@@ -176,7 +212,7 @@ func _button(value: String, callback: Callable, name_id := "") -> Button:
 	b.text = value
 	if not name_id.is_empty():
 		b.name = name_id
-	b.custom_minimum_size.y = 31
+	b.custom_minimum_size.y = 33
 	b.pressed.connect(callback)
 	return b
 
@@ -185,14 +221,13 @@ func _row(parent: Container) -> HBoxContainer:
 	parent.add_child(row)
 	return row
 
-func _section(value: String) -> void:
-	sidebar.add_child(HSeparator.new())
-	sidebar.add_child(_label(value, 12, MINT))
-
 func _options(parent: Container, values: Array, name_id: String) -> OptionButton:
 	var field := OptionButton.new()
 	field.name = name_id
 	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	field.fit_to_longest_item = false
+	field.clip_text = true
+	field.custom_minimum_size.x = 72
 	for text: String in values:
 		field.add_item(text)
 	parent.add_child(field)
@@ -206,74 +241,112 @@ func _number(parent: Container, label: String, least: int, most: int, value: int
 	field.max_value = most
 	field.value = value
 	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	field.get_line_edit().custom_minimum_size.x = 42
 	parent.add_child(field)
 	return field
 
 func _make_layout() -> void:
+	var background := ColorRect.new()
+	background.color = Color("#131c17")
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(background)
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var margins := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margins.add_theme_constant_override("margin_" + side, 12)
+	add_child(margins)
+	margins.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var frame := VBoxContainer.new()
+	frame.add_theme_constant_override("separation", 10)
+	margins.add_child(frame)
+	var toolbar := PanelContainer.new()
+	toolbar.add_theme_stylebox_override("panel", HudShell.panel_style("toolbar"))
+	frame.add_child(toolbar)
+	hud_top = _row(toolbar)
+	hud_top.name = "FixedToolbar"
+	hud_top.add_theme_constant_override("separation", 10)
 	var body := HBoxContainer.new()
-	add_child(body)
-	body.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	body.add_theme_constant_override("separation", 0)
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size.x = 333
-	body.add_child(panel)
-	var box_style := StyleBoxFlat.new()
-	box_style.bg_color = Color("#182824")
-	for side in [SIDE_LEFT, SIDE_RIGHT]:
-		box_style.set_content_margin(side, 16)
-	for side in [SIDE_TOP, SIDE_BOTTOM]:
-		box_style.set_content_margin(side, 13)
-	panel.add_theme_stylebox_override("panel", box_style)
-	var scroll := ScrollContainer.new()
-	scroll.name = "ToolScroll"
-	panel.add_child(scroll)
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.follow_focus = true
-	sidebar = VBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 12)
+	frame.add_child(body)
+
+	hud_panel = PanelContainer.new()
+	hud_panel.name = "LeftHud"
+	hud_panel.add_theme_stylebox_override("panel", HudShell.panel_style())
+	body.add_child(hud_panel)
+	var side_stack := _column(hud_panel)
+	var heading := _label(_tr("控制面板", "Control panel"), 21)
+	heading.name = "HudHeading"
+	heading.theme_type_variation = "HudHeading"
+	side_stack.add_child(heading)
+	welcome_host = _column(side_stack)
+	welcome_host.name = "WelcomeDock"
+	hud_navigation = HudShell.new()
+	side_stack.add_child(hud_navigation)
+	hud_navigation.enter_section.connect(_on_hud_navigation)
+	_tutorial_notice = _label("", 15, MUTED)
+	_tutorial_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	side_stack.add_child(_tutorial_notice)
+	hud_scroll = ScrollContainer.new()
+	hud_scroll.name = "ToolScroll"
+	hud_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	hud_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	hud_scroll.follow_focus = true
+	side_stack.add_child(hud_scroll)
+	sidebar = _column(hud_scroll)
 	sidebar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sidebar.add_theme_constant_override("separation", 6)
-	scroll.add_child(sidebar)
 
 	var stage := VBoxContainer.new()
+	map_stage = stage
 	stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stage.add_theme_constant_override("separation", 6)
 	body.add_child(stage)
-	var header := MarginContainer.new()
-	header.add_theme_constant_override("margin_left", 14)
-	header.add_theme_constant_override("margin_right", 12)
-	stage.add_child(header)
-	var header_row := HBoxContainer.new()
-	header_row.add_theme_constant_override("separation", 7)
-	header.add_child(header_row)
-	region_label = _label("", 15, MINT)
-	region_label.custom_minimum_size.y = 40
-	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header_row.add_child(region_label)
-	detail_map_button = _button(_tr("查看細節", "View detail"), _open_map_detail, "DetailMap")
-	full_map_button = _button(_tr("顯示全圖", "Show full map"), _show_full_map, "FullMap")
-	fit_detail_button = _button(_tr("全覽 3D", "Fit 3D world"), _fit_world_detail, "FitDetail")
-	object_focus_button = _button(_tr("近看物件", "Inspect object"), _focus_selected_object, "FocusObject")
-	object_focus_button.tooltip_text = _tr("放大選取地塊上的建築或資源。", "Zoom to the selected tile's building or resource.")
-	object_focus_button.hide()
-	header_row.add_child(object_focus_button)
+	var map_toolbar := PanelContainer.new()
+	map_toolbar.add_theme_stylebox_override("panel", HudShell.panel_style("toolbar"))
+	stage.add_child(map_toolbar)
+	var header_row := _row(map_toolbar)
+	header_row.add_theme_constant_override("separation", 8)
+	full_map_button = _button("", _show_full_map, "FullMap")
+	detail_map_button = _button("", _open_map_detail, "DetailMap")
+	fit_detail_button = _button("", _fit_world_detail, "FitDetail")
+	header_row.add_child(full_map_button)
 	header_row.add_child(detail_map_button)
 	header_row.add_child(fit_detail_button)
-	header_row.add_child(full_map_button)
+	region_label = _label("", 14, MINT)
+	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	region_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	header_row.add_child(region_label)
+
 	tutorial_panel = TutorialPanel.new()
 	tutorial_panel.name = "TutorialPanel"
 	tutorial_panel.hide()
-	stage.add_child(tutorial_panel)
+	welcome_host.add_child(tutorial_panel)
 	tutorial_panel.setup(self)
+	tutorial_panel.visibility_changed.connect(_sync_welcome_dock)
+
+	# The map always keeps its own viewport geometry. Only the card's actual
+	# rectangle consumes pointer input; its parent never intercepts gestures.
+	var map_stack := Control.new()
+	map_stack.name = "MapStage"
+	map_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	map_stack.custom_minimum_size = Vector2(240, 148)
+	map_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage.add_child(map_stack)
 	overview = MapOverview.new()
 	overview.name = "WholeMap"
-	overview.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	stage.add_child(overview)
+	# Reserve a stable overview gutter so showing or hiding the selection card
+	# never moves the terrain under a click or interrupts a double-click.
+	overview.inspector_inset = INSPECTOR_INSET
+	map_stack.add_child(overview)
+	overview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	overview.focused.connect(_overview_pick)
 	overview.detail_requested.connect(_focus_detail)
 	overview.context_requested.connect(_open_tile_context)
 	world_atlas = WorldAtlas.new()
 	world_atlas.name = "ContinuousMap"
-	world_atlas.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	stage.add_child(world_atlas)
+	map_stack.add_child(world_atlas)
+	world_atlas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	world_atlas.hide()
 	world_atlas.picked.connect(_pick)
 	world_atlas.dragged.connect(_drag)
@@ -283,27 +356,163 @@ func _make_layout() -> void:
 	atlas = AtlasView.new()
 	atlas.hide()
 	atlas.name = "MapViewport"
-	atlas.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	stage.add_child(atlas)
+	map_stack.add_child(atlas)
+	atlas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	atlas.picked.connect(_pick)
 	atlas.dragged.connect(_drag)
 	atlas.released.connect(_release)
-	var footer := MarginContainer.new()
-	footer.add_theme_constant_override("margin_left", 14)
-	footer.add_theme_constant_override("margin_top", 7)
-	footer.add_theme_constant_override("margin_bottom", 8)
+	selection_card = SelectionCard.new()
+	map_stack.add_child(selection_card)
+	selection_card.setup(_focus_selected_object, _dismiss_map_selection)
+	selection_card.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	selection_card.offset_left = -INSPECTOR_INSET
+	selection_card.offset_right = -12
+	selection_card.offset_top = 12
+	selection_card.grow_vertical = Control.GROW_DIRECTION_END
+	object_focus_button = selection_card.focus_button
+	HudShell.style_button(object_focus_button, "primary")
+
+	var footer := PanelContainer.new()
+	footer.add_theme_stylebox_override("panel", HudShell.panel_style("status"))
 	stage.add_child(footer)
-	var readout := VBoxContainer.new()
-	footer.add_child(readout)
+	var readout := _column(footer)
+	readout.add_theme_constant_override("separation", 2)
 	pick_label = _label("", 14, MINT)
 	pick_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	readout.add_child(pick_label)
 	status_label = _label("", 13, MUTED)
+	status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status_label.custom_minimum_size.y = 19
+	status_label.max_lines_visible = 2
+	status_label.custom_minimum_size.y = 34
 	readout.add_child(status_label)
 	_make_tile_context()
 	_build_sidebar()
+	resized.connect(_resize_hud)
+	_resize_hud()
+
+func _column(parent: Container) -> VBoxContainer:
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	parent.add_child(column)
+	return column
+
+func _equal_row(parent: Container) -> HBoxContainer:
+	var row := _row(parent)
+	row.child_entered_tree.connect(func(child: Node) -> void:
+		if child is Control:
+			child.size_flags_horizontal = Control.SIZE_EXPAND_FILL)
+	return row
+
+func _panel_heading(parent: Container, value: String) -> void:
+	parent.add_child(_label(value, 16, MINT))
+
+func _panel_hint(parent: Container, value: String) -> Label:
+	var label := _label(value, 14, MUTED)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(label)
+	return label
+
+func _clear_children(container: Node) -> void:
+	for control in container.get_children():
+		container.remove_child(control)
+		control.queue_free()
+
+func _resize_hud() -> void:
+	if hud_navigation == null:
+		return
+	var compact := size.y < 745.0 or size.x < 1110.0
+	hud_panel.custom_minimum_size.x = 290 if hud_large_text else 272
+	hud_navigation.restyle(chinese, hud_large_text, compact)
+
+func _hud_path() -> String:
+	return HUD_PREFERENCES if hud_preferences_override.is_empty() else hud_preferences_override
+
+func _read_hud_preferences() -> void:
+	var config := ConfigFile.new()
+	if config.load(_hud_path()) == OK:
+		hud_large_text = bool(config.get_value("interface", "large_text", false))
+
+func _set_hud_text_size(enabled: bool) -> void:
+	if hud_large_text == enabled:
+		return
+	hud_large_text = enabled
+	_apply_hud_text_size()
+	var config := ConfigFile.new()
+	config.set_value("interface", "large_text", hud_large_text)
+	config.save(_hud_path())
+
+func _apply_hud_text_size() -> void:
+	theme = HudShell.make_theme(hud_large_text)
+	selection_card.set_large(hud_large_text)
+	_resize_label_tree(self)
+	_resize_hud()
+
+func _resize_label_tree(node: Node) -> void:
+	if node is Label and node.has_meta("hud_base_font_size"):
+		node.add_theme_font_size_override("font_size", int(node.get_meta("hud_base_font_size")) + (2 if hud_large_text else 0))
+	for child in node.get_children():
+		_resize_label_tree(child)
+
+func _build_fixed_toolbar() -> void:
+	_clear_children(hud_top)
+	var title_group := _column(hud_top)
+	title_group.add_theme_constant_override("separation", 0)
+	title_group.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var title := _label("GENESISMAP", 20)
+	title.theme_type_variation = "HudHeading"
+	title_group.add_child(title)
+	world_title_label = _label("", 14, MINT)
+	world_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title_group.add_child(world_title_label)
+	time_panel = _row(hud_top)
+	time_panel.add_theme_constant_override("separation", 7)
+	run_button = _button("", _toggle_run, "RunPause")
+	run_button.custom_minimum_size = Vector2(79, 38)
+	HudShell.style_button(run_button, "primary")
+	time_panel.add_child(run_button)
+	step_button = _button(_tr("單步", "Step"), _step, "Step")
+	step_button.custom_minimum_size = Vector2(64, 38)
+	step_button.tooltip_text = _tr("暫停時推進一個模擬步數。", "Advance a single tick while paused.")
+	time_panel.add_child(step_button)
+	speed_select = _options(time_panel, ["1×", "2×", "4×", "8×"], "Speed")
+	speed_select.custom_minimum_size = Vector2(70, 38)
+	speed_select.tooltip_text = _tr("模擬速度", "Simulation speed")
+	speed_select.select(speed_index)
+	speed_select.item_selected.connect(func(next: int) -> void: speed_index = next)
+	time_status_label = _label("", 14, MINT)
+	time_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	time_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	time_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_top.add_child(time_status_label)
+	mode_select = _options(hud_top, ["觀察者", "地圖編輯", "上帝模式"] if chinese else ["Observer", "Map editor", "God mode"], "Mode")
+	mode_select.size_flags_horizontal = Control.SIZE_SHRINK_END
+	mode_select.custom_minimum_size = Vector2(116, 38)
+	mode_select.tooltip_text = _tr("玩家模式：觀察者可讀取，上帝模式可管理，地圖編輯時暫停。", "Modes: Observer reads, God manages, and Map Editor pauses time.")
+	mode_select.select(mode)
+	mode_select.item_selected.connect(_set_mode)
+	hud_settings = _button(_tr("設定", "Settings"), _on_hud_navigation.bind("settings"), "Settings")
+	hud_settings.custom_minimum_size = Vector2(77, 38)
+	hud_top.add_child(hud_settings)
+
+func _update_time_title() -> void:
+	if not is_instance_valid(time_status_label):
+		return
+	var names := {
+		"ecology": _tr("生態生活示範", "Ecology & village demo"),
+		"survival": _tr("生存示範", "Survival demo"),
+		"tribal": _tr("雙部落示範", "Two-tribe demo"),
+		"playable": _tr("首版沙盒", "Playable sandbox"),
+	}
+	world_title_label.text = _tr("獨立練習世界", "Separate practice world") if tutorial_active else names.get(world_title_code, _tr("目前世界", "Current world"))
+	world_title_label.tooltip_text = world_title_label.text
+	var state := _tr("暫停中", "Paused") if paused else _tr("執行中", "Running")
+	if mode == Mode.EDITOR:
+		state = _tr("編輯中 • 模擬暫停", "Editing · paused")
+	if ui_snapshot.has("tick"):
+		state += " · %s" % ui_snapshot.tick
+	time_status_label.text = state
+	time_status_label.tooltip_text = state
 
 func _make_tile_context() -> void:
 	tile_context = PopupMenu.new()
@@ -375,74 +584,48 @@ func _context_spawn(code: int) -> void:
 	_spawn_at(code, tile, false)
 
 func _build_sidebar() -> void:
-	for child in sidebar.get_children():
-		sidebar.remove_child(child)
-		child.queue_free()
-	var title := _label("GENESIS  /  MAP", 27, Color("#f3eddb"))
-	title.name = "TutorialTitle"
-	sidebar.add_child(title)
-	var brand := _row(sidebar)
-	brand.name = "TutorialBrand"
-	var label := _label(_tr("製圖工作臺　P02", "Atlas workshop   P02"), 14, MINT)
-	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	brand.add_child(label)
-	brand.add_child(_button(_tr("English", "繁體中文"), _toggle_language, "Language"))
-	var beginner := _button(_tr("新手教學", "Beginner tutorial"), _open_tutorial, "BeginnerTutorial")
-	beginner.custom_minimum_size.y = 40
-	beginner.add_theme_color_override("font_color", Color("#d1f0d1"))
-	sidebar.add_child(beginner)
-	_tutorial_notice = _label(_tr("目前在獨立練習世界。\n練習不會動到正式存檔。\n右側照指示操作；隨時可離開。",
-		"You are in a separate practice world.\nPractice never touches game saves.\nFollow the guide on the right, or leave any time."), 15, MUTED)
-	_tutorial_notice.name = "TutorialNotice"
-	_tutorial_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	sidebar.add_child(_tutorial_notice)
-	_section(_tr("01   模式與時間", "01   MODE AND TIME"))
-	var mode_names := ["觀察者", "地圖編輯", "上帝模式"] if chinese else ["Observer", "Map editor", "God mode"]
-	mode_select = _options(sidebar, mode_names, "Mode")
-	mode_select.select(mode)
-	mode_select.item_selected.connect(_set_mode)
-	time_panel = _row(sidebar)
-	run_button = _button("", _toggle_run, "RunPause")
-	time_panel.add_child(run_button)
-	step_button = _button(_tr("步進", "Step"), _step, "Step")
-	time_panel.add_child(step_button)
-	speed_select = _options(time_panel, ["1×", "2×", "4×", "8×"], "Speed")
-	speed_select.select(speed_index)
-	speed_select.item_selected.connect(func(next: int) -> void: speed_index = next)
-	campaign_panel = CampaignPanel.new()
-	campaign_panel.name = "CampaignPanel"
-	sidebar.add_child(campaign_panel)
-	campaign_panel.setup(self)
-	var probe := HBoxContainer.new()
-	probe.name = "GodActions"
-	god_panel = probe
-	sidebar.add_child(probe)
-	species_select = _options(probe, SPECIES_ZH if chinese else SPECIES, "Species")
-	probe.add_child(_button(_tr("新增居民", "Spawn"), _spawn, "Spawn"))
-	_section(_tr("03   居民追蹤", "03   FOLLOW RESIDENT"))
-	resident_select = _options(sidebar, [_tr("不追蹤", "No follow")], "Follow")
+	_clear_children(sidebar)
+	_build_fixed_toolbar()
+	hud_sections.clear()
+	for key in HUD_KEYS:
+		var pane := _column(sidebar)
+		pane.name = "HudPane_" + key
+		hud_sections[key] = pane
+
+	_tutorial_notice.text = _tr("目前在獨立練習世界。練習不會動到正式存檔。依照上方指示操作；隨時可離開。",
+		"You are in a separate practice world. Practice never touches game saves. Follow the guide above, or leave any time.")
+	var heading := hud_navigation.get_parent().get_node("HudHeading") as Label
+	heading.text = _tr("控制面板", "Control panel")
+	var observe_pane: VBoxContainer = hud_sections.observe
+	_panel_heading(observe_pane, _tr("世界狀態", "World status"))
+	state_label = _label("", 15)
+	observe_pane.add_child(state_label)
+	_panel_hint(observe_pane, _tr("點地圖可查看地塊、物件或居民。", "Choose a map tile, object, or resident."))
+
+	var residents_pane: VBoxContainer = hud_sections.residents
+	_panel_heading(residents_pane, _tr("居民操作", "Resident actions"))
+	god_panel = _row(residents_pane)
+	god_panel.name = "GodActions"
+	species_select = _options(god_panel, SPECIES_ZH if chinese else SPECIES, "Species")
+	god_panel.add_child(_button(_tr("新增居民", "Spawn"), _spawn, "Spawn"))
+	resident_controls = _column(residents_pane)
+	_panel_heading(resident_controls, _tr("居民追蹤", "Follow resident"))
+	resident_select = _options(resident_controls, [_tr("不追蹤", "No follow")], "Follow")
 	resident_select.item_selected.connect(_follow_choice)
-	resident_details = _label("", 13, MUTED)
-	resident_details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	sidebar.add_child(resident_details)
+	resident_details = _panel_hint(resident_controls, "")
 	guard_button = CheckButton.new()
 	guard_button.name = "GuardDuty"
 	guard_button.text = _tr("將追蹤居民設為守衛", "Assign followed resident as guard")
 	guard_button.toggled.connect(_set_guard)
-	sidebar.add_child(guard_button)
+	resident_controls.add_child(guard_button)
 	resident_ids.clear()
-	tribes_panel = TribePanel.new()
-	tribes_panel.name = "TribesPanel"
-	sidebar.add_child(tribes_panel)
-	tribes_panel.setup(self)
-	ai_panel = AIPanel.new()
-	ai_panel.name = "AIPanel"
-	sidebar.add_child(ai_panel)
-	ai_panel.setup(self)
+
+	var map_pane: VBoxContainer = hud_sections.map
+	_panel_heading(map_pane, _tr("視角與地形", "View and terrain"))
+	editor_notice = _panel_hint(map_pane, _tr("切換到地圖編輯模式，即可使用地形工具。", "Switch to Map Editor to use terrain tools."))
 	editor_panel = VBoxContainer.new()
-	sidebar.add_child(editor_panel)
-	editor_panel.add_child(HSeparator.new())
-	editor_panel.add_child(_label(_tr("06   地圖工具", "06   MAP TOOLS"), 12, MINT))
+	map_pane.add_child(editor_panel)
+	_panel_heading(editor_panel, _tr("地形工具", "Terrain tools"))
 	tool_select = _options(editor_panel, TOOL_ZH if chinese else TOOLS, "Tool")
 	tool_select.item_selected.connect(_update_tool)
 	controls = VBoxContainer.new()
@@ -462,19 +645,18 @@ func _build_sidebar() -> void:
 	quantity_row = _row(controls)
 	amount_input = _number(quantity_row, _tr("存量", "Amount"), 1, 1000, 100, "Amount")
 	density_input = _number(quantity_row, _tr("密度%", "Density%"), 0, 100, 100, "Density")
-	var actions := _row(editor_panel)
+	var actions := _column(editor_panel)
 	apply_button = _button(_tr("套用至選取區", "Apply to selection"), _apply_selection, "ApplySelection")
 	actions.add_child(apply_button)
 	actions.add_child(_button(_tr("清除選取", "Clear selection"), _clear_selection, "ClearSelection"))
-	var history := _row(editor_panel)
+	var history := _equal_row(editor_panel)
 	history.add_child(_button(_tr("復原", "Undo"), _undo, "Undo"))
 	history.add_child(_button(_tr("重做", "Redo"), _redo, "Redo"))
-	_section(_tr("07   投影與移動", "07   CAMERA"))
-	var nav := _row(sidebar)
+	var nav := _row(map_pane)
 	camera_nav = nav
 	for pair in [["←", Vector2i.LEFT], ["↑", Vector2i.UP], ["↓", Vector2i.DOWN], ["→", Vector2i.RIGHT]]:
 		nav.add_child(_button(pair[0], _pan.bind(pair[1])))
-	var lens := _row(sidebar)
+	var lens := _row(map_pane)
 	camera_lens = lens
 	lens.add_child(_button(_tr("轉向", "Rotate"), _rotate, "Rotate"))
 	lens.add_child(_button("−", _detail_zoom.bind(2.0)))
@@ -488,17 +670,43 @@ func _build_sidebar() -> void:
 		if world_atlas.visible:
 			world_atlas.redraw_overlay())
 	lens.add_child(grid)
-	_section(_tr("08   世界與存檔", "08   WORLD AND ARCHIVE"))
-	state_label = _label("", 15)
-	sidebar.add_child(state_label)
-	var seed_row := _row(sidebar)
+
+
+	var build_pane: VBoxContainer = hud_sections.build
+	_panel_heading(build_pane, _tr("建造與占地", "Build and footprint"))
+	_panel_hint(build_pane, _tr("在上帝模式選部落、建築與地圖位置，再確認施工。", "In God mode choose a tribe, a building and a tile, then confirm construction."))
+
+	var tribe_pane: VBoxContainer = hud_sections.tribes
+	tribe_tabs = {}
+	tribe_buttons = {}
+	_add_drawer_tabs(tribe_pane, tribe_tabs, tribe_buttons,
+		[["economy", "TribeEconomy", _tr("經濟", "Economy")], ["diplomacy", "TribeDiplomacy", _tr("外交", "Diplomacy")]],
+		_show_tribe_tab)
+	tribes_panel = TribePanel.new()
+	tribes_panel.name = "TribesPanel"
+	tribe_tabs.economy.add_child(tribes_panel)
+	tribes_panel.setup(self)
+	campaign_panel = CampaignPanel.new()
+	campaign_panel.name = "CampaignPanel"
+	tribe_tabs.diplomacy.add_child(campaign_panel)
+	campaign_panel.setup(self)
+
+	var more_pane: VBoxContainer = hud_sections.more
+	more_tabs = {}
+	more_buttons = {}
+	_add_drawer_tabs(more_pane, more_tabs, more_buttons,
+		[["world", "MoreWorld", _tr("世界", "World")], ["save", "MoreSave", _tr("存檔", "Saves")],
+		["ai", "MoreAI", "AI"], ["help", "MoreHelp", _tr("教學", "Tutorial")]], _show_more_tab)
+	var world_pane: VBoxContainer = more_tabs.world
+	_panel_heading(world_pane, _tr("世界與示範", "World and demos"))
+	var seed_row := _row(world_pane)
 	seed_row.add_child(_label(_tr("種子", "Seed"), 14, MUTED))
 	seed_input = LineEdit.new()
 	seed_input.name = "Seed"
 	seed_input.max_length = 19
 	seed_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	seed_row.add_child(seed_input)
-	var size_row := _row(sidebar)
+	var size_row := _row(world_pane)
 	width_input = _number(size_row, _tr("寬", "W"), 1, 4096, 512, "WorldWidth")
 	height_input = _number(size_row, _tr("高", "H"), 1, 4096, 512, "WorldHeight")
 	new_ecology_toggle = CheckButton.new()
@@ -506,24 +714,29 @@ func _build_sidebar() -> void:
 	new_ecology_toggle.text = _tr("新世界生成自然資源", "Generate wild resources in new worlds")
 	new_ecology_toggle.button_pressed = prefer_new_ecology
 	new_ecology_toggle.toggled.connect(func(value: bool) -> void: prefer_new_ecology = value)
-	sidebar.add_child(new_ecology_toggle)
-	var generate := _button(_tr("依種子建立新世界", "Generate new world"), _reset, "Generate")
-	generate.disabled = mode == Mode.OBSERVER
-	sidebar.add_child(generate)
+	world_pane.add_child(new_ecology_toggle)
+	generate_button = _button(_tr("依種子建立新世界", "Generate new world"), _reset, "Generate")
+	generate_button.disabled = mode == Mode.OBSERVER
+	world_pane.add_child(generate_button)
 	activate_ecology_button = _button(_tr("啟用此世界的自然生態", "Enable wild resources in this world"), _enable_ecology, "ActivateEcology")
 	activate_ecology_button.tooltip_text = _tr("不會移動建築、替換已配置的資源或寫入存檔。", "Does not move buildings, replace existing stockpiles, or write your save.")
 	activate_ecology_button.hide()
-	sidebar.add_child(activate_ecology_button)
-	var ecology_demo := _button(_tr("開啟生態生活示範", "Load ecology and village demo"), _start_ecology_demo, "EcologyDemo")
-	ecology_demo.tooltip_text = _tr("建立獨立示範世界，離開目前未儲存的世界；不覆寫任何存檔。", "Starts a separate demo, leaving the current unsaved world. No saved game is overwritten.")
-	sidebar.add_child(ecology_demo)
-	var demo := _button(_tr("開啟生存示範", "Load survival demo"), _start_demo, "SurvivalDemo")
-	demo.tooltip_text = _tr("建立有居民和有限資源的新世界，不覆寫存檔。", "Create a new world with residents and finite resources, without overwriting saves.")
-	sidebar.add_child(demo)
-	var slots := _row(sidebar)
+	world_pane.add_child(activate_ecology_button)
+	ecology_demo_button = _button(_tr("開啟生態生活示範", "Load ecology and village demo"), _start_ecology_demo, "EcologyDemo")
+	ecology_demo_button.tooltip_text = _tr("建立獨立示範世界，離開目前未儲存的世界；不覆寫任何存檔。", "Starts a separate demo, leaving the current unsaved world. No saved game is overwritten.")
+	world_pane.add_child(ecology_demo_button)
+	survival_demo_button = _button(_tr("開啟生存示範", "Load survival demo"), _start_demo, "SurvivalDemo")
+	survival_demo_button.tooltip_text = _tr("建立有居民和有限資源的新世界，不覆寫存檔。", "Create a new world with residents and finite resources, without overwriting saves.")
+	world_pane.add_child(survival_demo_button)
+
+	tribes_panel.demo.reparent(world_pane, false)
+	campaign_panel.scenario.reparent(world_pane, false)
+	var save_pane: VBoxContainer = more_tabs.save
+	_panel_heading(save_pane, _tr("手動與自動存檔", "Manual and automatic saves"))
+	var slots := _equal_row(save_pane)
 	slots.add_child(_button(_tr("儲存", "Save"), _save, "Save"))
 	slots.add_child(_button(_tr("讀取", "Load"), _load_save.bind(false), "Load"))
-	slots.add_child(_button(_tr("上一份存檔", "Previous save"), _load_save.bind(true), "Previous"))
+	save_pane.add_child(_button(_tr("上一份存檔", "Previous save"), _load_save.bind(true), "Previous"))
 	var auto := CheckButton.new()
 	auto.name = "AutosaveEnabled"
 	auto.text = _tr("自動存檔（獨立欄位）", "Autosave (separate slot)")
@@ -531,17 +744,111 @@ func _build_sidebar() -> void:
 	auto.toggled.connect(func(value: bool) -> void:
 		auto_enabled = value
 		_reset_autosave_clock())
-	sidebar.add_child(auto)
-	var autoslots := _row(sidebar)
+	save_pane.add_child(auto)
+	var autoslots := _column(save_pane)
 	autoslots.add_child(_button(_tr("讀取自動存檔", "Load autosave"), _load_auto.bind(false), "AutoLoad"))
 	autoslots.add_child(_button(_tr("上一份自動檔", "Previous auto"), _load_auto.bind(true), "AutoPrevious"))
 	auto_note = _label(auto_notice, 12, MUTED)
 	auto_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	sidebar.add_child(auto_note)
+	save_pane.add_child(auto_note)
+
+	var help_pane: VBoxContainer = more_tabs.help
+	_panel_heading(help_pane, _tr("第一次玩", "First steps"))
+	_panel_hint(help_pane, _tr("到獨立地圖練習，不會改動目前世界或存檔。", "Practice in a separate map without changing your world or saves."))
+	var beginner := _button(_tr("開始新手教學", "Start beginner tutorial"), _open_tutorial, "BeginnerTutorial")
+	beginner.custom_minimum_size.y = 40
+	HudShell.style_button(beginner, "primary")
+	help_pane.add_child(beginner)
+	ai_panel = AIPanel.new()
+	ai_panel.name = "AIPanel"
+	more_tabs.ai.add_child(ai_panel)
+	ai_panel.setup(self)
+
+	var settings: VBoxContainer = hud_sections.settings
+	_panel_heading(settings, _tr("介面設定", "Interface settings"))
+	var text_size := CheckButton.new()
+	text_size.name = "HudLargeText"
+	text_size.text = _tr("放大介面文字", "Larger UI text")
+	text_size.button_pressed = hud_large_text
+	text_size.toggled.connect(_set_hud_text_size)
+	settings.add_child(text_size)
+	settings.add_child(_button(_tr("切換到 English", "切換到繁體中文"), _toggle_language, "Language"))
+	_panel_hint(settings, _tr("只會改變介面，不會更動遊戲存檔。", "Interface preferences do not change your saved game."))
+	_apply_hud_text_size()
+	_show_more_tab(active_more)
+	_show_tribe_tab(active_tribe)
+	_show_hud_section(active_section)
 	_sync_map_presentation()
 	_set_tutorial_sidebar()
 	_update_mode_controls()
 	_update_tool(tool_select.selected)
+
+func _add_drawer_tabs(parent: Container, panes: Dictionary, buttons: Dictionary,
+		definitions: Array, show_tab: Callable) -> void:
+	var row := _equal_row(parent)
+	for definition: Array in definitions:
+		var key: String = definition[0]
+		var tab := _button(definition[2], show_tab.bind(key), definition[1])
+		tab.clip_text = true
+		tab.custom_minimum_size.x = 34
+		buttons[key] = tab
+		row.add_child(tab)
+	for definition: Array in definitions:
+		var pane := _column(parent)
+		panes[definition[0]] = pane
+
+func _select_drawer(panes: Dictionary, buttons: Dictionary, key: String) -> void:
+	for name: String in panes:
+		panes[name].visible = name == key
+		HudShell.style_button(buttons[name], "selected" if name == key else "plain")
+		buttons[name].set_pressed_no_signal(name == key)
+
+func _show_more_tab(key: String) -> void:
+	if not more_tabs.has(key):
+		return
+	active_more = key
+	_select_drawer(more_tabs, more_buttons, key)
+	hud_scroll.scroll_vertical = 0
+
+func _show_tribe_tab(key: String) -> void:
+	if not tribe_tabs.has(key):
+		return
+	active_tribe = key
+	_select_drawer(tribe_tabs, tribe_buttons, key)
+	hud_scroll.scroll_vertical = 0
+
+func _on_hud_navigation(key: String) -> void:
+	_show_hud_section("" if active_section == key else key)
+
+func _show_hud_section(key: String) -> void:
+	if not key.is_empty() and not hud_sections.has(key):
+		return
+	if not is_instance_valid(resident_controls):
+		return
+	active_section = key
+	hud_navigation.set_active(key)
+	HudShell.style_button(hud_settings, "selected" if key == "settings" else "plain")
+	for name: String in hud_sections:
+		hud_sections[name].visible = name == key
+	var resident_home: VBoxContainer = hud_sections.observe if key == "observe" else hud_sections.residents
+	if resident_controls.get_parent() != resident_home:
+		resident_controls.reparent(resident_home, false)
+	var tribe_home: VBoxContainer = hud_sections.build if key == "build" else tribe_tabs.economy
+	if tribes_panel.get_parent() != tribe_home:
+		tribes_panel.reparent(tribe_home, false)
+	tribes_panel.set_build_panel(key == "build")
+	hud_scroll.scroll_vertical = 0
+	_sync_welcome_dock()
+
+func _sync_welcome_dock() -> void:
+	# The optional first-start welcome sits by the categories, never over the
+	# map or in a row that takes height from it. Only actual practice needs a
+	# wide instructional header next to the independent practice viewport.
+	if tutorial_panel == null:
+		return
+	var welcome := tutorial_panel.visible and not tutorial_active and tutorial_panel.get_parent() == welcome_host
+	welcome_host.visible = welcome
+	hud_scroll.visible = not tutorial_active and not welcome and not active_section.is_empty()
 
 func _toggle_language() -> void:
 	_close_tile_context()
@@ -592,21 +899,16 @@ func _update_mode_controls() -> void:
 		_sync_pointer_tool(tool_select.selected)
 	editor_panel.visible = editor and not tutorial_active
 	god_panel.visible = mode == Mode.GOD and not tutorial_active
-	run_button.disabled = editor
-	step_button.disabled = editor or not paused
-	speed_select.disabled = editor
 	run_button.text = _tr("執行", "Run") if paused else _tr("暫停", "Pause")
-	var generate: Button = sidebar.get_node_or_null("Generate")
-	if generate != null:
-		generate.disabled = mode == Mode.OBSERVER or not paused
-	var demo: Button = sidebar.get_node_or_null("SurvivalDemo")
-	if demo != null:
-		demo.disabled = mode == Mode.OBSERVER or not paused
-	if activate_ecology_button != null:
-		activate_ecology_button.disabled = mode == Mode.OBSERVER or not paused
-	var ecology_demo: Button = sidebar.get_node_or_null("EcologyDemo")
-	if ecology_demo != null:
-		ecology_demo.disabled = mode == Mode.OBSERVER or not paused
+	for button: Button in [generate_button, survival_demo_button, ecology_demo_button, activate_ecology_button]:
+		if button != null:
+			button.disabled = mode == Mode.OBSERVER or not paused
+	editor_notice.visible = not editor and not tutorial_active
+	mode_select.disabled = tutorial_active
+	run_button.disabled = editor or tutorial_active
+	step_button.disabled = editor or not paused or tutorial_active
+	speed_select.disabled = editor or tutorial_active
+	_update_time_title()
 	if tribes_panel != null:
 		tribes_panel.demo.disabled = mode == Mode.OBSERVER or not paused
 	if ai_panel != null:
@@ -798,6 +1100,7 @@ func _start_ecology_demo() -> void:
 		return
 	_set_mode(Mode.OBSERVER)
 	_after_world_change()
+	world_title_code = "ecology"
 	var tribes: Array = ui_snapshot.get("tribes", [])
 	if not tribes.is_empty():
 		var home := Vector2i(int(tribes[0].x), int(tribes[0].y))
@@ -813,12 +1116,14 @@ func _start_demo() -> void:
 		return
 	_set_mode(Mode.OBSERVER)
 	_after_world_change()
+	world_title_code = "survival"
 	message = _tr("已開啟生存示範。選擇居民後按執行，觀察採集、進食與休息。",
 		"Survival demo loaded. Follow a resident and press Run to watch gathering, eating, and resting.")
 	_update_readout()
 
 func _after_world_change() -> void:
 	_close_tile_context()
+	world_title_code = ""
 	world_atlas.resident_layer.reset_residents()
 	full_map = not tutorial_active
 	_sync_map_presentation()
@@ -963,14 +1268,25 @@ func _refresh_people() -> void:
 		selected = p
 		if tutorial_active:
 			region = (p - Vector2i.ONE * (EDGE >> 1)).clamp(Vector2i.ZERO, _region_limit())
-		var format := _tr("#%d %s · %d,%d · %s\n年齡 %d Tick｜飢餓 %d／100\n體力 %d／100｜生命 %d／100",
-			"#%d %s · %d,%d · %s\nAge %d ticks | Hunger %d/100\nEnergy %d/100 | Health %d/100")
-		resident_details.text = format % [follow_id, _species_name(str(followed.species)), p.x, p.y,
-			_activity_name(str(followed.get("activity","idle"))), followed.age_ticks, followed.hunger,
-			followed.energy, followed.health]
-		resident_details.text += "\n" + (_tr("職責：守衛", "Duty: guard") if followed.get("combat_duty") == "guard" else _tr("職責：平民", "Duty: civilian"))
+		resident_details.text = _resident_readout(followed)
 	atlas.focused_id = follow_id
 	world_atlas.focused_id = follow_id
+
+func _resident_readout(person: Dictionary) -> String:
+	var format := _tr("#%d %s · %d,%d · %s\n年齡 %d Tick｜飢餓 %d／100\n體力 %d／100｜生命 %d／100",
+		"#%d %s · %d,%d · %s\nAge %d ticks | Hunger %d/100\nEnergy %d/100 | Health %d/100")
+	var body := format % [int(person.id), _species_name(str(person.species)), int(person.x), int(person.y),
+		_activity_name(str(person.get("activity", "idle"))), int(person.age_ticks), int(person.hunger),
+		int(person.energy), int(person.health)]
+	return body + "\n" + (_tr("職責：守衛", "Duty: guard") if person.get("combat_duty") == "guard" else _tr("職責：平民", "Duty: civilian"))
+
+func _selected_resident() -> Dictionary:
+	if mode == Mode.EDITOR or tribes_panel.is_choosing_footprint():
+		return {}
+	for entry: Dictionary in ui_snapshot.residents:
+		if (follow_id > 0 and int(entry.id) == follow_id) or (follow_id == 0 and Vector2i(int(entry.x), int(entry.y)) == selected):
+			return entry
+	return {}
 
 func _activity_name(raw: String) -> String:
 	var keys := ["idle", "exploring", "seeking_food", "gathering", "eating", "resting", "working"]
@@ -1015,12 +1331,13 @@ func _update_readout() -> void:
 		region_label.text = "%s   ·   X %d–%d  Y %d–%d   /   %d × %d   ·   %d°" % [
 			_tr("練習地圖", "PRACTICE MAP"), region.x, last.x, region.y, last.y, dimensions.x, dimensions.y, atlas.turn * 90]
 	elif full_map:
-		region_label.text = _tr("全圖總覽 · %d × %d · 上方為北", "FULL MAP · %d × %d · NORTH UP") % [dimensions.x, dimensions.y]
+		region_label.text = _tr("全圖總覽 · %d × %d · 北朝上", "Full map · %d × %d · North up") % [dimensions.x, dimensions.y]
 	else:
 		var camera_tile := Vector2i(world_atlas.center.round())
 		region_label.text = _tr("3D 地圖 · %d × %d · 中心 %d,%d", "3D WORLD · %d × %d · CENTER %d,%d") % [
 			dimensions.x, dimensions.y, camera_tile.x, camera_tile.y]
-	state_label.text = "Tick %s   /   %s %d" % [ui_snapshot.tick, _tr("居民", "Residents"), ui_snapshot.residents.size()]
+	state_label.text = _tr("模擬步數 %s　／　居民 %d", "Tick %s  /  Residents %d") % [ui_snapshot.tick, ui_snapshot.residents.size()]
+	_update_time_title()
 	if activate_ecology_button != null:
 		activate_ecology_button.visible = not tutorial_active and not bool(ui_snapshot.get("ecology_enabled", false))
 		activate_ecology_button.disabled = not paused or mode == Mode.OBSERVER
@@ -1030,7 +1347,7 @@ func _update_readout() -> void:
 	if tile.size() == 4 and not tutorial_active and bool(ui_snapshot.get("ecology_enabled", false)):
 		natural = EcologyView.describe(world.tile_ecology(selected.x, selected.y), chinese)
 	_update_footprint_overlay()
-	object_focus_button.visible = not tutorial_active and tile.size() == 4 and (tile[2] > 0 or not site.is_empty() or not natural.is_empty())
+	_update_selection_card(tile, site, natural)
 	if tile.size() == 4:
 		var note := ""
 		if tile[2] > 0:
@@ -1055,6 +1372,81 @@ func _update_readout() -> void:
 			_tr("選取", "Selection"), selection.size.x, selection.size.y]
 	pick_label.tooltip_text = pick_label.text
 	status_label.text = message
+	status_label.tooltip_text = message
+	if status_label.text.is_empty():
+		status_label.text = _tr("滾輪縮放　·　右鍵拖曳　·　點選地塊", "Scroll to zoom  ·  Right-drag to pan  ·  Click a tile") if not full_map and not tutorial_active else _tr("點選地塊即可查看資訊。", "Click a tile to inspect it.")
+
+func _dismiss_map_selection() -> void:
+	if tutorial_active:
+		return
+	_close_tile_context()
+	selected = INVALID
+	follow_id = 0
+	_clear_selection()
+	_refresh()
+
+func _update_selection_card(tile: PackedInt32Array, site: String, natural: String) -> void:
+	if tutorial_active or tile.size() != 4:
+		selection_card.hide_selection()
+		return
+	var terrain: String = (TERRAIN_ZH if chinese else TERRAINS)[tile[0]]
+	var place := _tr("座標 %d, %d", "Tile %d, %d") % [selected.x, selected.y]
+	var ground := _tr("%s · 高度 %d", "%s · Elevation %d") % [terrain, tile[1]]
+	var title := terrain
+	var kind := "tile"
+	var lines := PackedStringArray([place, ground])
+	var extra := PackedStringArray()
+	var footprint: Dictionary = occupied_buildings.get(selected, {})
+	var focusable := tile[2] > 0 or not site.is_empty() or not natural.is_empty()
+	var person := _selected_resident() if footprint.is_empty() and site.is_empty() else {}
+	if not footprint.is_empty():
+		var building_index := Footprints.KINDS.find(str(footprint.kind))
+		var rect: Rect2i = footprint.rect
+		if building_index >= 0:
+			title = (TribePanel.BUILDINGS_ZH if chinese else TribePanel.BUILDINGS)[building_index]
+		kind = "building"
+		lines.insert(0, _tr("占地 %d × %d 格", "Footprint %d × %d") % [rect.size.x, rect.size.y])
+		lines.insert(1, _tr("部落 #%d", "Tribe #%d") % int(footprint.tribe_id))
+		extra.append(_tr("建築左上角 %d, %d", "Upper-left anchor %d, %d") % [rect.position.x, rect.position.y])
+		for tribe: Dictionary in ui_snapshot.get("tribes", []):
+			if int(tribe.id) == int(footprint.tribe_id):
+				var stock: Dictionary = tribe.economy.stock
+				extra.append(_tr("部落共用庫存：食物 %d、木材 %d、石材 %d、木板 %d",
+					"Shared tribal stock: %d food, %d wood, %d stone, %d planks") % [stock.food, stock.wood, stock.stone, stock.planks])
+				break
+	elif not site.is_empty():
+		kind = "camp"
+		title = _tr("部落營地", "Tribal camp")
+		lines.insert(0, site)
+	elif not person.is_empty():
+		kind = "resident"
+		title = _tr("%s居民 #%d", "%s resident #%d") % [_species_name(str(person.species)), int(person.id)]
+		lines = _resident_readout(person).split("\n")
+		if not lines.is_empty():
+			lines.remove_at(0)
+		lines.insert(0, _tr("%s · %s", "%s · %s") % [place, _activity_name(str(person.activity))])
+		extra.append(ground)
+	elif not natural.is_empty():
+		kind = "resource"
+		title = natural.get_slice("：" if chinese else ":", 0)
+		lines.append(natural)
+	elif tile[2] > 0:
+		kind = "resource"
+		title = (RESOURCE_ZH if chinese else RESOURCES)[tile[2]]
+	if tile[2] > 0:
+		var quantity := _tr("%s存量 %d", "%s stock %d") % [(RESOURCE_ZH if chinese else RESOURCES)[tile[2]], tile[3]]
+		if kind == "building" or kind == "camp" or kind == "resident":
+			extra.append(quantity)
+		else:
+			lines.append(quantity)
+			extra.append(_tr("這是地圖配置的固定存量，不會因自然生態而自動補滿。", "This is a placed stockpile; natural ecology does not replenish it."))
+	if not natural.is_empty() and kind != "resource":
+		extra.append(natural)
+	if selection.has_area():
+		extra.append(_tr("矩形選取 %d × %d", "Rectangle %d × %d") % [selection.size.x, selection.size.y])
+	selection_card.show_selection({"kind": kind, "title": title, "summary": "\n".join(lines),
+		"detail": "\n".join(extra), "can_focus": focusable,
+		"selection_key": title + str(follow_id) if kind == "resident" else str(selected)}, chinese)
 
 func _focus_selected_object() -> void:
 	if tutorial_active or selected == INVALID:
@@ -1230,6 +1622,11 @@ func _redo() -> void:
 		_report_edit(world.redo_edit())
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		if selection_card.visible and not tile_context.visible and not spawn_species_menu.visible:
+			_dismiss_map_selection()
+			get_viewport().set_input_as_handled()
+			return
 	if tutorial_active:
 		return
 	if world != null and mode == Mode.EDITOR and event is InputEventKey and event.pressed and not event.echo and event.is_command_or_control_pressed():
@@ -1316,7 +1713,9 @@ func _tutorial_welcome_seen() -> bool:
 
 func _maybe_show_launch_tutorial() -> void:
 	if not _tutorial_welcome_seen():
+		welcome_host.show()
 		tutorial_panel.show_welcome()
+		_sync_welcome_dock()
 
 func _dismiss_tutorial_welcome() -> void:
 	var preferences := ConfigFile.new()
@@ -1327,18 +1726,18 @@ func _dismiss_tutorial_welcome() -> void:
 
 func _open_tutorial() -> void:
 	if not tutorial_active:
+		welcome_host.show()
 		tutorial_panel.show_welcome()
+		_sync_welcome_dock()
 	else:
 		_tutorial_sync()
 
 func _set_tutorial_sidebar() -> void:
-	if tutorial_active:
-		for child in sidebar.get_children():
-			var control := child as Control
-			if control != null:
-				control.visible = child.name in ["TutorialTitle", "TutorialBrand", "BeginnerTutorial", "TutorialNotice"]
-	else:
-		_tutorial_notice.hide()
+	hud_navigation.visible = not tutorial_active
+	hud_settings.visible = not tutorial_active
+	_tutorial_notice.visible = tutorial_active
+	_sync_welcome_dock()
+	_update_time_title()
 
 func _tutorial_sync() -> void:
 	if tutorial_panel != null and tutorial_panel.visible:
@@ -1368,12 +1767,15 @@ func _enter_tutorial() -> bool:
 		"selection": selection, "follow": follow_id, "turn": atlas.turn,
 		"zoom": atlas.zoom, "grid": atlas.show_grid, "speed": speed_index,
 		"auto_notice": auto_notice, "auto_tick": auto_last_tick, "auto_ms": auto_last_ms,
+		"hud_section": active_section, "hud_more": active_more, "world_title": world_title_code,
 		"tools": [tool_select.selected, terrain_select.selected, resource_select.selected,
 			species_select.selected, radius_input.value, elevation_input.value, amount_input.value,
 			density_input.value, seed_input.text, width_input.value, height_input.value],
 	}
 	_set_paused(true)
 	tutorial_active = true
+	tutorial_panel.reparent(map_stage, false)
+	map_stage.move_child(tutorial_panel, 1)
 	full_map = false
 	world = practice
 	mode = Mode.EDITOR
@@ -1401,6 +1803,8 @@ func _leave_tutorial() -> void:
 	timeline.stop()
 	paused = true
 	tutorial_active = false
+	tutorial_panel.hide()
+	tutorial_panel.reparent(welcome_host, false)
 	full_map = _practice_previous.full_map
 	world = _practice_previous.world
 	mode = _practice_previous.mode
@@ -1417,6 +1821,9 @@ func _leave_tutorial() -> void:
 	auto_notice = _practice_previous.auto_notice
 	auto_last_tick = _practice_previous.auto_tick
 	auto_last_ms = _practice_previous.auto_ms
+	active_section = _practice_previous.hud_section
+	active_more = _practice_previous.hud_more
+	world_title_code = _practice_previous.world_title
 	var tools: Array = _practice_previous.tools
 	_practice_previous.clear()
 	_build_sidebar()
@@ -1443,6 +1850,7 @@ func _smoke() -> void:
 	await get_tree().process_frame
 	archive_override = ProjectSettings.globalize_path("user://smoke-%s-%s.sqlite3" % [OS.get_process_id(), Time.get_ticks_usec()])
 	tutorial_preferences_override = archive_override + ".tutorial.cfg"
+	hud_preferences_override = archive_override + ".hud.cfg"
 	_maybe_show_launch_tutorial()
 	if not tutorial_panel.visible:
 		push_error("GENESIS_SMOKE_FAIL: beginner welcome missing on a fresh launch")
@@ -1478,8 +1886,11 @@ func _smoke() -> void:
 		failure = await CampaignSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await TutorialSmoke.exercise(self)
-	if FileAccess.file_exists(tutorial_preferences_override):
-		DirAccess.remove_absolute(tutorial_preferences_override)
+	if failure.is_empty():
+		failure = await HudSmoke.run(self)
+	for preferences: String in [tutorial_preferences_override, hud_preferences_override]:
+		if FileAccess.file_exists(preferences):
+			DirAccess.remove_absolute(preferences)
 	for archive in [archive_override, _auto_path()]:
 		for suffix in ["", "-wal", "-shm", "-journal"]:
 			if FileAccess.file_exists(archive + suffix):

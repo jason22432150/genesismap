@@ -15,6 +15,12 @@ var chinese := true:
 			chinese = value
 			queue_redraw()
 
+var inspector_inset := 0.0:
+	set(value):
+		if not is_equal_approx(inspector_inset, value):
+			inspector_inset = value
+			hovered = INVALID
+			queue_redraw()
 var world_size := Vector2i.ZERO
 var raster_size := Vector2i.ZERO
 var picked := INVALID
@@ -127,12 +133,16 @@ func fit_rect() -> Rect2:
 	if world_size.x <= 0 or world_size.y <= 0:
 		return Rect2()
 	var space := size - Vector2(SIDE_PAD * 2, TOP_PAD + BOTTOM_PAD)
-	if space.x <= 0 or space.y <= 0:
+	var available_width := space.x - inspector_inset
+	if available_width <= 0 or space.y <= 0:
 		return Rect2()
 	var dimensions := Vector2(world_size)
-	var stretch := minf(space.x / dimensions.x, space.y / dimensions.y)
+	var stretch := minf(available_width / dimensions.x, space.y / dimensions.y)
 	var fitted := dimensions * stretch
-	return Rect2(Vector2(SIDE_PAD, TOP_PAD) + (space - fitted) / 2.0, fitted)
+	# Keep its normal map center when the textured square already fits. Only
+	# shift left as far as needed to clear this overlay, not a whole card width.
+	var x := minf((space.x - fitted.x) / 2.0, available_width - fitted.x)
+	return Rect2(Vector2(SIDE_PAD + x, TOP_PAD + (space.y - fitted.y) / 2.0), fitted)
 
 func screen_to_tile(pos: Vector2) -> Vector2i:
 	if texture == null:

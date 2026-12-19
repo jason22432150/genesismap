@@ -27,8 +27,7 @@ var requested_target := 0
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
-	add_child(HSeparator.new())
-	add_child(app._label(app._tr("02   沙盒／外交", "02   SANDBOX AND DIPLOMACY"), 12, app.MINT))
+	add_child(app._label(app._tr("外交與交鋒", "Diplomacy and skirmishes"), 16, app.MINT))
 	scenario = app._button(app._tr("開啟首版沙盒情境", "Start playable sandbox"), _start, "PlayableDemo")
 	scenario.tooltip_text = app._tr("切換到上帝模式或地圖編輯後可開始。不會覆蓋手動存檔。", "Switch to God mode or Map Editor to start. This does not overwrite manual saves.")
 	add_child(scenario)
@@ -141,6 +140,7 @@ func _start() -> void:
 	if app.mode == app.Mode.OBSERVER or not app.paused or not app.world.begin_playable_demo():
 		return
 	app._after_world_change()
+	app.world_title_code = "playable"
 	app._set_mode(app.Mode.GOD)
 	app.message = app._tr("沙盒已開啟。可先締盟或宣戰，再按執行觀察。也可切換模式製圖或追蹤居民。",
 		"The sandbox is ready. Make a pact or declare war, then press Run to observe. Switch modes to edit the map or follow residents.")

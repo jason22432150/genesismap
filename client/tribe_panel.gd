@@ -42,11 +42,14 @@ var roster_ids: Array[int] = []
 var trade_ids: Array[int] = []
 var tribe_id := 0
 var camps: Array = []
+var build_panel := false
+var last_economy_action := Action.HARVEST
+var panel_heading: Label
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
-	add_child(HSeparator.new())
-	add_child(app._label(app._tr("04   部落與國家", "04   TRIBES AND NATIONS"), 12, app.MINT))
+	panel_heading = app._label(app._tr("部落與國家", "Tribes and nations"), 16, app.MINT)
+	add_child(panel_heading)
 	var choose: HBoxContainer = app._row(self)
 	roster = app._options(choose, [], "TribeRoster")
 	roster.item_selected.connect(_select)
@@ -74,7 +77,7 @@ func setup(owner_app: Control) -> void:
 		["採集選取地塊", "建築", "製造木板", "部落交易", "嘗試建國", "國家政策"] if app.chinese else
 		["Harvest selected tile", "Build", "Craft planks", "Trade with tribe", "Found nation", "Set nation policy"],
 		"TribeAction")
-	action.item_selected.connect(func(_index: int) -> void: _action_controls())
+	action.item_selected.connect(_change_action)
 	harvest_items = app._row(actions)
 	harvest_resource = app._options(harvest_items, ["食物", "木材", "石材"] if app.chinese else ["Food", "Wood", "Stone"], "HarvestResource")
 	harvest_count = app._number(harvest_items, app._tr("數量", "Units"), 1, 12, 5, "HarvestAmount")
@@ -154,8 +157,10 @@ func _refresh() -> void:
 	var camp := _current()
 	var god: bool = app.mode == app.Mode.GOD
 	focus.disabled = camp.is_empty()
-	form.visible = god
+	form.visible = god and not build_panel
 	actions.visible = god and not camp.is_empty()
+	view.visible = not build_panel or camp.is_empty()
+	panel_heading.visible = not build_panel
 	demo.disabled = app.mode == app.Mode.OBSERVER or not app.paused
 	var chosen: Vector2i = app.selected
 	found.disabled = chosen.x < 0
@@ -199,8 +204,29 @@ func _refresh() -> void:
 				trade_target.add_item(_name(other))
 	_action_controls()
 
+func set_build_panel(enabled: bool) -> void:
+	if build_panel == enabled:
+		return
+	build_panel = enabled
+	action.visible = not build_panel
+	if build_panel:
+		if action.selected != Action.BUILD:
+			last_economy_action = action.selected
+		action.select(Action.BUILD)
+	else:
+		action.select(last_economy_action)
+	_refresh()
+
+func _change_action(index: int) -> void:
+	if index == Action.BUILD and not build_panel:
+		app._show_hud_section("build")
+		return
+	if not build_panel:
+		last_economy_action = index
+	_action_controls()
+
 func is_choosing_footprint() -> bool:
-	return action != null and action.selected == Action.BUILD and tribe_id > 0 and app.mode == app.Mode.GOD and not app.tutorial_active
+	return build_panel and action != null and action.selected == Action.BUILD and tribe_id > 0 and app.mode == app.Mode.GOD and not app.tutorial_active
 
 func _action_controls() -> void:
 	var current := action.selected
@@ -248,6 +274,7 @@ func _start_demo() -> void:
 		return
 	app._set_mode(app.Mode.OBSERVER)
 	app._after_world_change()
+	app.world_title_code = "tribal"
 	app.message = app._tr("已開啟雙部落示範。按「執行」觀察離線經濟與建國。", "Two-tribe demo loaded. Press Run to observe offline economy and nation formation.")
 	app._update_readout()
 
