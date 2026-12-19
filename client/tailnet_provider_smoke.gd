@@ -79,6 +79,25 @@ static func _draft(panel: Control, id: String, url: String) -> void:
 		inputs[index].text_changed.emit(values[index])
 
 
+static func _credential_discarded(field: LineEdit) -> bool:
+	# A capped Godot 4.4 LineEdit can hold harmless empty undo entries.
+	# Check every real state, including transient Undo before Redo:
+	# disablement must not mask anything that could return later.
+	var editable := field.editable
+	field.editable = true
+	var clean := field.text.is_empty()
+	for direction: int in [LineEdit.MENU_UNDO, LineEdit.MENU_REDO]:
+		for attempt in range(8):
+			var more := field.has_undo() if direction == LineEdit.MENU_UNDO else field.has_redo()
+			if not more:
+				break
+			field.menu_option(direction)
+			clean = clean and field.text.is_empty()
+		clean = clean and not (field.has_undo() if direction == LineEdit.MENU_UNDO else field.has_redo())
+	field.editable = editable
+	return clean
+
+
 static func _profiles(world: Object) -> Dictionary:
 	var state: Dictionary = JSON.parse_string(world.ai_status_json())
 	var valid := {}
@@ -112,6 +131,17 @@ static func _test_profile_controls(app: Control) -> String:
 	if not opt_in.text.contains("Tailscale") or not panel.credential.secret:
 		return "Tailnet control or legacy secret field is missing"
 
+	# Verify the actual discarded key buffer on every target, independent
+	# of native Tailnet route support. Never use a real key.
+	_draft(panel, "fixture-tailnet", TEST_TAILNET)
+	panel.credential.insert_text_at_caret(DISCARDED_INPUT)
+	if panel.credential.text != DISCARDED_INPUT:
+		return "credential discard fixture did not first insert the sample"
+	panel.model.text = MODEL + "-changed"
+	panel.model.text_changed.emit(panel.model.text)
+	if not panel.credential.editable or not _credential_discarded(panel.credential):
+		return "changing a profile let the editor recover discarded credential text"
+
 	_draft(panel, "fixture-tailnet", TEST_TAILNET)
 	if not await HUD._press(app, "AIProfileSave") or not _profiles(world).is_empty() \
 			or profile_note.text != panel._tailnet_error("tailnet_opt_in_required"):
@@ -121,10 +151,11 @@ static func _test_profile_controls(app: Control) -> String:
 		return "native bridge accepted keyed Tailnet HTTP"
 	if supported:
 		panel.credential.insert_text_at_caret(DISCARDED_INPUT)
-		if not await HUD._press(app, "AITailnetHttp") or not opt_in.button_pressed \
-				or panel.requires_key.button_pressed or not panel.requires_key.disabled \
+		if not await HUD._press(app, "AITailnetHttp") or not opt_in.button_pressed:
+			return "explicit Tailnet opt-in did not activate"
+		if panel.requires_key.button_pressed or not panel.requires_key.disabled \
 				or panel.credential.editable or not panel.key_save.disabled or not panel.key_remove.disabled \
-				or not panel.credential.text.is_empty() or panel.credential.has_undo() or panel.credential.has_redo():
+				or not _credential_discarded(panel.credential):
 			return "explicit Tailnet opt-in left a key path or discarded text in undo history"
 		panel.endpoint.text = TEST_TAILNET.replace(":11434", ":11555")
 		panel.endpoint.text_changed.emit(panel.endpoint.text)

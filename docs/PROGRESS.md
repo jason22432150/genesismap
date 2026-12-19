@@ -179,3 +179,4 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 起點：[建築比例草稿 #22](https://github.com/jason22432150/genesismap/pull/22) HEAD `589942e`。回應使用者以 Tailnet IP 直接連到自己的 llama.cpp，不改主分支、不開放一般遠端 HTTP。
 - 每條連線個別同意，僅接受 Tailscale 範圍內的 IPv4 字面位址及固定模型 API 路徑，還必須由 Windows 確認路由並綁定該介面。無論有無同意，該類連線都不傳送、讀取或儲存 API Key；既有 HTTPS、本機 HTTP、離線規則與 v10 存檔不變。
 - [設定與安全驗收](TAILSCALE-LLAMA.md) 包含 Windows 未連線時的處理方式及其他平台選項。實際家用伺服器及使用者裝置需另外驗收；不合併或發布。
+- R02：Foundation #30（Run 50505420436，R01 HEAD `3a75223`）的 Windows Godot 主場景發現清空 API Key 欄仍可留在復原歷史。傳輸一直拒絕 Tailnet API Key；分兩次清空輸入欄以清除含舊輸入的編輯歷史，並讓所有平台以實際 Undo／Redo 操作驗證舊輸入無法還原。R01 不交付。
