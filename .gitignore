@@ -1,0 +1,6 @@
+/target/
+**/.godot/
+/client/bin/
+*.sqlite
+*.sqlite-*
+__pycache__/

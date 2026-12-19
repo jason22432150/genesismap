@@ -1,0 +1,15 @@
+[package]
+name = "genesis-storage"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+serde = "1"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+genesis-core = { path = "../sim-core" }
