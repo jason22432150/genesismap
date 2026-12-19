@@ -332,16 +332,17 @@ func _open_tile_context(tile: Vector2i, viewport_position: Vector2) -> void:
 		tile_context.set_item_disabled(1, true)
 		tile_context.add_item(reason)
 		tile_context.set_item_disabled(2, true)
-	# Signals give logical canvas coordinates; embedded popups use physical
-	# positions within the root window, with room for both menus at the edges.
+	# An embedded menu is positioned in the parent's logical canvas units.
+	# Only native windows require conversion to physical desktop coordinates.
 	var host := get_window()
-	var point := Vector2i((host.get_final_transform() * viewport_position).round()) + Vector2i(5, 5)
-	if not host.gui_embed_subwindows:
-		point += host.position
+	var point: Vector2i
+	if host.gui_embed_subwindows:
+		point = Vector2i(viewport_position.round()) + Vector2i(5, 5)
+		point = point.clamp(Vector2i.ZERO, (Vector2i(size) - Vector2i(245, 110)).max(Vector2i.ZERO))
+	else:
+		point = Vector2i((host.get_final_transform() * viewport_position).round()) + host.position + Vector2i(5, 5)
 		var bounds := DisplayServer.screen_get_usable_rect(host.current_screen)
 		point = point.clamp(bounds.position, (bounds.end - Vector2i(245, 110)).max(bounds.position))
-	else:
-		point = point.clamp(Vector2i.ZERO, (host.size - Vector2i(245, 110)).max(Vector2i.ZERO))
 	tile_context.position = point
 	tile_context.reset_size()
 	tile_context.popup()
