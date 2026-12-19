@@ -4,6 +4,7 @@ const AtlasView = preload("res://atlas_view.gd")
 const WorldAtlas = preload("res://world_atlas.gd")
 const ContinuousAtlasSmoke = preload("res://continuous_atlas_smoke.gd")
 const ResidentModelsSmoke = preload("res://resident_models_smoke.gd")
+const ResidentMotionSmoke = preload("res://resident_motion_smoke.gd")
 const TileSelectionSmoke = preload("res://tile_selection_smoke.gd")
 const ContextSpawnSmoke = preload("res://context_spawn_smoke.gd")
 const BiomeGenerationSmoke = preload("res://biome_generation_smoke.gd")
@@ -25,6 +26,8 @@ const TutorialPanel = preload("res://tutorial_panel.gd")
 const TutorialSmoke = preload("res://tutorial_smoke.gd")
 const HudShell = preload("res://hud_shell.gd")
 const SelectionCard = preload("res://selection_card.gd")
+const DisplaySettings = preload("res://display_settings.gd")
+const DisplaySceneSmoke = preload("res://display_scene_smoke.gd")
 const HudSmoke = preload("res://hud_smoke.gd")
 const HUD_PREFERENCES := "user://interface-preferences.cfg"
 const HUD_KEYS := ["observe", "map", "residents", "build", "tribes", "more", "settings"]
@@ -83,6 +86,11 @@ var hud_scroll: ScrollContainer
 var hud_top: HBoxContainer
 var hud_panel: PanelContainer
 var hud_settings: Button
+var display_settings: DisplaySettings
+var display_preferences_override := "" # Isolated desktop probes only.
+var resolution_select: OptionButton
+var resolution_info: Label
+var resolution_ids: Array[String] = []
 var selection_card: SelectionCard
 var hud_large_text := false
 var hud_preferences_override := "" # Smoke tests use a separate temporary settings file.
@@ -184,6 +192,11 @@ func _ready() -> void:
 			ai_panel.refresh())
 	add_child(ai_poll)
 	_read_hud_preferences()
+	display_settings = DisplaySettings.new()
+	if not display_preferences_override.is_empty():
+		display_settings.preferences_override = display_preferences_override
+	display_settings.changed.connect(_sync_resolution_ui)
+	add_child(display_settings)
 	_make_layout()
 	message = _tr("第一次玩？到「更多 → 教學」練習，或點地圖開始探索。",
 		"First time? Try More → Tutorial, or click the map to explore.")
@@ -348,6 +361,7 @@ func _make_layout() -> void:
 	map_stack.add_child(world_atlas)
 	world_atlas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	world_atlas.hide()
+	world_atlas.scene_buffer_changed.connect(_sync_resolution_status)
 	world_atlas.picked.connect(_pick)
 	world_atlas.dragged.connect(_drag)
 	world_atlas.released.connect(_release)
@@ -358,6 +372,7 @@ func _make_layout() -> void:
 	atlas.name = "MapViewport"
 	map_stack.add_child(atlas)
 	atlas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	atlas.scene_buffer_changed.connect(_sync_resolution_status)
 	atlas.picked.connect(_pick)
 	atlas.dragged.connect(_drag)
 	atlas.released.connect(_release)
@@ -479,7 +494,7 @@ func _build_fixed_toolbar() -> void:
 	speed_select.custom_minimum_size = Vector2(70, 38)
 	speed_select.tooltip_text = _tr("模擬速度", "Simulation speed")
 	speed_select.select(speed_index)
-	speed_select.item_selected.connect(func(next: int) -> void: speed_index = next)
+	speed_select.item_selected.connect(_set_speed)
 	time_status_label = _label("", 14, MINT)
 	time_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	time_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -494,6 +509,46 @@ func _build_fixed_toolbar() -> void:
 	hud_settings = _button(_tr("設定", "Settings"), _on_hud_navigation.bind("settings"), "Settings")
 	hud_settings.custom_minimum_size = Vector2(77, 38)
 	hud_top.add_child(hud_settings)
+
+func _set_speed(next: int) -> void:
+	speed_index = clampi(next, 0, SPEEDS.size() - 1)
+	_sync_resident_animation()
+
+func _set_display_resolution(index: int) -> void:
+	if index < 0 or index >= resolution_ids.size():
+		return
+	display_settings.apply(resolution_ids[index])
+	_sync_resolution_ui()
+
+func _restore_display_resolution() -> void:
+	display_settings.apply("auto")
+	_sync_resolution_ui()
+
+func _sync_resolution_ui() -> void:
+	if not is_instance_valid(resolution_select) or not is_instance_valid(display_settings):
+		return
+	resolution_select.clear()
+	resolution_ids.clear()
+	for option: Dictionary in display_settings.options(chinese):
+		var key := str(option.id)
+		var label := str(option.label)
+		resolution_ids.append(key)
+		resolution_select.add_item(label)
+		resolution_select.set_item_disabled(resolution_select.item_count - 1, not bool(option.supported))
+	resolution_select.select(maxi(0, resolution_ids.find(display_settings.selected_id)))
+	_sync_resolution_status()
+
+func _sync_resolution_status() -> void:
+	if not is_instance_valid(resolution_info) or not is_instance_valid(display_settings):
+		return
+	var scene := atlas.scene_pixels() if tutorial_active and is_instance_valid(atlas) else (world_atlas.scene_pixels() if not full_map and is_instance_valid(world_atlas) else Vector2i.ZERO)
+	resolution_info.text = display_settings.status_text(chinese)
+	if scene.x > 2 and scene.y > 2:
+		resolution_info.text += "\n" + (_tr("3D 畫布 %d × %d 像素", "3D buffer %d × %d px") % [scene.x, scene.y])
+		var limited: bool = atlas.scene_budget_limited if tutorial_active else world_atlas.scene_budget_limited
+		if limited:
+			resolution_info.text += "\n" + _tr("超大畫面已限制 3D 畫布以節省顯示記憶體。",
+				"Very large display: 3D buffer is capped to limit video memory.")
 
 func _update_time_title() -> void:
 	if not is_instance_valid(time_status_label):
@@ -773,7 +828,17 @@ func _build_sidebar() -> void:
 	text_size.toggled.connect(_set_hud_text_size)
 	settings.add_child(text_size)
 	settings.add_child(_button(_tr("切換到 English", "切換到繁體中文"), _toggle_language, "Language"))
-	_panel_hint(settings, _tr("只會改變介面，不會更動遊戲存檔。", "Interface preferences do not change your saved game."))
+	settings.add_child(HSeparator.new())
+	_panel_heading(settings, _tr("畫面解析度", "Display resolution"))
+	resolution_select = _options(settings, [], "DisplayResolution")
+	resolution_select.item_selected.connect(_set_display_resolution)
+	resolution_info = _panel_hint(settings, "")
+	resolution_info.name = "DisplayResolutionStatus"
+	settings.add_child(_button(_tr("恢復自動畫面", "Restore automatic display"),
+		_restore_display_resolution, "DisplayResolutionReset"))
+	_panel_hint(settings, _tr("字級與解析度各自調整，不會更動遊戲存檔。",
+		"Text size and resolution are independent of your saved game."))
+	_sync_resolution_ui()
 	_apply_hud_text_size()
 	_show_more_tab(active_more)
 	_show_tribe_tab(active_tribe)
@@ -916,12 +981,21 @@ func _update_mode_controls() -> void:
 	if campaign_panel != null:
 		campaign_panel.scenario.disabled = mode == Mode.OBSERVER or not paused
 
+func _sync_resident_animation() -> void:
+	var running := not paused and not tutorial_active and mode != Mode.EDITOR
+	if is_instance_valid(world_atlas) and is_instance_valid(world_atlas.resident_layer):
+		world_atlas.resident_layer.set_animation_clock(running and world_atlas.visible, float(SPEEDS[speed_index]))
+	if is_instance_valid(atlas) and is_instance_valid(atlas.resident_layer):
+		# The separate tutorial uses explicit single step/batches, not ambient clock.
+		atlas.resident_layer.set_animation_clock(false, 1.0)
+
 func _set_paused(value: bool) -> void:
 	paused = value
 	if paused:
 		timeline.stop()
 	else:
 		timeline.start()
+	_sync_resident_animation()
 	_update_mode_controls()
 
 func _toggle_run() -> void:
@@ -976,6 +1050,8 @@ func _sync_map_presentation() -> void:
 		camera_nav.visible = world_atlas.visible
 	if camera_lens != null:
 		camera_lens.visible = world_atlas.visible
+	_sync_resident_animation()
+	_sync_resolution_status()
 
 func _show_full_map() -> void:
 	_close_tile_context()
@@ -1309,7 +1385,7 @@ func _refresh() -> void:
 	if tutorial_active:
 		atlas.point = selected
 		atlas.selection = selection
-		atlas.redraw(world, region, ui_snapshot.residents, tribes)
+		atlas.redraw(world, region, ui_snapshot.residents, tribes, int(ui_snapshot.tick))
 	elif full_map:
 		overview.chinese = chinese
 		overview.redraw(world, selected, tribes, ui_snapshot.residents)
@@ -1888,6 +1964,10 @@ func _smoke() -> void:
 		failure = await TutorialSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await HudSmoke.run(self)
+	if failure.is_empty():
+		failure = await DisplaySceneSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ResidentMotionSmoke.exercise(self)
 	for preferences: String in [tutorial_preferences_override, hud_preferences_override]:
 		if FileAccess.file_exists(preferences):
 			DirAccess.remove_absolute(preferences)

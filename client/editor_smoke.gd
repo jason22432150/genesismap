@@ -10,7 +10,7 @@ static func _screen(app: Control, p: Vector2i) -> Vector2:
 	var local: Vector2i = p - app.region
 	var tile: PackedInt32Array = app.world.tile_info(p.x, p.y)
 	var v := Vector3(local.x, AtlasView.top(tile[1]), local.y)
-	return app.atlas.get_global_rect().position + app.atlas.camera.unproject_position(v)
+	return app.atlas.get_global_rect().position + app.atlas.from_frame(app.atlas.camera.unproject_position(v))
 
 static func _mouse(app: Control, position: Vector2, pressed: bool) -> void:
 	var event := InputEventMouseButton.new()

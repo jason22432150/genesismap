@@ -1,4 +1,4 @@
-extends SubViewportContainer
+extends "res://physical_scene_view.gd"
 ## Renders a local window of authoritative tiles; never writes world state.
 signal picked(pos: Vector2i)
 signal dragged(pos: Vector2i)
@@ -31,12 +31,13 @@ var tile_data: Array[PackedInt32Array] = []
 var _pointer_down := false
 
 func _ready() -> void:
-	stretch = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	viewport = SubViewport.new()
 	viewport.own_world_3d = true
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	viewport.gui_disable_input = true
+	viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	add_child(viewport)
+	mount_scene(viewport)
 	camera = Camera3D.new()
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	viewport.add_child(camera)
@@ -100,7 +101,7 @@ func zoom_by(delta: float) -> void:
 static func top(elevation: int) -> float:
 	return elevation * 0.13 + 0.3
 
-func redraw(world: Object, origin: Vector2i, people: Array, tribal_sites: Array = []) -> void:
+func redraw(world: Object, origin: Vector2i, people: Array, tribal_sites: Array = [], tick: int = -1) -> void:
 	region = origin
 	tile_data.clear()
 	tile_data.resize(EDGE * EDGE)
@@ -156,7 +157,7 @@ func redraw(world: Object, origin: Vector2i, people: Array, tribal_sites: Array 
 				var chosen := int(person.id) == focused_id
 				residents.append({"resident": person, "position": Vector3(p.x + 0.07, top(cell[1]), p.y + 0.06),
 					"detail": true, "focused": chosen, "distance": Vector2(p - Vector2i(8, 8)).length_squared()})
-	resident_layer.update_residents(residents, zoom)
+	resident_layer.update_residents(residents, zoom, tick)
 	var sites: Array[Dictionary] = []
 	claims.clear()
 	for camp: Dictionary in tribal_sites:
@@ -225,8 +226,9 @@ func redraw_overlay() -> void:
 	lines.surface_end()
 
 func at_screen(position: Vector2) -> Vector2i:
-	var origin := camera.project_ray_origin(position)
-	var ray := camera.project_ray_normal(position)
+	var framed := to_frame(position)
+	var origin := camera.project_ray_origin(framed)
+	var ray := camera.project_ray_normal(framed)
 	var closest := INF
 	var hit_cell := Vector2i(-1, -1)
 	for i in tile_data.size():
