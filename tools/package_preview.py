@@ -121,6 +121,17 @@ def start(root, host, env, args, markers):
         raise RuntimeError("included native game failed packaged entry check")
 
 
+def write_windows_zip(root, artifact):
+    # ZIP's DOS time field cannot represent a timestamp from before 1980.
+    # Godot and Cargo payloads may legitimately carry ancient mtimes; clamp
+    # only archive metadata, not the file contents.
+    with zipfile.ZipFile(artifact, "w", zipfile.ZIP_DEFLATED, compresslevel=6,
+                         strict_timestamps=False) as archive:
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(root.parent))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=PLATFORMS, required=True)
@@ -200,10 +211,7 @@ def main():
         index.write_text(contents, encoding="utf-8")
         if host == "Windows":
             artifact = output / (slug + ".zip")
-            with zipfile.ZipFile(artifact, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-                for path in root.rglob("*"):
-                    if path.is_file():
-                        archive.write(path,path.relative_to(tmp))
+            write_windows_zip(root, artifact)
             verify = tmp / "unpacked"
             with zipfile.ZipFile(artifact) as archive:
                 if archive.testzip() is not None:

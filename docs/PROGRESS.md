@@ -69,3 +69,5 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - P06-T03：Godot 首版情境、同世界編輯與外交、手動／自動 SQLite 雙世代（分槽），及頭部恰為當前 commit 的 Windows、macOS、Linux Actions 預覽件。附件經解壓後實際啟動，帶授權檔、完整 SHA/平台 BUILD.json 和封存檔 SHA-256。
 - Linux x86_64 release 測試以 512×512 的 100 或 1,000 起始居民、多部落進行 300 Tick：此次 p95 約 0.06／0.37 ms，不含 Godot 顯示、實體裝置或長時間模型延遲。不能宣稱實際 1080p/60 FPS。實機流程見 [P06 試玩與驗收](P06-PREVIEW.md)。
 - 未開始 P07；尚待 Windows／Mac／Linux 使用者實機驗收，預覽 CI 綠燈不能替代手動遊玩確認。每個 CI 的執行或跳過狀態以當前 HEAD Actions 查詢為準。
+
+- P06-T03-R02：Foundation #7（Run 50427796725，P06 HEAD 708b2db）發現 Windows 原生啟動成功但 ZIP 撰寫不接受早於 1980 的檔案時間。ZIP 輸出允許夾限時間欄位，不修改 payload 位元組；新增跨平台重現與資料等值測試，重新執行四平台。
