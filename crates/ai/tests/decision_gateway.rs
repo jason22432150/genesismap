@@ -4,7 +4,7 @@ use genesis_ai::{
 };
 use genesis_core::{
     Building, Command, EconomyEvent, EconomyRejection, EditArea, EditOperation, Event, EventKind,
-    MapEdit, Simulation, Species, Terrain,
+    MapEdit, ModelAction, Simulation, Species, Terrain,
 };
 
 fn setup() -> Simulation {
@@ -48,6 +48,7 @@ fn strict_proposals_reject_unapproved_tags_ids_types_and_payloads() {
         r#"{"action":"rest","id":1}"#,
         r#"{"action":"build","building":{"name":"settlement"}}"#,
         r#"{"action":"build","building":"settlement","tribe_id":2}"#,
+        r#"{"action":"build","building":"residence"}"#,
         r#"{"action":"craft","batches":5}"#,
         r#"{"action":"craft","batches":1.0}"#,
         r#"{"action":"craft","batches":1,"batches":2}"#,
@@ -126,6 +127,36 @@ fn provider_proposal_passes_through_game_economy_and_never_bypasses_cost() {
         }
     )));
     assert_eq!(world.tribes()[0].economy.stock.total(), 0);
+}
+
+#[test]
+fn even_a_native_legacy_provider_action_cannot_create_housing_without_a_plot() {
+    let mut saved = setup().snapshot();
+    let economy = &mut saved.tribes[0].economy;
+    economy.settlement = true;
+    economy.stock.wood = 10;
+    economy.stock.stone = 10;
+    let original_stock = economy.stock;
+    let mut world = Simulation::restore(saved).unwrap();
+    world
+        .queue(Command::ModelProposal {
+            serial: 1,
+            action: ModelAction::Build {
+                tribe_id: 1,
+                building: Building::Residence,
+            },
+        })
+        .unwrap();
+    assert!(world.step().iter().any(|event| matches!(
+        event.kind,
+        EventKind::ModelResolved {
+            serial: 1,
+            applied: false
+        }
+    )));
+    let tribe = &world.tribes()[0];
+    assert_eq!(tribe.economy.stock, original_stock);
+    assert_eq!(tribe.economy.residence_count(), 0);
 }
 
 #[test]

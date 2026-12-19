@@ -1,7 +1,7 @@
 extends RefCounted
 ## Read-only normalized projection of native placements; legacy camp flags do not
 ## reserve any additional tiles. Each placement is shared by its covered cells.
-const KINDS := ["settlement", "warehouse", "workshop"]
+const KINDS := ["settlement", "warehouse", "workshop", "residence"]
 
 static func collect(tribes: Array, dimensions: Vector2i) -> Array[Dictionary]:
 	var rows: Array[Dictionary] = []

@@ -4,7 +4,7 @@ extends Node3D
 
 const Models = preload("res://object_meshes.gd")
 const RESOURCES := ["food", "wood", "stone"]
-const BUILDINGS := ["camp", "settlement", "warehouse", "workshop"]
+const BUILDINGS := ["camp", "settlement", "warehouse", "workshop", "residence"]
 const MAX_RESOURCE_INPUT := 48 * 48
 const MAX_DETAILED_RESOURCES := 320
 const MAX_COARSE_RESOURCES := 192

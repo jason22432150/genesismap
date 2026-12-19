@@ -2,8 +2,9 @@ extends VBoxContainer
 ## A role-aware view/controller for P04. All mutations are queued through Rust.
 const COMMODITIES_ZH := ["食物", "木材", "石材", "木板"]
 const COMMODITIES := ["Food", "Wood", "Stone", "Planks"]
-const BUILDINGS_ZH := ["聚落", "倉庫", "工坊"]
-const BUILDINGS := ["Settlement", "Warehouse", "Workshop"]
+const BUILDINGS_ZH := ["聚落", "倉庫", "工坊", "住宅"]
+const BUILDINGS := ["Settlement", "Warehouse", "Workshop", "Residence"]
+const EXPANSION_CHECK_MS := 500
 const POLICY_ZH := ["生存補給", "製造工藝", "領地擴張"]
 const POLICY := ["Subsistence", "Craft", "Territorial"]
 enum Action { HARVEST, BUILD, CRAFT, TRADE, NATION, POLICY }
@@ -13,6 +14,10 @@ var roster: OptionButton
 var focus: Button
 var demo: Button
 var view: Label
+var expansion_note: Label
+var _expansion_checked_at := -EXPANSION_CHECK_MS
+var _expansion_checked_tribe := 0
+var _expansion_checked_world := 0
 var form: VBoxContainer
 var form_species: OptionButton
 var form_count: SpinBox
@@ -58,6 +63,12 @@ func setup(owner_app: Control) -> void:
 	view = app._label("", 13, app.MUTED)
 	view.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(view)
+	expansion_note = app._label("", 13, app.MUTED)
+	expansion_note.name = "TribeResidentialStatus"
+	expansion_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	expansion_note.hide()
+	add_child(expansion_note)
+	expansion_note.visibility_changed.connect(_refresh_expansion)
 	demo = app._button(app._tr("開啟雙部落示範", "Load two-tribe demo"), _start_demo, "TribalDemo")
 	demo.tooltip_text = app._tr("建立新世界，不覆寫存檔。部落可離線運作。", "Starts a new world without overwriting saves. Tribes run offline.")
 	add_child(demo)
@@ -117,6 +128,10 @@ func setup(owner_app: Control) -> void:
 func reset_roster() -> void:
 	camps = []
 	tribe_id = 0
+	_expansion_checked_tribe = 0
+	_expansion_checked_world = 0
+	expansion_note.text = ""
+	expansion_note.hide()
 	roster_ids.clear()
 	trade_ids.clear()
 	roster.clear()
@@ -160,6 +175,7 @@ func _refresh() -> void:
 	form.visible = god and not build_panel
 	actions.visible = god and not camp.is_empty()
 	view.visible = not build_panel or camp.is_empty()
+	expansion_note.visible = not build_panel and not camp.is_empty()
 	panel_heading.visible = not build_panel
 	demo.disabled = app.mode == app.Mode.OBSERVER or not app.paused
 	var chosen: Vector2i = app.selected
@@ -179,8 +195,10 @@ func _refresh() -> void:
 				built.append(building_labels[j])
 		var structures: String = ", ".join(built) if not built.is_empty() else app._tr("尚無建築", "No buildings")
 		var equipment: Dictionary = economy.get("equipment", {})
-		var autonomy: String = app._tr("居住 %d／%d｜工作裝備 %d｜巡守裝備 %d", "Lodging %d/%d | Work gear %d | Guard gear %d") % [
-			int(economy.get("lodging_used", 0)), int(camp.get("lodging_capacity", 0)),
+		var housing: String = app._tr("獨立住宅 %d 棟｜休息名額 %d／%d", "Residences %d | Resting slots %d/%d") % [
+			int(camp.get("residence_count", 0)), int(economy.get("lodging_used", 0)),
+			int(camp.get("lodging_capacity", 0))]
+		var autonomy: String = app._tr("工作裝備 %d｜巡守裝備 %d", "Work gear %d | Guard gear %d") % [
 			int(equipment.get("work_kits", 0)), int(equipment.get("guard_kits", 0))]
 		var stage: String = app._tr("部落階段", "Tribal stage")
 		if economy.nation != null:
@@ -191,7 +209,8 @@ func _refresh() -> void:
 			var t: Dictionary = nation.territory
 			var tiles := (int(t.max_x) - int(t.min_x) + 1) * (int(t.max_y) - int(t.min_y) + 1)
 			stage = app._tr("國家｜%s｜領地 %d 格", "Nation | %s | Territory %d tiles") % [policy_name, tiles]
-		view.text = "\n".join([heading, storage, structures, autonomy, stage])
+		view.text = "\n".join([heading, storage, structures, housing, autonomy, stage])
+	_refresh_expansion()
 	var partners: Array[int] = []
 	for other: Dictionary in camps:
 		if int(other.id) != tribe_id:
@@ -203,6 +222,47 @@ func _refresh() -> void:
 			if int(other.id) != tribe_id:
 				trade_target.add_item(_name(other))
 	_action_controls()
+
+func _refresh_expansion() -> void:
+	# Some reasons require the native planner to check candidate squares. Request
+	# one selected tribe only when its message is actually visible; faster game
+	# speeds must not turn this into a second economy pass.
+	if not expansion_note.is_visible_in_tree() or tribe_id == 0 or not is_instance_valid(app.world):
+		return
+	var now := Time.get_ticks_msec()
+	var world_id: int = app.world.get_instance_id()
+	if tribe_id == _expansion_checked_tribe and world_id == _expansion_checked_world \
+			and now - _expansion_checked_at < EXPANSION_CHECK_MS and not expansion_note.text.is_empty():
+		return
+	_expansion_checked_tribe = tribe_id
+	_expansion_checked_world = world_id
+	_expansion_checked_at = now
+	var reason: String = app.world.residential_status(tribe_id)
+	var translated: String
+	match reason:
+		"needs_settlement":
+			translated = app._tr("先建立聚落，才會增建住宅。", "The tribe needs a settlement before it can add houses.")
+		"ecology_disabled", "no_residents":
+			translated = app._tr("目前未進行自治擴建。請檢查自然生態與部落人口。", "Expansion is inactive. Check wild resources and tribal population.")
+		"enough_housing":
+			translated = app._tr("目前休息名額足夠。", "There is enough space for the residents to rest.")
+		"needs_materials":
+			translated = app._tr("等待木材、石材。讓居民採集，或補充附近可採資源。", "Waiting for wood and stone. Let residents gather, or add nearby sources.")
+		"needs_worker":
+			translated = app._tr("等待空地附近有能工作的住民。讓村民靠近，並確保有食物和休息。", "Waiting for a worker near a free site. Let residents approach with food and rest.")
+		"no_suitable_plot":
+			translated = app._tr("附近沒有可用的 2×2 陸地。請保留平坦、無占用的空地。", "No clear 2×2 site nearby. Leave some level, unoccupied land.")
+		"paused_for_food":
+			translated = app._tr("先補充糧食，再增建住宅。", "Food comes first. Housing expansion can resume after supplies improve.")
+		"ready":
+			translated = app._tr("條件已齊，執行後居民會依規則選地建造。", "Ready. When time advances, residents can choose a site and build.")
+		"residence_limit":
+			translated = app._tr("已達部落住宅上限。", "This tribe has reached its residence limit.")
+		_:
+			translated = app._tr("等待部落評估。", "Awaiting the tribe’s decision.")
+	expansion_note.text = app._tr("住宅擴建：%s", "Housing expansion: %s") % translated
+	expansion_note.tooltip_text = expansion_note.text
+
 
 func set_build_panel(enabled: bool) -> void:
 	if build_panel == enabled:
@@ -364,5 +424,8 @@ func _reason(raw: String) -> String:
 		"footprint_out_of_reach": "占地離部落營地太遠",
 		"mode_denied": "請改用上帝模式",
 		"invalid_placement": "不是有效的建築位置",
+		"residence_limit": "已達部落住宅上限", "residence_requires_plot": "住宅須指定地圖上的實際占地",
+		"footprint_disconnected": "住宅須靠近本部落已有聚落或住宅",
+		"footprint_foreign_claim": "住宅不能占用其他部落的領地",
 	}
 	return zh.get(raw, raw) if app.chinese else raw.replace("_", " ").capitalize()

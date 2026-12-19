@@ -311,6 +311,68 @@ fn survival_demo() -> Option<Simulation> {
     Simulation::restore(sim.snapshot()).ok()
 }
 
+/// Authored starter camp with real depletable supplies, but no completed buildings.
+/// All homes and later town work must be built by the ordinary native plan.
+fn residential_demo() -> Option<Simulation> {
+    const CAMP: (u32, u32) = (24, 24);
+    const FOUNDERS: u16 = 48;
+    let mut sim = Simulation::with_ecology(197, 96, 96).ok()?;
+    let patch = EditArea::Rectangle(Rect {
+        x0: 12,
+        y0: 12,
+        x1: 36,
+        y1: 36,
+    });
+    for operation in [
+        EditOperation::SetTerrain(Terrain::Grassland),
+        EditOperation::SetElevation(1),
+    ] {
+        sim.edit(MapEdit {
+            area: patch,
+            operation,
+        })
+        .ok()?;
+    }
+    for (x, y, resource) in [
+        (22, 24, Resource::Wood),
+        (26, 24, Resource::Stone),
+        (24, 22, Resource::Food),
+        (24, 26, Resource::Food),
+        (21, 23, Resource::Food),
+        (27, 23, Resource::Food),
+        (21, 25, Resource::Food),
+        (27, 25, Resource::Food),
+    ] {
+        sim.edit(MapEdit {
+            area: EditArea::Brush { x, y, radius: 0 },
+            operation: EditOperation::SetDeposit(Some(Deposit {
+                resource,
+                amount: 900,
+            })),
+        })
+        .ok()?;
+    }
+    sim.queue(Command::FoundTribe {
+        species: Species::Human,
+        count: FOUNDERS,
+        x: CAMP.0,
+        y: CAMP.1,
+    })
+    .ok()?;
+    sim.step();
+    if sim.population() != usize::from(FOUNDERS) {
+        return None;
+    }
+    let mut opening = sim.snapshot();
+    let camp = opening.tribes.first_mut()?;
+    camp.economy.stock.food = 6;
+    camp.economy.stock.wood = 18;
+    camp.economy.stock.stone = 15;
+    // Fixture setup only. Normal autonomous orders still spend this stock and
+    // validate available camp, workers, safe land, and actual owned footprints.
+    Simulation::restore(opening).ok()
+}
+
 /// Starter world for comparing two local tribes without editing an archive.
 fn tribal_demo() -> Option<Simulation> {
     realm_demo(false)
@@ -547,6 +609,7 @@ fn building_kind(code: i64) -> Option<Building> {
         0 => Some(Building::Settlement),
         1 => Some(Building::Warehouse),
         2 => Some(Building::Workshop),
+        3 => Some(Building::Residence),
         _ => None,
     }
 }
@@ -745,6 +808,18 @@ impl GenesisWorld {
         if sim.tribes().is_empty() {
             return false;
         }
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_residential_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let Some(sim) = residential_demo() else {
+            return false;
+        };
         self.replace_world(sim);
         true
     }
@@ -960,7 +1035,7 @@ impl GenesisWorld {
         let Some(building) = building_kind(code) else {
             return false;
         };
-        if tribe_id == 0 {
+        if tribe_id == 0 || building == Building::Residence {
             return false;
         }
         self.submit_tribe(TribeAction::Build { tribe_id, building })
@@ -1215,6 +1290,20 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn residential_status(&self, tribe_id: i64) -> GString {
+        let status = u64::try_from(tribe_id)
+            .ok()
+            .and_then(|id| self.sim.residential_status(id))
+            .and_then(|status| serde_json::to_value(status).ok());
+        GString::from(
+            status
+                .as_ref()
+                .and_then(|value| value.as_str())
+                .unwrap_or("unknown_tribe"),
+        )
+    }
+
+    #[func]
     fn view_json(&self) -> GString {
         let people = self.sim.residents();
         let mut counts = std::collections::BTreeMap::<u64, usize>::new();
@@ -1232,6 +1321,7 @@ impl GenesisWorld {
                     "id": t.id, "x": t.x, "y": t.y, "species": t.species,
                     "members": counts.get(&t.id).copied().unwrap_or(0),
                     "lodging_capacity": t.economy.lodging_capacity(),
+                    "residence_count": t.economy.residence_count(),
                     "economy": t.economy,
                 })
             })
@@ -1553,6 +1643,72 @@ impl GenesisWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn residential_demo_builds_distinct_funded_homes_without_player_and_stops_at_capacity() {
+        use genesis_core::{EconomyEvent, EventKind, ResidentialExpansion};
+        let mut world = residential_demo().expect("ready demo camp");
+        let initial = world.snapshot();
+        assert_eq!(world.population(), 48);
+        assert!(initial.tribes[0].economy.placed.is_empty());
+        assert_eq!(
+            world.residential_status(1),
+            Some(ResidentialExpansion::NeedsSettlement)
+        );
+        assert!(!world.combat_enabled());
+        assert_eq!(
+            initial,
+            residential_demo().expect("deterministic camp").snapshot()
+        );
+        let mut housing = Vec::new();
+        let mut enough_at = None;
+        for _ in 0..480 {
+            for event in world.step() {
+                if let EventKind::Economy {
+                    event: EconomyEvent::BuiltAt { placement, .. },
+                } = event.kind
+                {
+                    if matches!(
+                        placement.building,
+                        Building::Settlement | Building::Residence
+                    ) {
+                        assert_eq!((placement.width, placement.height), (2, 2));
+                        for y in placement.y..placement.y + placement.height {
+                            for x in placement.x..placement.x + placement.width {
+                                assert_eq!(world.building_at(x, y), Some((1, placement)));
+                            }
+                        }
+                        housing.push(placement);
+                    }
+                }
+            }
+            let tribes = world.tribes();
+            let economy = &tribes[0].economy;
+            if world.residential_status(1) == Some(ResidentialExpansion::EnoughHousing)
+                && economy.residence_count() == 2
+            {
+                assert!(world.population() > 40);
+                enough_at.get_or_insert(world.tick());
+            }
+            if enough_at.is_some_and(|tick| world.tick() - tick >= 40) {
+                assert_eq!(economy.residence_count(), 2);
+                assert_eq!(economy.lodging_capacity(), 60);
+                assert!(economy.lodging_used <= economy.lodging_capacity());
+                break;
+            }
+        }
+        assert!(
+            enough_at.is_some(),
+            "no two-room growth: {:?}",
+            world.tribes()
+        );
+        assert_eq!(housing.len(), 3, "first center plus two independent houses");
+        let snapshot = world.snapshot();
+        assert_eq!(
+            Simulation::restore(snapshot.clone()).unwrap().snapshot(),
+            snapshot
+        );
+    }
 
     #[test]
     fn tutorial_is_restricted_to_a_fresh_editor_session() {

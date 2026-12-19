@@ -33,6 +33,11 @@ impl Proposal {
         Ok(match wire {
             Strict::Wait {} => Self::Wait,
             Strict::Rest {} => Self::Rest {},
+            // Repeatable explicit plots are selected by native local policy
+            // or the player, not by the legacy provider action.
+            Strict::Build {
+                building: Building::Residence,
+            } => return Err(ScheduleError::InvalidProposal),
             Strict::Build { building } => Self::Build { building },
             Strict::Craft { batches } if (1..=4).contains(&batches) => Self::Craft { batches },
             Strict::Craft { .. } => return Err(ScheduleError::InvalidProposal),
@@ -46,7 +51,9 @@ impl Proposal {
             (AgentId::Resident(id), Self::Rest {}) => {
                 return Ok(Some(ModelAction::Rest { resident_id: id }))
             }
-            (AgentId::Tribe(tribe_id), Self::Build { building }) => {
+            (AgentId::Tribe(tribe_id), Self::Build { building })
+                if building != Building::Residence =>
+            {
                 ModelAction::Build { tribe_id, building }
             }
             (AgentId::Tribe(tribe_id), Self::Craft { batches }) => {

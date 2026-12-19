@@ -2,13 +2,19 @@
 //! through the same validated BuildAt command as manual placement.
 use super::{
     check_build_at, distance, find_harvest, live_member, Activity, Building, Commodity, Economy,
-    EconomyEvent, EventKind, Map, Resident, Tribe, TribeAction,
+    EconomyEvent, EventKind, Map, Resident, ResidentialExpansion, Tribe, TribeAction,
+    MAX_RESIDENCES,
 };
-use crate::{CombatDuty, NEED_MAX};
+use crate::{
+    footprint::{ResidentialSites, RESIDENTIAL_REACH},
+    CombatDuty, PlacedBuilding, NEED_MAX,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 const HOUSING_CAPACITY: u16 = 20;
 const LEGACY_HOUSING_CAPACITY: u16 = 8;
+const RESIDENCE_CAPACITY: u16 = 20;
 const SITE_SEARCH: i64 = 5;
 const SHELTER_REACH: u64 = 5;
 const EQUIPMENT_CAPACITY: u16 = 12;
@@ -45,7 +51,7 @@ impl EquipmentStock {
 }
 
 pub(super) fn lodging_capacity(economy: &Economy) -> u16 {
-    if economy
+    let center = if economy
         .placed
         .iter()
         .any(|p| p.building == Building::Settlement)
@@ -55,7 +61,221 @@ pub(super) fn lodging_capacity(economy: &Economy) -> u16 {
         LEGACY_HOUSING_CAPACITY
     } else {
         0
+    };
+    center.saturating_add(
+        u16::try_from(economy.residence_count())
+            .unwrap_or(u16::MAX)
+            .saturating_mul(RESIDENCE_CAPACITY),
+    )
+}
+
+fn demand(map: &Map, tribe: &Tribe, residents: &[Resident], alive: usize) -> ResidentialExpansion {
+    use ResidentialExpansion as E;
+    if !map.ecology_enabled() {
+        E::EcologyDisabled
+    } else if alive == 0 {
+        E::NoResidents
+    } else if !tribe.economy.settlement {
+        E::NeedsSettlement
+    } else if alive <= usize::from(tribe.economy.lodging_capacity()) {
+        E::EnoughHousing
+    } else if tribe.economy.residence_count() >= MAX_RESIDENCES {
+        E::ResidenceLimit
+    } else if food_stress(tribe.id, residents, alive) {
+        E::PausedForFood
+    } else {
+        E::Ready
     }
+}
+
+// Pre-filter the actual tribe's geographically eligible workers once, then
+// each candidate uses just its four tile lookups rather than a population scan.
+fn worker_coverage(map: &Map, tribe: &Tribe, residents: &[Resident]) -> BTreeSet<(u32, u32)> {
+    residents
+        .iter()
+        .filter(|r| {
+            live_member(r, tribe.id)
+                && r.age_ticks >= 20
+                && r.energy > 10
+                && r.hunger < 90
+                && distance(tribe.x, tribe.y, r.x, r.y) <= RESIDENTIAL_REACH + 1
+                && map.passable(r.x, r.y)
+        })
+        .flat_map(|r| {
+            [
+                Some((r.x, r.y)),
+                r.x.checked_sub(1).map(|x| (x, r.y)),
+                r.y.checked_sub(1).map(|y| (r.x, y)),
+                r.x.checked_add(1).map(|x| (x, r.y)),
+                r.y.checked_add(1).map(|y| (r.x, y)),
+            ]
+            .into_iter()
+            .flatten()
+        })
+        .collect()
+}
+
+struct HouseWalker {
+    index: usize,
+    id: u64,
+    origin: (u32, u32),
+    neighbors: [Option<(u32, u32)>; 4],
+}
+
+fn house_walkers(map: &Map, tribe: &Tribe, residents: &[Resident], tick: u64) -> Vec<HouseWalker> {
+    residents
+        .iter()
+        .enumerate()
+        .filter_map(|(index, r)| {
+            if !live_member(r, tribe.id)
+                || r.age_ticks < 20
+                || r.hunger >= 65
+                || r.energy <= 26
+                || !matches!(tick.wrapping_add(r.id) % 4, 1 | 3)
+                || distance(tribe.x, tribe.y, r.x, r.y) > RESIDENTIAL_REACH + 9
+                || !map.passable(r.x, r.y)
+            {
+                return None;
+            }
+            let (x, y) = (r.x, r.y);
+            let neighbors = [
+                x.checked_sub(1).map(|n| (n, y)),
+                y.checked_sub(1).map(|n| (x, n)),
+                x.checked_add(1).map(|n| (n, y)),
+                y.checked_add(1).map(|n| (x, n)),
+            ]
+            .map(|cell| cell.filter(|&(nx, ny)| map.passable(nx, ny)));
+            Some(HouseWalker {
+                index,
+                id: r.id,
+                origin: (x, y),
+                neighbors,
+            })
+        })
+        .collect()
+}
+
+fn walk_to_house(
+    walkers: &[HouseWalker],
+    placement: PlacedBuilding,
+) -> Option<(u64, u64, usize, u32, u32)> {
+    walkers
+        .iter()
+        .filter_map(|r| {
+            let away = placement.distance_to(r.origin.0, r.origin.1);
+            if !(2..=9).contains(&away) {
+                return None;
+            }
+            r.neighbors
+                .into_iter()
+                .flatten()
+                .find(|&(nx, ny)| placement.distance_to(nx, ny) < away)
+                .map(|(nx, ny)| (away, r.id, r.index, nx, ny))
+        })
+        .min()
+}
+
+pub(super) fn residential_expansion_status(
+    map: &Map,
+    tribes: &[Tribe],
+    tribe: &Tribe,
+    residents: &[Resident],
+) -> ResidentialExpansion {
+    use ResidentialExpansion as E;
+    let alive = residents
+        .iter()
+        .filter(|r| live_member(r, tribe.id))
+        .count();
+    let pressure = demand(map, tribe, residents, alive);
+    if pressure != E::Ready {
+        return pressure;
+    }
+    let sites = ResidentialSites::new(map, tribes, tribe);
+    if sites.find(|_| true).is_none() {
+        return E::NoSuitablePlot;
+    }
+    if tribe.economy.build_stock(Building::Residence).is_err() {
+        return E::NeedsMaterials;
+    }
+    let coverage = worker_coverage(map, tribe, residents);
+    if coverage.is_empty()
+        || sites
+            .find(|placement| placement.cells().any(|cell| coverage.contains(&cell)))
+            .is_none()
+    {
+        return E::NeedsWorker;
+    }
+    E::Ready
+}
+
+pub(super) enum HousingOrder {
+    Action(TribeAction),
+    Approach(EventKind),
+}
+
+pub(super) fn plan_housing(
+    map: &Map,
+    tribes: &[Tribe],
+    tribe: &Tribe,
+    residents: &mut [Resident],
+    alive: usize,
+    tick: u64,
+) -> Option<HousingOrder> {
+    if demand(map, tribe, residents, alive) != ResidentialExpansion::Ready {
+        return None;
+    }
+    let sites = ResidentialSites::new(map, tribes, tribe);
+    let (wood, stone) = Building::Residence.cost();
+    let lacking = [
+        (
+            Commodity::Wood,
+            wood.saturating_sub(tribe.economy.stock.wood),
+        ),
+        (
+            Commodity::Stone,
+            stone.saturating_sub(tribe.economy.stock.stone),
+        ),
+    ];
+    if lacking.iter().any(|(_, amount)| *amount > 0) {
+        sites.find(|_| true)?; // Do not stockpile for a house with no available site.
+        for (kind, needed) in lacking {
+            if needed == 0 {
+                continue;
+            }
+            if let Some(action) = find_harvest(map, tribe, residents, kind, needed) {
+                return Some(HousingOrder::Action(action));
+            }
+        }
+        return lacking
+            .into_iter()
+            .filter(|(_, amount)| *amount > 0)
+            .find_map(|(kind, _)| material_step(map, tribe, residents, tick, kind, true))
+            .map(|step| HousingOrder::Approach(advance_worker(residents, step)));
+    }
+    let coverage = worker_coverage(map, tribe, residents);
+    if !coverage.is_empty() {
+        if let Some(placement) =
+            sites.find(|placement| placement.cells().any(|cell| coverage.contains(&cell)))
+        {
+            return Some(HousingOrder::Action(TribeAction::BuildAt {
+                tribe_id: tribe.id,
+                building: Building::Residence,
+                x: placement.x,
+                y: placement.y,
+            }));
+        }
+    }
+    let walkers = house_walkers(map, tribe, residents, tick);
+    if walkers.is_empty() {
+        return None;
+    }
+    let mut approach = None;
+    sites.find(|placement| {
+        // Walk a previously eligible actor toward the first reachable plot.
+        approach = walk_to_house(&walkers, placement);
+        approach.is_some()
+    });
+    approach.map(|step| HousingOrder::Approach(advance_worker(residents, step)))
 }
 
 pub(super) fn build_order(
@@ -94,6 +314,12 @@ pub(super) fn build_order(
     None
 }
 
+struct LodgingSite {
+    destination: Destination,
+    capacity: u16,
+    used: u16,
+}
+
 fn site_distance(tribe: &Tribe, building: Building, x: u32, y: u32) -> u64 {
     tribe
         .economy
@@ -101,6 +327,36 @@ fn site_distance(tribe: &Tribe, building: Building, x: u32, y: u32) -> u64 {
         .iter()
         .find(|p| p.building == building)
         .map_or_else(|| distance(tribe.x, tribe.y, x, y), |p| p.distance_to(x, y))
+}
+
+fn lodging_sites(tribe: &Tribe) -> Vec<LodgingSite> {
+    let economy = &tribe.economy;
+    let mut sites = Vec::new();
+    if let Some(center) = economy
+        .placed
+        .iter()
+        .find(|p| p.building == Building::Settlement)
+    {
+        sites.push(LodgingSite {
+            destination: Destination::Footprint(*center),
+            capacity: HOUSING_CAPACITY,
+            used: 0,
+        });
+    } else if economy.settlement {
+        sites.push(LodgingSite {
+            destination: Destination::Cell(tribe.x, tribe.y),
+            capacity: LEGACY_HOUSING_CAPACITY,
+            used: 0,
+        });
+    }
+    sites.extend(economy.placed.iter().filter_map(|placement| {
+        (placement.building == Building::Residence).then_some(LodgingSite {
+            destination: Destination::Footprint(*placement),
+            capacity: RESIDENCE_CAPACITY,
+            used: 0,
+        })
+    }));
+    sites
 }
 
 pub(super) fn shelter(
@@ -116,8 +372,12 @@ pub(super) fn shelter(
     if residents.is_empty() {
         return;
     }
-    // Stable traversal with a rotating priority; no extra per-resident queues
-    // or allocations. Ordinary movement remains free for unsheltered actors.
+    // Initialize only for tribes that can actually use a bed this tick.
+    let mut sites = (0..tribes.len())
+        .map(|_| None::<Vec<LodgingSite>>)
+        .collect::<Vec<_>>();
+    // Stable traversal with a rotating priority. Each footprint pays its own
+    // bed capacity; the stored aggregate remains the UI's actual utilization.
     let count = residents.len();
     let start = (tick % count as u64) as usize;
     for offset in 0..count {
@@ -128,9 +388,7 @@ pub(super) fn shelter(
         let Ok(i) = tribes.binary_search_by_key(&id, |t| t.id) else {
             continue;
         };
-        let tribe = &mut tribes[i];
-        if tribe.economy.lodging_used >= tribe.economy.lodging_capacity()
-            || resident.health == 0
+        if resident.health == 0
             || resident.age_ticks < 20
             || resident.hunger >= 55
             || resident.energy > 80
@@ -138,9 +396,15 @@ pub(super) fn shelter(
         {
             continue;
         }
-        let away = site_distance(tribe, Building::Settlement, resident.x, resident.y);
+        let tribe = &mut tribes[i];
+        let sites = sites[i].get_or_insert_with(|| lodging_sites(tribe));
+        let (x, y) = (resident.x, resident.y);
         let phase = tick.wrapping_add(resident.id);
-        if away == 0 {
+        if let Some(site) = sites
+            .iter_mut()
+            .find(|site| site.used < site.capacity && site.destination.distance(x, y) == 0)
+        {
+            site.used += 1;
             tribe.economy.lodging_used += 1;
             if phase % 8 == 2 && resident.energy < 72 {
                 resident.energy = resident.energy.saturating_add(18).min(NEED_MAX);
@@ -154,28 +418,42 @@ pub(super) fn shelter(
             }
             continue;
         }
-        // Ordinary behavior moves on phase 0 (mod 4). Housing never grants a
-        // second move on that tick, never teleports, and never interrupts
-        // eating or critical hunger. A blocked path leaves normal needs intact.
-        if away > SHELTER_REACH || !(48..=70).contains(&resident.energy) || phase % 4 != 2 {
+        // Ordinary behavior uses phase 0. The expansion worker also avoids
+        // phase 2, so no actor can teleport or receive duplicate house moves.
+        if !(48..=70).contains(&resident.energy) || phase % 4 != 2 {
             continue;
         }
-        let (x, y) = (resident.x, resident.y);
-        let candidates = [
+        let neighbors = [
             x.checked_sub(1).map(|next| (next, y)),
             y.checked_sub(1).map(|next| (x, next)),
             x.checked_add(1).map(|next| (next, y)),
             y.checked_add(1).map(|next| (x, next)),
         ];
-        if let Some((nx, ny)) = candidates.into_iter().flatten().find(|&(nx, ny)| {
-            map.passable(nx, ny) && site_distance(tribe, Building::Settlement, nx, ny) < away
-        }) {
+        let best = sites
+            .iter()
+            .enumerate()
+            .filter_map(|(index, site)| {
+                let away = site.destination.distance(x, y);
+                if site.used >= site.capacity || !(1..=SHELTER_REACH).contains(&away) {
+                    return None;
+                }
+                neighbors
+                    .into_iter()
+                    .flatten()
+                    .find(|&(nx, ny)| {
+                        map.passable(nx, ny) && site.destination.distance(nx, ny) < away
+                    })
+                    .map(|(nx, ny)| (away, index, nx, ny))
+            })
+            .min();
+        if let Some((_, index, nx, ny)) = best {
             resident.x = nx;
             resident.y = ny;
             resident.energy = resident.energy.saturating_sub(1);
             resident.nav = Default::default();
             resident.activity = Activity::Exploring;
-            if site_distance(tribe, Building::Settlement, nx, ny) == 0 {
+            if sites[index].destination.distance(nx, ny) == 0 {
+                sites[index].used += 1;
                 tribe.economy.lodging_used += 1;
             }
             events.push(EventKind::Moved {
@@ -311,6 +589,7 @@ fn work_step(
     residents: &[Resident],
     tick: u64,
     target: Destination,
+    avoid_lodging_slot: bool,
 ) -> Option<(u64, u64, usize, u32, u32)> {
     residents
         .iter()
@@ -321,6 +600,7 @@ fn work_step(
                 || r.hunger >= 65
                 || r.energy <= 26
                 || tick.wrapping_add(r.id).is_multiple_of(4)
+                || (avoid_lodging_slot && tick.wrapping_add(r.id) % 4 == 2)
                 || !map.passable(r.x, r.y)
             {
                 return None;
@@ -350,6 +630,7 @@ fn material_step(
     residents: &[Resident],
     tick: u64,
     item: Commodity,
+    avoid_lodging_slot: bool,
 ) -> Option<(u64, u64, usize, u32, u32)> {
     let source = item.resource()?;
     let reach = super::CAMP_REACH;
@@ -362,7 +643,14 @@ fn material_step(
             {
                 continue;
             }
-            if let Some(step) = work_step(map, tribe.id, residents, tick, Destination::Cell(x, y)) {
+            if let Some(step) = work_step(
+                map,
+                tribe.id,
+                residents,
+                tick,
+                Destination::Cell(x, y),
+                avoid_lodging_slot,
+            ) {
                 if best.is_none_or(|old| step < old) {
                     best = Some(step);
                 }
@@ -403,7 +691,7 @@ pub(super) fn seek_work(
     let step = materials
         .into_iter()
         .filter(|&(_, needed)| needed)
-        .find_map(|(kind, _)| material_step(map, tribe, residents, tick, kind))
+        .find_map(|(kind, _)| material_step(map, tribe, residents, tick, kind, false))
         .or_else(|| {
             if !equipment || e.stock.stone <= STONE_RESERVE {
                 return None;
@@ -414,16 +702,20 @@ pub(super) fn seek_work(
                 .find(|p| p.building == Building::Workshop)
                 .copied()
                 .map_or(Destination::Cell(tribe.x, tribe.y), Destination::Footprint);
-            work_step(map, tribe.id, residents, tick, target)
+            work_step(map, tribe.id, residents, tick, target, false)
         })?;
+    Some(advance_worker(residents, step))
+}
+
+fn advance_worker(residents: &mut [Resident], step: (u64, u64, usize, u32, u32)) -> EventKind {
     let r = &mut residents[step.2];
     (r.x, r.y) = (step.3, step.4);
     r.energy = r.energy.saturating_sub(1);
     r.nav = Default::default();
     r.activity = Activity::Working;
-    Some(EventKind::Moved {
+    EventKind::Moved {
         id: r.id,
         x: r.x,
         y: r.y,
-    })
+    }
 }

@@ -15,6 +15,7 @@ const TribePanel = preload("res://tribe_panel.gd")
 const Footprints = preload("res://building_footprints.gd")
 const EcologyView = preload("res://ecology_view.gd")
 const EcologySmoke = preload("res://ecology_smoke.gd")
+const ResidentialSmoke = preload("res://residential_expansion_smoke.gd")
 const FootprintSmoke = preload("res://building_footprints_smoke.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
@@ -121,6 +122,7 @@ var map_stage: VBoxContainer
 var generate_button: Button
 var survival_demo_button: Button
 var ecology_demo_button: Button
+var residential_demo_button: Button
 var controls: VBoxContainer
 var editor_panel: VBoxContainer
 var god_panel: HBoxContainer
@@ -714,6 +716,7 @@ func _update_time_title() -> void:
 		return
 	var names := {
 		"ecology": _tr("生態生活示範", "Ecology & village demo"),
+		"residential": _tr("住宅擴建示範", "Village growth demo"),
 		"survival": _tr("生存示範", "Survival demo"),
 		"tribal": _tr("雙部落示範", "Two-tribe demo"),
 		"playable": _tr("首版沙盒", "Playable sandbox"),
@@ -939,6 +942,9 @@ func _build_sidebar() -> void:
 	ecology_demo_button = _button(_tr("開啟生態生活示範", "Load ecology and village demo"), _start_ecology_demo, "EcologyDemo")
 	ecology_demo_button.tooltip_text = _tr("建立獨立示範世界，離開目前未儲存的世界；不覆寫任何存檔。", "Starts a separate demo, leaving the current unsaved world. No saved game is overwritten.")
 	world_pane.add_child(ecology_demo_button)
+	residential_demo_button = _button(_tr("開啟住宅擴建示範", "Load village growth demo"), _start_residential_demo, "ResidentialDemo")
+	residential_demo_button.tooltip_text = _tr("從一個備有材料的營地開始，沒有預蓋住宅。會離開目前未存檔世界，示範不會自動覆寫存檔。", "Starts from a camp with supplies, but no houses. Leaves the unsaved world; the demo will not overwrite saves automatically.")
+	world_pane.add_child(residential_demo_button)
 	survival_demo_button = _button(_tr("開啟生存示範", "Load survival demo"), _start_demo, "SurvivalDemo")
 	survival_demo_button.tooltip_text = _tr("建立有居民和有限資源的新世界，不覆寫存檔。", "Create a new world with residents and finite resources, without overwriting saves.")
 	world_pane.add_child(survival_demo_button)
@@ -962,7 +968,7 @@ func _build_sidebar() -> void:
 	var autoslots := _column(save_pane)
 	autoslots.add_child(_button(_tr("讀取自動存檔", "Load autosave"), _load_auto.bind(false), "AutoLoad"))
 	autoslots.add_child(_button(_tr("上一份自動檔", "Previous auto"), _load_auto.bind(true), "AutoPrevious"))
-	auto_note = _label(auto_notice, 12, MUTED)
+	auto_note = _label(_autosave_status(), 12, MUTED)
 	auto_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	save_pane.add_child(auto_note)
 
@@ -1131,7 +1137,7 @@ func _update_mode_controls() -> void:
 	editor_panel.visible = editor and not tutorial_active
 	god_panel.visible = mode == Mode.GOD and not tutorial_active
 	run_button.text = _tr("執行", "Run") if paused else _tr("暫停", "Pause")
-	for button: Button in [generate_button, survival_demo_button, ecology_demo_button, activate_ecology_button]:
+	for button: Button in [generate_button, survival_demo_button, ecology_demo_button, residential_demo_button, activate_ecology_button]:
 		if button != null:
 			button.disabled = mode == Mode.OBSERVER or not paused
 	editor_notice.visible = not editor and not tutorial_active
@@ -1351,6 +1357,23 @@ func _start_ecology_demo() -> void:
 	message = _tr("已開啟生態示範。按「執行」看居民採集、建屋及在工坊工作；可調高速度。", "Ecology demo ready. Press Run to watch gathering, building and work; you can speed up time.")
 	_update_readout()
 
+func _start_residential_demo() -> void:
+	if tutorial_active or mode == Mode.OBSERVER or not paused or not world.begin_residential_demo():
+		return
+	_set_mode(Mode.OBSERVER)
+	_after_world_change()
+	world_title_code = "residential"
+	var tribes: Array = ui_snapshot.get("tribes", [])
+	if not tribes.is_empty():
+		var home := Vector2i(int(tribes[0].x), int(tribes[0].y))
+		_focus_detail(home)
+		world_atlas.focus_tile(home, true, 14.0)
+	_show_tribe_tab("economy")
+	_show_hud_section("tribes")
+	_sync_autosave_note()
+	message = _tr("按「執行」看部落選地加蓋住宅。「部落 → 經濟」顯示進度；本示範暫停自動存檔。", "Press Run to watch residents build. Tribes → Economy shows progress. Autosave is paused in this demo.")
+	_update_readout()
+
 func _start_demo() -> void:
 	if tutorial_active:
 		return
@@ -1366,6 +1389,7 @@ func _start_demo() -> void:
 func _after_world_change() -> void:
 	_close_tile_context()
 	world_title_code = ""
+	_sync_autosave_note()
 	world_atlas.resident_layer.reset_residents()
 	full_map = not tutorial_active
 	_sync_map_presentation()
@@ -1649,6 +1673,8 @@ func _update_selection_card(tile: PackedInt32Array, site: String, natural: Strin
 		kind = "building"
 		lines.insert(0, _tr("占地 %d × %d 格", "Footprint %d × %d") % [rect.size.x, rect.size.y])
 		lines.insert(1, _tr("部落 #%d", "Tribe #%d") % int(footprint.tribe_id))
+		if str(footprint.kind) == "residence":
+			lines.insert(2, _tr("可供住民休息", "Provides resting space for residents"))
 		extra.append(_tr("建築左上角 %d, %d", "Upper-left anchor %d, %d") % [rect.position.x, rect.position.y])
 		for tribe: Dictionary in ui_snapshot.get("tribes", []):
 			if int(tribe.id) == int(footprint.tribe_id):
@@ -1720,7 +1746,8 @@ func _selected_site_name() -> String:
 		var rect: Rect2i = item.rect
 		var kind := Footprints.KINDS.find(str(item.kind))
 		var names: Array = TribePanel.BUILDINGS_ZH if chinese else TribePanel.BUILDINGS
-		return "#%d %s · %d×%d" % [int(item.tribe_id), names[kind], rect.size.x, rect.size.y]
+		var name: String = names[kind] if kind >= 0 else _tr("建築", "Building")
+		return "#%d %s · %d×%d" % [int(item.tribe_id), name, rect.size.x, rect.size.y]
 	for camp: Dictionary in ui_snapshot.get("tribes", []):
 		if Vector2i(int(camp.x), int(camp.y)) != selected:
 			continue
@@ -1893,8 +1920,17 @@ func _reset_autosave_clock() -> void:
 	auto_last_tick = int(ui_snapshot.get("tick", 0))
 	auto_last_ms = Time.get_ticks_msec()
 
+func _autosave_status() -> String:
+	if world_title_code == "residential":
+		return _tr("住宅示範已暫停自動存檔；如要保留，請自行按「儲存」。", "Autosave is paused in the housing demo. Choose Save to keep it.")
+	return auto_notice
+
+func _sync_autosave_note() -> void:
+	if is_instance_valid(auto_note):
+		auto_note.text = _autosave_status()
+
 func _maybe_autosave() -> void:
-	if tutorial_active:
+	if tutorial_active or world_title_code == "residential":
 		return
 	var tick := int(ui_snapshot.get("tick", 0))
 	var now := Time.get_ticks_msec()
@@ -2112,6 +2148,8 @@ func _smoke() -> void:
 		failure = await BiomeGenerationSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await EcologySmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ResidentialSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ObjectModelsSmoke.exercise(self)
 	if failure.is_empty():
