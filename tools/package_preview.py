@@ -237,7 +237,7 @@ def main():
         start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
               ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK",
                "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
-               "GENESIS_RESIDENT_MODELS_UI_OK"])
+               "GENESIS_RESIDENT_MODELS_UI_OK", "GENESIS_TILE_SELECTION_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )
