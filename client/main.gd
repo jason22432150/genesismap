@@ -1,41 +1,54 @@
 extends Control
-## Read-only projection of a region of the Rust world. Painting is a queued command.
-const EDGE := 16
+## The editor submits typed brushes to Rust; Godot owns only the camera and UI.
+const AtlasView = preload("res://atlas_view.gd")
+const Smoke = preload("res://editor_smoke.gd")
+const EDGE := AtlasView.EDGE
 const TERRAINS := ["Grassland", "Forest", "Mountain", "River", "Desert", "Snow", "Mana"]
 const TERRAIN_ZH := ["草地", "森林", "山脈", "河流", "沙漠", "雪地", "魔力區域"]
-const TINTS := [Color("#86aa70"), Color("#48765d"), Color("#969d97"),
-	Color("#5f9ea9"), Color("#c6aa75"), Color("#d7e4db"), Color("#968caf")]
-## Exaggerated diagram styling, not simulation elevation.
-const RELIEF := [0.4, 0.78, 1.35, 0.16, 0.38, 0.68, 0.58]
+const RESOURCES := ["Erase", "Food", "Wood", "Stone"]
+const RESOURCE_ZH := ["清除", "食物", "木材", "石材"]
+const TOOLS := ["Inspect", "Select rectangle", "Paint terrain", "Connected fill", "Raise", "Lower", "Set height", "Smooth", "Deposit"]
+const TOOL_ZH := ["檢視地塊", "矩形選取", "塗繪地形", "連通填滿", "提高地勢", "降低地勢", "設定高度", "平滑地勢", "配置資源"]
 const SPECIES := ["Human", "Elf", "Dwarf", "Orc"]
 const SPECIES_ZH := ["人類", "精靈", "矮人", "獸人"]
 const MINT := Color("#a6d5b3")
-const MUTED := Color("#a9b9b2")
+const MUTED := Color("#adc2b6")
+enum Tool { INSPECT, SELECT, PAINT, FILL, RAISE, LOWER, HEIGHT, SMOOTH, DEPOSIT }
+const INVALID := Vector2i(-1, -1)
 
 var world: Object
 var chinese := true
-var cam: Camera3D
-var view: SubViewport
-var viewport_box: SubViewportContainer
-var terrain_mesh: MultiMeshInstance3D
-var resident_mesh: MultiMeshInstance3D
+var atlas: AtlasView
 var sidebar: VBoxContainer
-var body: HBoxContainer
+var controls: VBoxContainer
+var terrain_row: HBoxContainer
+var brush_row: HBoxContainer
+var height_row: HBoxContainer
+var resource_row: HBoxContainer
+var quantity_row: HBoxContainer
 var state_label: Label
 var status_label: Label
 var region_label: Label
 var pick_label: Label
-var seed_input: SpinBox
-var paint_select: OptionButton
+var seed_input: LineEdit
+var width_input: SpinBox
+var height_input: SpinBox
+var tool_select: OptionButton
+var terrain_select: OptionButton
 var species_select: OptionButton
-var turn := 0
+var resource_select: OptionButton
+var radius_input: SpinBox
+var elevation_input: SpinBox
+var amount_input: SpinBox
+var density_input: SpinBox
+var apply_button: Button
 var region := Vector2i.ZERO
-var selected := Vector2i(-1, -1)
-var current_seed := 42
-var zoom := 26.0
+var selected := INVALID
+var drag_start := INVALID
+var selection := Rect2i()
 var ui_snapshot: Dictionary
 var message := ""
-var tile_codes := PackedInt32Array()
+var archive_override := "" # Only the headless smoke uses a unique scratch slot.
 
 func _ready() -> void:
 	if not ClassDB.class_exists("GenesisWorld"):
@@ -46,9 +59,10 @@ func _ready() -> void:
 			get_tree().quit(2)
 		return
 	world = ClassDB.instantiate("GenesisWorld")
-	world.begin_world(current_seed)
+	world.begin_world(42)
 	_make_layout()
 	_refresh()
+	_sync_world_fields()
 	if "--genesis-smoke" in OS.get_cmdline_user_args():
 		call_deferred("_smoke")
 
@@ -62,10 +76,12 @@ func _label(value: String, size_px := 16, tint := Color.WHITE) -> Label:
 	label.add_theme_color_override("font_color", tint)
 	return label
 
-func _button(value: String, callback: Callable) -> Button:
+func _button(value: String, callback: Callable, name_id := "") -> Button:
 	var b := Button.new()
 	b.text = value
-	b.custom_minimum_size.y = 32
+	if not name_id.is_empty():
+		b.name = name_id
+	b.custom_minimum_size.y = 31
 	b.pressed.connect(callback)
 	return b
 
@@ -78,189 +94,247 @@ func _section(value: String) -> void:
 	sidebar.add_child(HSeparator.new())
 	sidebar.add_child(_label(value, 12, MINT))
 
+func _options(parent: Container, values: Array, name_id: String) -> OptionButton:
+	var field := OptionButton.new()
+	field.name = name_id
+	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for text: String in values:
+		field.add_item(text)
+	parent.add_child(field)
+	return field
+
+func _number(parent: Container, label: String, least: int, most: int, value: int, name_id: String) -> SpinBox:
+	parent.add_child(_label(label, 14, MUTED))
+	var field := SpinBox.new()
+	field.name = name_id
+	field.min_value = least
+	field.max_value = most
+	field.value = value
+	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	parent.add_child(field)
+	return field
+
 func _make_layout() -> void:
-	body = HBoxContainer.new()
+	var body := HBoxContainer.new()
 	add_child(body)
 	body.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	body.add_theme_constant_override("separation", 0)
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size.x = 302
+	panel.custom_minimum_size.x = 333
 	body.add_child(panel)
 	var box_style := StyleBoxFlat.new()
 	box_style.bg_color = Color("#182824")
 	for side in [SIDE_LEFT, SIDE_RIGHT]:
-		box_style.set_content_margin(side, 17)
+		box_style.set_content_margin(side, 16)
 	for side in [SIDE_TOP, SIDE_BOTTOM]:
-		box_style.set_content_margin(side, 14)
+		box_style.set_content_margin(side, 13)
 	panel.add_theme_stylebox_override("panel", box_style)
 	var scroll := ScrollContainer.new()
+	scroll.name = "ToolScroll"
 	panel.add_child(scroll)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
 	sidebar = VBoxContainer.new()
 	sidebar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sidebar.add_theme_constant_override("separation", 4)
+	sidebar.add_theme_constant_override("separation", 6)
 	scroll.add_child(sidebar)
-	_build_sidebar()
+
 	var stage := VBoxContainer.new()
 	stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_child(stage)
 	var header := MarginContainer.new()
 	header.add_theme_constant_override("margin_left", 14)
 	stage.add_child(header)
-	region_label = _label("", 14, MINT)
+	region_label = _label("", 15, MINT)
 	region_label.custom_minimum_size.y = 40
 	header.add_child(region_label)
-	viewport_box = SubViewportContainer.new()
-	viewport_box.stretch = true
-	viewport_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	stage.add_child(viewport_box)
-	view = SubViewport.new()
-	view.own_world_3d = true
-	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	viewport_box.add_child(view)
-	viewport_box.gui_input.connect(_map_input)
-	cam = Camera3D.new()
-	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
-	view.add_child(cam)
-	_camera_pose()
-	var sunlight := DirectionalLight3D.new()
-	sunlight.rotation_degrees = Vector3(-65, -38, 0)
-	sunlight.light_energy = 1.05
-	view.add_child(sunlight)
-	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#23352e")
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#e2eee5")
-	env.ambient_light_energy = 0.75
-	var sky := WorldEnvironment.new()
-	sky.environment = env
-	view.add_child(sky)
-	var tile := BoxMesh.new()
-	tile.size = Vector3(0.96, 1, 0.96)
-	var surface := StandardMaterial3D.new()
-	surface.vertex_color_use_as_albedo = true
-	surface.vertex_color_is_srgb = true
-	tile.material = surface
-	terrain_mesh = MultiMeshInstance3D.new()
-	terrain_mesh.multimesh = MultiMesh.new()
-	terrain_mesh.multimesh.transform_format = MultiMesh.TRANSFORM_3D
-	terrain_mesh.multimesh.use_colors = true
-	terrain_mesh.multimesh.mesh = tile
-	terrain_mesh.multimesh.instance_count = EDGE * EDGE
-	view.add_child(terrain_mesh)
-	var pawn := SphereMesh.new()
-	pawn.radius = 0.21
-	pawn.height = 0.44
-	var gold := StandardMaterial3D.new()
-	gold.albedo_color = Color("#ffe09a")
-	pawn.material = gold
-	resident_mesh = MultiMeshInstance3D.new()
-	resident_mesh.multimesh = MultiMesh.new()
-	resident_mesh.multimesh.transform_format = MultiMesh.TRANSFORM_3D
-	resident_mesh.multimesh.mesh = pawn
-	view.add_child(resident_mesh)
+	atlas = AtlasView.new()
+	atlas.name = "MapViewport"
+	atlas.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stage.add_child(atlas)
+	atlas.picked.connect(_pick)
+	atlas.dragged.connect(_drag)
+	atlas.released.connect(_release)
+	var footer := MarginContainer.new()
+	footer.add_theme_constant_override("margin_left", 14)
+	footer.add_theme_constant_override("margin_top", 7)
+	footer.add_theme_constant_override("margin_bottom", 8)
+	stage.add_child(footer)
+	var readout := VBoxContainer.new()
+	footer.add_child(readout)
+	pick_label = _label("", 14, MINT)
+	readout.add_child(pick_label)
+	status_label = _label("", 13, MUTED)
+	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status_label.custom_minimum_size.y = 19
+	readout.add_child(status_label)
+	_build_sidebar()
 
 func _build_sidebar() -> void:
 	for child in sidebar.get_children():
 		sidebar.remove_child(child)
 		child.queue_free()
 	sidebar.add_child(_label("GENESIS  /  MAP", 27, Color("#f3eddb")))
-	var brand_row := _row(sidebar)
-	brand_row.add_child(_label(_tr("世界觀測站　P01", "Field station   P01"), 14, MINT))
-	brand_row.add_child(_button(_tr("English", "繁體中文"), _toggle_language))
-	_section(_tr("01   世界狀態", "01   WORLD STATE"))
-	state_label = _label("", 16)
-	sidebar.add_child(state_label)
-	var seed_row := _row(sidebar)
-	seed_row.add_child(_label(_tr("種子", "Seed"), 14))
-	seed_input = SpinBox.new()
-	seed_input.max_value = 2147483647
-	seed_input.value = current_seed
-	seed_row.add_child(seed_input)
-	seed_row.add_child(_button(_tr("新世界", "New world"), _reset))
-	var sim_row := _row(sidebar)
-	sim_row.add_child(_button(_tr("前進 1 Tick", "Step 1 tick"), _step))
-	species_select = OptionButton.new()
-	for species in (SPECIES_ZH if chinese else SPECIES):
-		species_select.add_item(species)
-	sim_row.add_child(species_select)
-	sim_row.add_child(_button(_tr("新增", "Spawn"), _spawn))
-	_section(_tr("02   地圖觀測", "02   MAP VIEW"))
+	var brand := _row(sidebar)
+	var label := _label(_tr("製圖工作臺　P02", "Atlas workshop   P02"), 14, MINT)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	brand.add_child(label)
+	brand.add_child(_button(_tr("English", "繁體中文"), _toggle_language, "Language"))
+	_section(_tr("01   地圖工具", "01   MAP TOOLS"))
+	tool_select = _options(sidebar, TOOL_ZH if chinese else TOOLS, "Tool")
+	tool_select.item_selected.connect(_update_tool)
+	controls = VBoxContainer.new()
+	sidebar.add_child(controls)
+	terrain_row = _row(controls)
+	terrain_row.add_child(_label(_tr("地形", "Terrain"), 14, MUTED))
+	terrain_select = _options(terrain_row, TERRAIN_ZH if chinese else TERRAINS, "Terrain")
+	brush_row = _row(controls)
+	radius_input = _number(brush_row, _tr("半徑（格）", "Radius (tiles)"), 0, 16, 0, "Radius")
+	height_row = _row(controls)
+	elevation_input = _number(height_row, _tr("高度", "Elevation"), -32, 64, 1, "Elevation")
+	resource_row = _row(controls)
+	resource_row.add_child(_label(_tr("資源", "Deposit"), 14, MUTED))
+	resource_select = _options(resource_row, RESOURCE_ZH if chinese else RESOURCES, "Deposit")
+	resource_select.select(1)
+	resource_select.item_selected.connect(func(_i: int) -> void: _update_tool(tool_select.selected))
+	quantity_row = _row(controls)
+	amount_input = _number(quantity_row, _tr("存量", "Amount"), 1, 1000, 100, "Amount")
+	density_input = _number(quantity_row, _tr("密度%", "Density%"), 0, 100, 100, "Density")
+	var actions := _row(sidebar)
+	apply_button = _button(_tr("套用至選取區", "Apply to selection"), _apply_selection, "ApplySelection")
+	actions.add_child(apply_button)
+	actions.add_child(_button(_tr("清除選取", "Clear selection"), _clear_selection, "ClearSelection"))
+	var history := _row(sidebar)
+	history.add_child(_button(_tr("復原", "Undo"), _undo, "Undo"))
+	history.add_child(_button(_tr("重做", "Redo"), _redo, "Redo"))
+	_section(_tr("02   投影與移動", "02   CAMERA"))
 	var nav := _row(sidebar)
 	for pair in [["←", Vector2i.LEFT], ["↑", Vector2i.UP], ["↓", Vector2i.DOWN], ["→", Vector2i.RIGHT]]:
 		nav.add_child(_button(pair[0], _pan.bind(pair[1])))
 	var lens := _row(sidebar)
-	lens.add_child(_button(_tr("轉向", "Rotate"), _rotate))
-	lens.add_child(_button("−", _change_zoom.bind(2.0)))
-	lens.add_child(_button("+", _change_zoom.bind(-2.0)))
-	_section(_tr("03   地形筆刷", "03   TERRAIN BRUSH"))
-	paint_select = OptionButton.new()
-	paint_select.add_item(_tr("觀察（不修改）", "Inspect (no edit)"))
-	for terrain in (TERRAIN_ZH if chinese else TERRAINS):
-		paint_select.add_item(terrain)
-	sidebar.add_child(paint_select)
-	pick_label = _label("", 14, MUTED)
-	sidebar.add_child(pick_label)
-	_section(_tr("04   本機存檔", "04   LOCAL ARCHIVE"))
+	lens.add_child(_button(_tr("轉向", "Rotate"), _rotate, "Rotate"))
+	lens.add_child(_button("−", atlas.zoom_by.bind(2.0)))
+	lens.add_child(_button("+", atlas.zoom_by.bind(-2.0)))
+	var grid := CheckButton.new()
+	grid.name = "Grid"
+	grid.text = _tr("格線", "Grid")
+	grid.button_pressed = atlas.show_grid
+	grid.toggled.connect(func(show_lines: bool) -> void:
+		atlas.show_grid = show_lines
+		atlas.redraw_overlay())
+	lens.add_child(grid)
+	_section(_tr("03   世界與存檔", "03   WORLD AND ARCHIVE"))
+	state_label = _label("", 15)
+	sidebar.add_child(state_label)
+	var seed_row := _row(sidebar)
+	seed_row.add_child(_label(_tr("種子", "Seed"), 14, MUTED))
+	seed_input = LineEdit.new()
+	seed_input.name = "Seed"
+	seed_input.max_length = 19
+	seed_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	seed_row.add_child(seed_input)
+	var size_row := _row(sidebar)
+	width_input = _number(size_row, _tr("寬", "W"), 1, 4096, 512, "WorldWidth")
+	height_input = _number(size_row, _tr("高", "H"), 1, 4096, 512, "WorldHeight")
+	sidebar.add_child(_button(_tr("依種子建立新世界", "Generate new world"), _reset, "Generate"))
 	var slots := _row(sidebar)
-	slots.add_child(_button(_tr("儲存", "Save"), _save))
-	slots.add_child(_button(_tr("讀取", "Load"), _load_save.bind(false)))
-	slots.add_child(_button(_tr("上一份", "Previous"), _load_save.bind(true)))
-	status_label = _label(message, 13, MUTED)
-	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	sidebar.add_child(status_label)
+	slots.add_child(_button(_tr("儲存", "Save"), _save, "Save"))
+	slots.add_child(_button(_tr("讀取", "Load"), _load_save.bind(false), "Load"))
+	slots.add_child(_button(_tr("上一份存檔", "Previous save"), _load_save.bind(true), "Previous"))
+	_section(_tr("04   基礎模擬測試", "04   SIMULATION PROBE"))
+	var sim := _row(sidebar)
+	sim.add_child(_button(_tr("步進", "Step"), _step))
+	species_select = _options(sim, SPECIES_ZH if chinese else SPECIES, "Species")
+	sim.add_child(_button(_tr("新增", "Spawn"), _spawn))
+	_update_tool(tool_select.selected)
 
 func _toggle_language() -> void:
+	var settings := [tool_select.selected, terrain_select.selected, resource_select.selected,
+		species_select.selected, radius_input.value, elevation_input.value, amount_input.value,
+		density_input.value, seed_input.text, width_input.value, height_input.value]
 	chinese = not chinese
 	message = ""
 	_build_sidebar()
+	tool_select.select(settings[0])
+	terrain_select.select(settings[1])
+	resource_select.select(settings[2])
+	species_select.select(settings[3])
+	radius_input.value = settings[4]
+	elevation_input.value = settings[5]
+	amount_input.value = settings[6]
+	density_input.value = settings[7]
+	seed_input.text = settings[8]
+	width_input.value = settings[9]
+	height_input.value = settings[10]
+	_update_tool(tool_select.selected)
 	_refresh()
 
-func _camera_pose() -> void:
-	var center := Vector3((EDGE - 1) * 0.5, 0, (EDGE - 1) * 0.5)
-	var offset := Vector3(15, 17, 15).rotated(Vector3.UP, turn * PI * 0.5)
-	cam.position = center + offset
-	cam.look_at(center)
-	cam.size = zoom
+func _update_tool(index: int) -> void:
+	terrain_row.visible = index == Tool.PAINT or index == Tool.FILL
+	resource_row.visible = index == Tool.DEPOSIT
+	quantity_row.visible = index == Tool.DEPOSIT and resource_select.selected > 0
+	height_row.visible = index == Tool.HEIGHT
+	brush_row.visible = index >= Tool.PAINT and index != Tool.FILL
+	apply_button.disabled = not selection.has_area() or index < Tool.PAINT or index == Tool.FILL
+	if atlas != null and not ui_snapshot.is_empty():
+		_update_readout()
 
-func _rotate() -> void:
-	turn = (turn + 1) % 4
-	_camera_pose()
+func _sync_world_fields() -> void:
+	seed_input.text = str(ui_snapshot.seed)
+	var dimensions: Vector2i = world.map_size()
+	width_input.value = dimensions.x
+	height_input.value = dimensions.y
 
-func _change_zoom(delta: float) -> void:
-	zoom = clampf(zoom + delta, 12, 38)
-	_camera_pose()
+func _region_limit() -> Vector2i:
+	var dimensions: Vector2i = world.map_size()
+	return (dimensions - Vector2i.ONE * EDGE).max(Vector2i.ZERO)
 
 func _pan(direction: Vector2i) -> void:
 	region = (region + EDGE * direction).clamp(Vector2i.ZERO, _region_limit())
-	selected = Vector2i(-1, -1)
 	_refresh()
 
-func _region_limit() -> Vector2i:
-	return Vector2i(maxi(0, int(ui_snapshot.width) - EDGE), maxi(0, int(ui_snapshot.height) - EDGE))
+func _rotate() -> void:
+	atlas.rotate_view()
+	_update_readout()
 
 func _reset() -> void:
-	current_seed = int(seed_input.value)
-	world.begin_world(current_seed)
-	selected = Vector2i(-1, -1)
+	var raw := seed_input.text.strip_edges()
+	var seed := raw.to_int()
+	if not raw.is_valid_int() or seed < 0 or raw != str(seed):
+		message = _tr("種子須為不帶前導零的非負整數（最大 9223372036854775807）。",
+			"Enter a nonnegative integer seed, no leading zeroes (maximum 9223372036854775807).")
+		_update_readout()
+		return
+	if not world.begin_world_sized(seed, int(width_input.value), int(height_input.value)):
+		message = _tr("核心拒絕此地圖尺寸。", "The core rejected those dimensions.")
+		_update_readout()
+		return
+	_after_world_change()
+	message = _tr("已建立世界。既有存檔不受影響。", "New world. Existing saves are unchanged.")
+	_update_readout()
+
+func _after_world_change() -> void:
+	selected = INVALID
+	selection = Rect2i()
+	drag_start = INVALID
 	region = Vector2i.ZERO
-	message = _tr("已建立世界；未覆蓋存檔。", "New world; archive unchanged.")
+	_update_tool(tool_select.selected)
 	_refresh()
+	_sync_world_fields()
 
 func _step() -> void:
 	world.advance()
 	_refresh()
 
 func _spawn() -> void:
-	var previous_count: int = ui_snapshot.entities.size()
+	var previous_count: int = ui_snapshot.residents.size()
 	if not world.queue_resident(species_select.selected):
 		message = _tr("核心未接受指令。", "Command not accepted.")
-		_refresh()
+		_update_readout()
 		return
 	_step()
-	if ui_snapshot.entities.size() > previous_count:
-		var resident: Dictionary = ui_snapshot.entities.back()
+	if ui_snapshot.residents.size() > previous_count:
+		var resident: Dictionary = ui_snapshot.residents.back()
 		selected = Vector2i(int(resident.x), int(resident.y))
 		region = (selected - Vector2i.ONE * (EDGE >> 1)).clamp(Vector2i.ZERO, _region_limit())
 		message = _tr("已移至新居民的位置。", "Centered on new resident.")
@@ -269,138 +343,172 @@ func _spawn() -> void:
 	_refresh()
 
 func _refresh() -> void:
-	ui_snapshot = JSON.parse_string(world.snapshot_json())
-	current_seed = int(ui_snapshot.seed)
+	ui_snapshot = JSON.parse_string(world.view_json())
 	region = region.clamp(Vector2i.ZERO, _region_limit())
-	if selected.x >= int(ui_snapshot.width) or selected.y >= int(ui_snapshot.height):
-		selected = Vector2i(-1, -1)
-	state_label.text = "Tick  %d     /     %s  %d" % [int(ui_snapshot.tick), _tr("居民", "Residents"), ui_snapshot.entities.size()]
-	seed_input.value = current_seed
-	region_label.text = "%s    /    X %03d–%03d    Y %03d–%03d" % [_tr("地圖切片", "ATLAS SECTION"), region.x, mini(region.x + EDGE, int(ui_snapshot.width)) - 1, region.y, mini(region.y + EDGE, int(ui_snapshot.height)) - 1]
-	tile_codes.resize(EDGE * EDGE)
-	for z in range(EDGE):
-		for x in range(EDGE):
-			var i := z * EDGE + x
-			var code: int = world.terrain_code(region.x + x, region.y + z)
-			tile_codes[i] = code
-			if code < 0:
-				terrain_mesh.multimesh.set_instance_transform(i, Transform3D(Basis(), Vector3(x, -1000, z)))
-				continue
-			var h: float = RELIEF[code]
-			terrain_mesh.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(1, h, 1)), Vector3(x, h * 0.5, z)))
-			var tint: Color = TINTS[code]
-			if selected == region + Vector2i(x, z):
-				tint = tint.lightened(0.45)
-			terrain_mesh.multimesh.set_instance_color(i, tint)
-	var visible_residents: Array[Vector3] = []
-	for resident in ui_snapshot.entities:
-		var local := Vector2i(int(resident.x), int(resident.y)) - region
-		if Rect2i(0, 0, EDGE, EDGE).has_point(local):
-			var top: float = RELIEF[tile_codes[local.y * EDGE + local.x]]
-			visible_residents.append(Vector3(local.x, top + 0.21, local.y))
-	resident_mesh.multimesh.instance_count = visible_residents.size()
-	for i in range(visible_residents.size()):
-		resident_mesh.multimesh.set_instance_transform(i, Transform3D(Basis(), visible_residents[i]))
-	if selected.x >= 0:
-		var t: int = world.terrain_code(selected.x, selected.y)
-		pick_label.text = "%d, %d   ·   %s" % [selected.x, selected.y, (TERRAIN_ZH if chinese else TERRAINS)[t]]
+	atlas.point = selected
+	atlas.selection = selection
+	atlas.redraw(world, region, ui_snapshot.residents)
+	_update_readout()
+
+func _update_readout() -> void:
+	var dimensions: Vector2i = world.map_size()
+	var last := (region + Vector2i.ONE * (EDGE - 1)).min(dimensions - Vector2i.ONE)
+	region_label.text = "%s   ·   X %d–%d  Y %d–%d   /   %d × %d   ·   %d°" % [
+		_tr("地圖", "ATLAS"), region.x, last.x, region.y, last.y, dimensions.x, dimensions.y, atlas.turn * 90]
+	state_label.text = "Tick %s   /   %s %d" % [ui_snapshot.tick, _tr("居民", "Residents"), ui_snapshot.residents.size()]
+	var tile: PackedInt32Array = world.tile_info(selected.x, selected.y) if selected != INVALID else PackedInt32Array()
+	if tile.size() == 4:
+		var note := ""
+		if tile[2] > 0:
+			note = "   ·   %s %d" % [(RESOURCE_ZH if chinese else RESOURCES)[tile[2]], tile[3]]
+		pick_label.text = "%d,%d   ·   %s   ·   %s %d%s" % [
+			selected.x, selected.y, (TERRAIN_ZH if chinese else TERRAINS)[tile[0]],
+			_tr("高度", "Elevation"), tile[1], note]
 	else:
-		pick_label.text = _tr("點選地塊查看；選筆刷後點選編輯。", "Pick a tile; choose a brush to paint.")
+		pick_label.text = _tr("點選地塊查看。選取工具可拖曳圈出區域。", "Click a tile to inspect; drag with Select to mark a rectangle.")
+	if selection.has_area():
+		pick_label.text += "   /   %s %d×%d" % [
+			_tr("選取", "Selection"), selection.size.x, selection.size.y]
 	status_label.text = message
 
-func _map_input(event: InputEvent) -> void:
-	if not (event is InputEventMouseButton) or not event.pressed:
-		return
-	if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-		_change_zoom(-1)
-		return
-	if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-		_change_zoom(1)
-		return
-	if event.button_index != MOUSE_BUTTON_LEFT:
-		return
-	var origin := cam.project_ray_origin(event.position)
-	var ray := cam.project_ray_normal(event.position)
-	var closest := INF
-	var pos := Vector2i(-1, -1)
-	for i in range(EDGE * EDGE):
-		if tile_codes[i] < 0:
-			continue
-		var x := i % EDGE
-		@warning_ignore("integer_division")
-		var z := i / EDGE
-		var box := AABB(Vector3(x - 0.48, 0, z - 0.48), Vector3(0.96, RELIEF[tile_codes[i]], 0.96))
-		var hit: Variant = box.intersects_ray(origin, ray)
-		if hit != null:
-			var d := origin.distance_squared_to(hit)
-			if d < closest:
-				closest = d
-				pos = region + Vector2i(x, z)
-	if pos.x < 0:
+func _pick(pos: Vector2i) -> void:
+	if pos == INVALID:
 		return
 	selected = pos
-	if paint_select.selected > 0:
-		if world.queue_paint(pos.x, pos.y, paint_select.selected - 1):
-			world.advance()
+	match tool_select.selected:
+		Tool.SELECT:
+			drag_start = pos
+			_drag(pos)
+		Tool.INSPECT:
+			atlas.point = selected
+			atlas.redraw_overlay()
+			_update_readout()
+		_:
+			_apply(pos, false)
+
+func _drag(pos: Vector2i) -> void:
+	if drag_start == INVALID or pos == INVALID:
+		return
+	var a := drag_start.min(pos)
+	var b := drag_start.max(pos)
+	selection = Rect2i(a, b - a + Vector2i.ONE)
+	atlas.point = pos
+	atlas.selection = selection
+	atlas.redraw_overlay()
+	_update_tool(tool_select.selected)
+
+func _release(pos: Vector2i) -> void:
+	if drag_start != INVALID:
+		_drag(pos)
+		drag_start = INVALID
+
+func _clear_selection() -> void:
+	selection = Rect2i()
+	drag_start = INVALID
+	atlas.selection = selection
+	atlas.redraw_overlay()
+	_update_tool(tool_select.selected)
+
+func _apply_selection() -> void:
+	if not apply_button.disabled:
+		_apply(selection.position, true)
+
+func _apply(pos: Vector2i, rect: bool) -> void:
+	var mode := tool_select.selected
+	var operation := 0
+	var value := 0
+	match mode:
+		Tool.PAINT, Tool.FILL:
+			value = terrain_select.selected
+		Tool.HEIGHT:
+			operation = 1
+			value = int(elevation_input.value)
+		Tool.RAISE, Tool.LOWER:
+			operation = 2
+			value = 1 if mode == Tool.RAISE else -1
+		Tool.SMOOTH:
+			operation = 3
+		Tool.DEPOSIT:
+			operation = 4
+		_:
+			return
+	var a := selection.position
+	var b := selection.end - Vector2i.ONE
+	var radius := int(radius_input.value)
+	var result: Dictionary
+	if mode == Tool.FILL:
+		if not selection.has_area():
+			a = Vector2i.ZERO
+			b = world.map_size() - Vector2i.ONE
+		result = world.edit_flood(pos.x, pos.y, a.x, a.y, b.x, b.y, operation, value, 0)
+	elif mode == Tool.DEPOSIT and resource_select.selected > 0:
+		var resource := resource_select.selected
+		var amount := int(amount_input.value)
+		var density := int(density_input.value)
+		if rect:
+			result = world.deposit_rect(a.x, a.y, b.x, b.y, resource, amount, density)
+		else:
+			result = world.deposit_brush(pos.x, pos.y, radius, resource, amount, density)
+	elif rect:
+		result = world.edit_rect(a.x, a.y, b.x, b.y, operation, value, 0)
+	else:
+		result = world.edit_brush(pos.x, pos.y, radius, operation, value, 0)
+	_report_edit(result)
+
+func _report_edit(result: Dictionary) -> void:
+	if result.ok:
+		message = _tr("已修改 %d 格。", "Changed %d tiles.") % int(result.changed_tiles)
+	else:
+		message = _tr("未變更地圖：", "Map unchanged: ") + str(result.error)
 	_refresh()
 
+func _undo() -> void:
+	_report_edit(world.undo_edit())
+
+func _redo() -> void:
+	_report_edit(world.redo_edit())
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if world != null and event is InputEventKey and event.pressed and not event.echo and event.is_command_or_control_pressed():
+		if event.keycode == KEY_Z:
+			if event.shift_pressed:
+				_redo()
+			else:
+				_undo()
+			get_viewport().set_input_as_handled()
+
 func _save_path() -> String:
+	if not archive_override.is_empty():
+		return archive_override
 	return ProjectSettings.globalize_path("user://world.sqlite3")
 
 func _save() -> void:
 	var error: String = world.write_save(_save_path())
-	message = _tr("存檔已寫入。", "Archive saved.") if error.is_empty() else error
-	_refresh()
+	message = _tr("存檔已寫入。上一份可由「上一份存檔」讀取。", "Saved. The prior revision remains available.") if error.is_empty() else error
+	_update_readout()
 
 func _load_save(previous: bool) -> void:
 	var error: String = world.read_save(_save_path(), previous)
-	message = _tr("已載入存檔。", "Archive loaded.") if error.is_empty() else error
-	_refresh()
+	if error.is_empty():
+		_after_world_change()
+		message = _tr("已載入存檔。編輯歷史已重置。", "Loaded. Edit history was reset.")
+	else:
+		message = error
+	_update_readout()
 
 func _smoke() -> void:
-	var path := ProjectSettings.globalize_path("user://smoke-%s-%s.sqlite3" % [OS.get_process_id(), Time.get_ticks_usec()])
-	var failure := _exercise(path)
+	# The headless display defaults to 64×64; match the interactive viewport.
+	get_tree().root.size = Vector2i(1120, 720)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	archive_override = ProjectSettings.globalize_path("user://smoke-%s-%s.sqlite3" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var failure: String = await Smoke.exercise(self)
 	for suffix in ["", "-wal", "-shm", "-journal"]:
-		if FileAccess.file_exists(path + suffix):
-			DirAccess.remove_absolute(path + suffix)
+		if FileAccess.file_exists(archive_override + suffix):
+			DirAccess.remove_absolute(archive_override + suffix)
 	if not failure.is_empty():
 		push_error("GENESIS_SMOKE_FAIL: " + failure)
 		get_tree().quit(1)
 	else:
 		print("GENESIS_SMOKE_OK")
 		get_tree().quit(0)
-
-func _exercise(path: String) -> String:
-	if tile_codes.size() != EDGE * EDGE or terrain_mesh.multimesh.instance_count != EDGE * EDGE:
-		return "missing map mesh"
-	var before: String = world.snapshot_json()
-	_rotate()
-	_change_zoom(-2)
-	_pan(Vector2i.RIGHT)
-	_pan(Vector2i.LEFT)
-	if world.snapshot_json() != before:
-		return "camera modified world"
-	if not world.write_save(path).is_empty():
-		return "initial save"
-	if world.queue_paint(-1, 0, 0) or world.queue_resident(99):
-		return "accepted an invalid command"
-	if not world.queue_paint(3, 4, 6) or not world.queue_resident(2):
-		return "valid commands rejected"
-	_step()
-	if int(ui_snapshot.tick) != 1 or ui_snapshot.entities.size() != 1 or world.terrain_code(3, 4) != 6:
-		return "step did not reach view"
-	var after: String = world.snapshot_json()
-	if not world.write_save(path).is_empty():
-		return "second save"
-	if not world.read_save(path, true).is_empty() or world.snapshot_json() != before:
-		return "previous revision"
-	world.queue_paint(3, 4, 6)
-	world.queue_resident(2)
-	_step()
-	if world.snapshot_json() != after:
-		return "replay diverged"
-	world.begin_world(17)
-	if not world.read_save(path, false).is_empty() or world.snapshot_json() != after:
-		return "current revision"
-	_refresh()
-	return ""
