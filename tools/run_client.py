@@ -1,5 +1,6 @@
 """Build and launch the actual native Godot client. Uses only Python stdlib."""
 import argparse
+import filecmp
 import hashlib
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -109,7 +110,19 @@ def main():
     library = HOSTS[host][1]
     out = CLIENT / "bin"
     out.mkdir(exist_ok=True)
-    shutil.copy2(Path(metadata["target_directory"]) / "debug" / library, out / library)
+    source, installed = Path(metadata["target_directory"]) / "debug" / library, out / library
+    # Never truncate a library already mapped by another launcher. Windows
+    # might keep the old DLL locked, so unchanged builds skip replacement.
+    if not installed.exists() or not filecmp.cmp(source, installed, shallow=False):
+        with tempfile.NamedTemporaryFile(prefix=".bridge-", dir=out, delete=False) as staging:
+            temp_native = Path(staging.name)
+        try:
+            shutil.copy2(source, temp_native)
+            os.replace(temp_native, installed)
+        except PermissionError as error:
+            raise RuntimeError("Close the running GenesisMap window before replacing its native library.") from error
+        finally:
+            temp_native.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="genesismap-") as folder:
         tmp = Path(folder)
         engine = fetch_engine(tmp, host) if args.fetch_engine else args.godot
@@ -143,6 +156,8 @@ def main():
             ["--headless", "--script", str(ROOT / "tools" / "ai_probe.gd"), "--", str(port)],
             "GENESIS_AI_TRANSPORT_OK",
         ))
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",
+                        str(tmp / "playable-test.sqlite")], "GENESIS_PLAYABLE_NATIVE_OK")
 
 
 if __name__ == "__main__":

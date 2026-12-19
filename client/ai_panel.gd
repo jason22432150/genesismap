@@ -33,7 +33,7 @@ var restore_actor_id := 0
 func setup(owner_app: Control) -> void:
 	app = owner_app
 	add_child(HSeparator.new())
-	add_child(app._label(app._tr("04   模型與 AI", "04   MODELS AND AI"), 12, app.MINT))
+	add_child(app._label(app._tr("05   模型與 AI", "05   MODELS AND AI"), 12, app.MINT))
 	status = app._label("", 13, app.MUTED)
 	status.name = "AIReports"
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

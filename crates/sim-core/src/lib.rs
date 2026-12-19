@@ -2,6 +2,8 @@
 //! access in this library. One call to step advances one logical tick.
 mod authority;
 mod behavior;
+mod combat;
+mod diplomacy;
 mod economy;
 mod life;
 mod map;
@@ -9,6 +11,12 @@ mod tribe;
 
 pub use authority::{Capability, Role};
 pub use behavior::Navigation;
+pub use combat::{CombatDuty, CombatEvent};
+use diplomacy::Relations;
+pub use diplomacy::{
+    DiplomaticAction, DiplomaticEvent, DiplomaticKind, DiplomaticOrigin, DiplomaticRejection,
+    Relation, RelationStatus, DIPLOMACY_COOLDOWN,
+};
 pub use economy::{
     Building, Commodity, Economy, EconomyEvent, EconomyRejection, Nation, NationPolicy, Stock,
     Territory, TribeAction,
@@ -26,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 5;
+pub const SNAPSHOT_VERSION: u32 = 6;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -59,11 +67,23 @@ pub struct Resident {
     pub nav: Navigation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tribe_id: Option<u64>,
+    #[serde(default)]
+    pub combat_duty: CombatDuty,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Diplomacy {
+        action: DiplomaticAction,
+    },
+    SetCombatEnabled {
+        enabled: bool,
+    },
+    SetGuard {
+        resident_id: u64,
+        enabled: bool,
+    },
     Spawn {
         species: Species,
     },
@@ -126,6 +146,7 @@ pub enum Rejection {
     TribeSize,
     TribeLimit,
     HomeOccupied,
+    GuardUnavailable,
     ProtectedHome,
     MapOverrideLimit,
     TickExhausted,
@@ -134,6 +155,12 @@ pub enum Rejection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EventKind {
+    Diplomacy {
+        event: DiplomaticEvent,
+    },
+    Combat {
+        event: CombatEvent,
+    },
     ModelResolved {
         serial: u64,
         applied: bool,
@@ -206,6 +233,8 @@ pub struct Snapshot {
     pub height: u32,
     pub entities: Vec<Resident>,
     pub tribes: Vec<Tribe>,
+    pub relations: Vec<Relation>,
+    pub combat_enabled: bool,
     pub edits: Vec<TileEdit>,
     pub pending: Vec<Command>,
 }
@@ -224,6 +253,8 @@ struct SnapshotWire {
     height: u32,
     entities: Vec<ResidentWire>,
     tribes: Option<Vec<Tribe>>,
+    relations: Option<Vec<Relation>>,
+    combat_enabled: Option<bool>,
     edits: Vec<TileEdit>,
     pending: Vec<Command>,
 }
@@ -255,7 +286,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
                     Resident::newborn(old.id, old.species, old.x, old.y)
                 }
                 (3, ResidentWire::Current(current)) if current.tribe_id.is_none() => current,
-                (4 | SNAPSHOT_VERSION, ResidentWire::Current(current)) => current,
+                (4..=SNAPSHOT_VERSION, ResidentWire::Current(current)) => current,
                 _ => return Err("resident fields do not match snapshot schema"),
             };
             entities.push(resident);
@@ -264,13 +295,21 @@ impl TryFrom<SnapshotWire> for Snapshot {
             (1 | 2, None) => entities
                 .last()
                 .map_or(1, |resident| resident.id.saturating_add(1)),
-            (3 | 4 | SNAPSHOT_VERSION, Some(next)) => next,
+            (3..=SNAPSHOT_VERSION, Some(next)) => next,
             _ => return Err("resident allocator does not match snapshot schema"),
         };
         let tribes = match (wire.version, wire.tribes) {
             (1..=3, None) => Vec::new(),
-            (4 | SNAPSHOT_VERSION, Some(tribes)) => tribes,
+            (4..=SNAPSHOT_VERSION, Some(tribes)) => tribes,
             _ => return Err("tribe state does not match snapshot schema"),
+        };
+        let (relations, combat_enabled) = match (wire.version, wire.relations, wire.combat_enabled)
+        {
+            (1..=5, None, None) => (Vec::new(), false),
+            (SNAPSHOT_VERSION, Some(relations), Some(combat_enabled)) => {
+                (relations, combat_enabled)
+            }
+            _ => return Err("diplomacy or combat state does not match snapshot schema"),
         };
         Ok(Self {
             version: wire.version,
@@ -282,6 +321,8 @@ impl TryFrom<SnapshotWire> for Snapshot {
             height: wire.height,
             entities,
             tribes,
+            relations,
+            combat_enabled,
             edits: wire.edits,
             pending: wire.pending,
         })
@@ -291,6 +332,8 @@ impl TryFrom<SnapshotWire> for Snapshot {
 pub struct Simulation {
     world: World,
     tribes: Vec<Tribe>,
+    relations: Relations,
+    combat_enabled: bool,
     map: map::Map,
     seed: u64,
     tick: u64,
@@ -311,6 +354,8 @@ impl Simulation {
         Ok(Self {
             world: World::new(),
             tribes: Vec::new(),
+            relations: Relations::default(),
+            combat_enabled: false,
             map: map::Map::new(seed, width, height),
             seed,
             tick: 0,
@@ -508,6 +553,9 @@ impl Simulation {
         for resident_id in self.next_resident_id..next {
             let mut resident = Resident::newborn(resident_id, species, x, y);
             resident.tribe_id = Some(id);
+            if resident_id - self.next_resident_id < 2 {
+                resident.combat_duty = CombatDuty::Guard;
+            }
             self.world.spawn((resident,));
         }
         self.next_resident_id = next;
@@ -516,6 +564,16 @@ impl Simulation {
 
     pub fn tribes(&self) -> Vec<Tribe> {
         self.tribes.clone()
+    }
+
+    pub fn relations(&self) -> Vec<Relation> {
+        self.relations.all()
+    }
+    pub fn relation_status(&self, a: u64, b: u64) -> RelationStatus {
+        self.relations.status(a, b)
+    }
+    pub fn combat_enabled(&self) -> bool {
+        self.combat_enabled
     }
 
     pub fn step(&mut self) -> Vec<Event> {
@@ -534,6 +592,52 @@ impl Simulation {
         let mut rest_requests = std::collections::BTreeMap::new();
         for command in commands {
             let kind = match command {
+                Command::Diplomacy { action } => EventKind::Diplomacy {
+                    event: self.relations.manual(
+                        &self.tribes,
+                        |id| {
+                            self.world
+                                .query::<&Resident>()
+                                .iter()
+                                .any(|(_, r)| r.tribe_id == Some(id) && r.health > 0)
+                        },
+                        action,
+                        self.tick,
+                    ),
+                },
+                Command::SetCombatEnabled { enabled } => {
+                    self.combat_enabled = enabled;
+                    EventKind::Combat {
+                        event: CombatEvent::Enabled { enabled },
+                    }
+                }
+                Command::SetGuard {
+                    resident_id,
+                    enabled,
+                } => {
+                    if let Some((_, resident)) = self
+                        .world
+                        .query_mut::<&mut Resident>()
+                        .into_iter()
+                        .find(|(_, r)| r.id == resident_id && r.tribe_id.is_some() && r.health > 0)
+                    {
+                        resident.combat_duty = if enabled {
+                            CombatDuty::Guard
+                        } else {
+                            CombatDuty::Civilian
+                        };
+                        EventKind::Combat {
+                            event: CombatEvent::GuardAssigned {
+                                resident_id,
+                                enabled,
+                            },
+                        }
+                    } else {
+                        EventKind::Rejected {
+                            reason: Rejection::GuardUnavailable,
+                        }
+                    }
+                }
                 Command::ModelProposal { serial, action } => {
                     if serial == 0 {
                         EventKind::ModelResolved {
@@ -676,6 +780,36 @@ impl Simulation {
             self.tick,
             &mut kinds,
         );
+        if let Some(event) = self.relations.local(&self.tribes, &survivors, self.tick) {
+            kinds.push(EventKind::Diplomacy { event });
+        }
+        if self.combat_enabled {
+            combat::run(
+                &self.map,
+                &self.relations,
+                &mut survivors,
+                self.tick,
+                &mut kinds,
+            );
+        } else {
+            combat::clear_status(&mut survivors);
+        }
+        let (handles, mut survivors): (Vec<_>, Vec<_>) = handles
+            .into_iter()
+            .zip(survivors)
+            .filter(|(handle, r)| {
+                if r.health == 0 {
+                    self.world.despawn(*handle).expect("live ECS handle");
+                    kinds.push(EventKind::Died {
+                        id: r.id,
+                        cause: DeathCause::Combat,
+                    });
+                    false
+                } else {
+                    true
+                }
+            })
+            .unzip();
         let available = POPULATION_LIMIT - self.population();
         let born = life::reproduce(
             &mut survivors,
@@ -721,6 +855,8 @@ impl Simulation {
             height: self.map.height,
             entities: self.residents(),
             tribes: self.tribes(),
+            relations: self.relations(),
+            combat_enabled: self.combat_enabled,
             edits: self.map.edits(),
             pending: self.pending.clone(),
         }
@@ -772,7 +908,22 @@ impl Simulation {
         {
             return Err("legacy snapshot contains P05 action".into());
         }
+        if snapshot.version < 6
+            && (snapshot.combat_enabled
+                || !snapshot.relations.is_empty()
+                || snapshot.pending.iter().any(|command| {
+                    matches!(
+                        command,
+                        Command::Diplomacy { .. }
+                            | Command::SetCombatEnabled { .. }
+                            | Command::SetGuard { .. }
+                    )
+                }))
+        {
+            return Err("legacy snapshot contains P06 action or state".into());
+        }
         tribe::validate_all(&tribes, &map)?;
+        let relations = Relations::restore(snapshot.relations, &tribes, snapshot.tick)?;
         let mut world = World::new();
         let mut max_id = 0;
         for resident in snapshot.entities {
@@ -797,6 +948,16 @@ impl Simulation {
                     return Err("invalid resident tribe membership".into());
                 }
             }
+            if (resident.combat_duty == CombatDuty::Guard && resident.tribe_id.is_none())
+                || (snapshot.version < 6
+                    && (resident.combat_duty != CombatDuty::Civilian
+                        || matches!(
+                            resident.activity,
+                            Activity::Fighting | Activity::Withdrawing
+                        )))
+            {
+                return Err("invalid guard duty or activity".into());
+            }
             max_id = resident.id;
             world.spawn((resident,));
         }
@@ -810,6 +971,8 @@ impl Simulation {
         Ok(Self {
             world,
             tribes,
+            relations,
+            combat_enabled: snapshot.combat_enabled,
             map,
             seed: snapshot.seed,
             tick: snapshot.tick,
