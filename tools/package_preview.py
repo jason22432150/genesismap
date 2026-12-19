@@ -193,7 +193,8 @@ def main():
             "不需要 Rust、Python、另裝 Godot 或伺服器。這是 Actions 測試包，不是正式簽署發行。"
             "請從對應的 GitHub Actions Run 下載並核對外部 SHA-256 檔。\n\n"
             "第一次開啟先選「開始練習」。也可隨時按左上「新手教學」。\n"
-            "練習不改動原世界或存檔；結束後可用上帝模式開啟首版沙盒。"
+            "練習不改動原世界或存檔；結束後可用上帝模式開啟首版沙盒。\n"
+            "進遊戲預設顯示全圖。雙擊或向上滾動看局部 3D；按「顯示全圖」返回。"
             "預設用離線規則；不需要模型 API Key。\n",
             encoding="utf-8",
         )
@@ -227,7 +228,7 @@ def main():
                 archive.extractall(verify,filter="data")
         unpacked = verify / slug
         start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
-              ["GENESIS_SMOKE_OK","GENESIS_PLAYABLE_UI_OK","GENESIS_TUTORIAL_UI_OK"])
+              ["GENESIS_SMOKE_OK","GENESIS_PLAYABLE_UI_OK","GENESIS_TUTORIAL_UI_OK","GENESIS_OVERVIEW_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

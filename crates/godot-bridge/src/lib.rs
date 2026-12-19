@@ -50,6 +50,7 @@ unsafe impl ExtensionLibrary for GenesisExtension {}
 struct GenesisWorld {
     sim: Simulation,
     session: WorldSession,
+    overview: OverviewState,
     mode: Role,
     recent: VecDeque<Event>,
     recent_control: VecDeque<Event>,
@@ -63,6 +64,7 @@ impl IRefCounted for GenesisWorld {
         Self {
             sim: Simulation::new(0),
             session: WorldSession::Fresh,
+            overview: OverviewState::default(),
             mode: Role::Editor,
             recent: VecDeque::new(),
             recent_control: VecDeque::new(),
@@ -73,6 +75,121 @@ impl IRefCounted for GenesisWorld {
 }
 
 const MAX_ADVANCE: i64 = 100;
+const MAX_OVERVIEW_SIDE: u32 = 1024;
+
+type Cell = (u32, u32);
+type PaintBaseline = Vec<(Cell, Option<Terrain>)>;
+
+#[derive(Default)]
+struct OverviewState {
+    revision: i64,
+    // The Godot editor edits via MapEdit, not queued Paint. Only restoration
+    // of an old snapshot can introduce pending native Paint in this bridge.
+    restored_paints: Vec<Cell>,
+}
+
+impl OverviewState {
+    fn dirty(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    fn edit(&mut self, outcome: &Result<EditOutcome, String>) {
+        if outcome.as_ref().is_ok_and(|edit| edit.changed_tiles != 0) {
+            self.dirty();
+        }
+    }
+
+    fn world_replaced(&mut self) {
+        self.restored_paints.clear();
+        self.dirty();
+    }
+
+    fn restored_commands(&mut self, commands: &[Command]) {
+        self.restored_paints = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Paint { x, y, .. } => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        self.restored_paints.sort_unstable();
+        self.restored_paints.dedup();
+    }
+
+    fn paint_baseline(&mut self, sim: &Simulation) -> PaintBaseline {
+        if sim.tick() == u64::MAX {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.restored_paints)
+            .into_iter()
+            .map(|cell @ (x, y)| (cell, sim.terrain_at(x, y)))
+            .collect()
+    }
+
+    fn step(&mut self, sim: &Simulation, before: PaintBaseline) {
+        if before
+            .into_iter()
+            .any(|((x, y), old)| sim.terrain_at(x, y) != old)
+        {
+            self.dirty();
+        }
+    }
+}
+
+fn overview_extent(width: u32, height: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= MAX_OVERVIEW_SIDE {
+        return (width, height);
+    }
+    let scale = |len: u32| {
+        // Keep both endpoints when there are at least two source cells, even
+        // on the very narrowest maps. One-cell axes stay one pixel.
+        if len <= 1 {
+            return 1;
+        }
+        let numerator = u64::from(len) * u64::from(MAX_OVERVIEW_SIDE) + u64::from(longest) / 2;
+        ((numerator / u64::from(longest)) as u32).max(2)
+    };
+    (scale(width), scale(height))
+}
+
+fn overview_sample(index: u32, output: u32, world: u32) -> u32 {
+    if output <= 1 {
+        return 0;
+    }
+    let intervals = u64::from(output - 1);
+    ((u64::from(index) * u64::from(world - 1) + intervals / 2) / intervals) as u32
+}
+
+fn overview_rgba(terrain: Terrain) -> [u8; 4] {
+    match terrain {
+        // Same sRGB palette as the navigable atlas view.
+        Terrain::Grassland => [0x86, 0xaa, 0x70, 0xff],
+        Terrain::Forest => [0x48, 0x76, 0x5d, 0xff],
+        Terrain::Mountain => [0x96, 0x9d, 0x97, 0xff],
+        Terrain::River => [0x5f, 0x9e, 0xa9, 0xff],
+        Terrain::Desert => [0xc6, 0xaa, 0x75, 0xff],
+        Terrain::Snow => [0xd7, 0xe4, 0xdb, 0xff],
+        Terrain::Mana => [0x96, 0x8c, 0xaf, 0xff],
+    }
+}
+
+fn render_overview(sim: &Simulation) -> Vec<u8> {
+    let (width, height) = overview_extent(sim.width(), sim.height());
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    let columns: Vec<_> = (0..width)
+        .map(|x| overview_sample(x, width, sim.width()))
+        .collect();
+    for row in 0..height {
+        let y = overview_sample(row, height, sim.height());
+        for &x in &columns {
+            let terrain = sim.terrain_at(x, y).expect("overview sample within world");
+            pixels.extend_from_slice(&overview_rgba(terrain));
+        }
+    }
+    pixels
+}
+
 const RECENT_EVENTS: usize = 32;
 const RESERVED_CONTROL_EVENTS: usize = 8;
 
@@ -415,6 +532,7 @@ impl GenesisWorld {
         if result.as_ref().is_ok_and(|edit| edit.changed_tiles != 0) {
             self.session.mark_used();
         }
+        self.overview.edit(&result);
         outcome(result)
     }
     fn submit_tribe(&mut self, action: TribeAction) -> bool {
@@ -425,6 +543,7 @@ impl GenesisWorld {
     fn replace_world(&mut self, sim: Simulation) {
         self.sim = sim;
         self.session = WorldSession::Normal;
+        self.overview.world_replaced();
         self.recent.clear();
         self.recent_control.clear();
         self.ai.clear_world();
@@ -432,7 +551,9 @@ impl GenesisWorld {
 
     fn advance_one(&mut self) -> usize {
         self.session.mark_used();
+        let paint_baseline = self.overview.paint_baseline(&self.sim);
         let events = self.sim.step();
+        self.overview.step(&self.sim, paint_baseline);
         if self.session != WorldSession::Tutorial {
             self.ai.tick(&mut self.sim, &events);
         }
@@ -892,6 +1013,26 @@ impl GenesisWorld {
             .unwrap_or_default()
     }
 
+    /// Size of the compact overview, not the authoritative cell dimensions.
+    #[func]
+    fn overview_size(&self) -> Vector2i {
+        let (w, h) = overview_extent(self.sim.width(), self.sim.height());
+        Vector2i::new(w as i32, h as i32)
+    }
+
+    /// Terrain-only top-down RGBA8, row-major starting at map cell (0,0).
+    #[func]
+    fn overview_pixels(&self) -> PackedByteArray {
+        let pixels = render_overview(&self.sim);
+        PackedByteArray::from(pixels.as_slice())
+    }
+
+    /// Invalidate the frontend image once per authoritative map revision.
+    #[func]
+    fn overview_revision(&self) -> i64 {
+        self.overview.revision
+    }
+
     #[func]
     fn map_size(&self) -> Vector2i {
         Vector2i::new(self.sim.width() as i32, self.sim.height() as i32)
@@ -1078,7 +1219,9 @@ impl GenesisWorld {
         if !self.mode.allows(Capability::EditMap) {
             return outcome(Err("map editing requires Editor mode".into()));
         }
-        outcome(self.sim.undo().map_err(|err| err.to_string()))
+        let result = self.sim.undo().map_err(|err| err.to_string());
+        self.overview.edit(&result);
+        outcome(result)
     }
 
     #[func]
@@ -1086,7 +1229,9 @@ impl GenesisWorld {
         if !self.mode.allows(Capability::EditMap) {
             return outcome(Err("map editing requires Editor mode".into()));
         }
-        outcome(self.sim.redo().map_err(|err| err.to_string()))
+        let result = self.sim.redo().map_err(|err| err.to_string());
+        self.overview.edit(&result);
+        outcome(result)
     }
 
     #[func]
@@ -1188,10 +1333,15 @@ impl GenesisWorld {
         let result = genesis_storage::load(path.to_string(), slot)
             .map_err(|e| e.to_string())
             .and_then(|s| serde_json::from_str::<Snapshot>(&s).map_err(|e| e.to_string()))
-            .and_then(Simulation::restore);
+            .and_then(|snapshot| {
+                let mut pending = OverviewState::default();
+                pending.restored_commands(&snapshot.pending);
+                Simulation::restore(snapshot).map(|sim| (sim, pending.restored_paints))
+            });
         match result {
-            Ok(sim) => {
+            Ok((sim, restored_paints)) => {
                 self.replace_world(sim);
+                self.overview.restored_paints = restored_paints;
                 GString::default()
             }
             Err(err) => GString::from(err.as_str()),
@@ -1315,6 +1465,141 @@ mod tests {
             .iter()
             .all(|resident| resident.tribe_id == Some(1) && resident.health > 0));
         assert!(sim.tribes()[0].economy.stock.total() > 0);
+    }
+
+    fn paint_tile(
+        sim: &mut Simulation,
+        x: u32,
+        y: u32,
+        terrain: Terrain,
+    ) -> Result<EditOutcome, String> {
+        sim.edit(MapEdit {
+            area: EditArea::Brush { x, y, radius: 0 },
+            operation: EditOperation::SetTerrain(terrain),
+        })
+        .map_err(|err| err.to_string())
+    }
+
+    fn overview_corners(world_size: (u32, u32), out_size: (u32, u32)) {
+        let (w, h) = world_size;
+        let (iw, ih) = out_size;
+        let mut sim = Simulation::with_dimensions(42, w, h).unwrap();
+        let corners = [
+            (0, 0, Terrain::Forest),
+            (w - 1, 0, Terrain::Desert),
+            (0, h - 1, Terrain::Snow),
+            (w - 1, h - 1, Terrain::Mana),
+        ];
+        for (x, y, terrain) in corners {
+            paint_tile(&mut sim, x, y, terrain).unwrap();
+        }
+        let snapshot = sim.snapshot();
+        let pixels = render_overview(&sim);
+        assert_eq!(overview_extent(w, h), out_size);
+        assert_eq!(pixels.len(), (iw * ih * 4) as usize);
+        for index_terrain in [
+            (0, Terrain::Forest),
+            (iw - 1, Terrain::Desert),
+            ((ih - 1) * iw, Terrain::Snow),
+            (iw * ih - 1, Terrain::Mana),
+        ] {
+            let (cell, terrain) = index_terrain;
+            let i = (cell * 4) as usize;
+            assert_eq!(pixels[i..i + 4], overview_rgba(terrain));
+        }
+        assert_eq!(sim.snapshot(), snapshot, "overview is read-only");
+    }
+
+    #[test]
+    fn native_overview_covers_512_cells_per_side_with_exact_corner_colors() {
+        overview_corners((512, 512), (512, 512));
+    }
+
+    #[test]
+    fn native_overview_downsampling_preserves_aspect_and_endpoints() {
+        overview_corners((1536, 768), (1024, 512));
+        assert_eq!(overview_extent(768, 1536), (512, 1024));
+        assert_eq!(overview_extent(2, 4096), (2, 1024));
+        assert_eq!(overview_extent(1, 4096), (1, 1024));
+        assert_eq!(overview_sample(0, 1, 1), 0);
+        assert_eq!(overview_sample(1, 2, 2), 1);
+        assert_eq!(overview_sample(1023, 1024, 4096), 4095);
+        assert_eq!(overview_sample(1, 3, 6), 3);
+    }
+
+    #[test]
+    fn native_overview_revision_changes_only_for_committed_map_mutations_and_replace() {
+        let mut sim = Simulation::with_dimensions(4, 16, 16).unwrap();
+        let mut overview = OverviewState::default();
+        let old = sim.terrain_at(0, 0).unwrap();
+        let changed = if old == Terrain::Forest {
+            Terrain::Mana
+        } else {
+            Terrain::Forest
+        };
+        overview.edit(&paint_tile(&mut sim, 0, 0, old));
+        overview.edit(&paint_tile(&mut sim, 16, 0, changed));
+        assert_eq!(overview.revision, 0);
+        overview.edit(&paint_tile(&mut sim, 0, 0, changed));
+        assert_eq!(overview.revision, 1);
+        let deposit = MapEdit {
+            area: EditArea::Brush {
+                x: 0,
+                y: 0,
+                radius: 0,
+            },
+            operation: EditOperation::SetDeposit(Some(Deposit {
+                resource: Resource::Food,
+                amount: 42,
+            })),
+        };
+        overview.edit(&sim.edit(deposit).map_err(|err| err.to_string()));
+        assert_eq!(overview.revision, 2);
+        overview.edit(&sim.undo().map_err(|err| err.to_string()));
+        assert_eq!(overview.revision, 3);
+        overview.edit(&sim.redo().map_err(|err| err.to_string()));
+        assert_eq!(overview.revision, 4);
+        for _ in 0..6 {
+            let before = overview.paint_baseline(&sim);
+            sim.step();
+            overview.step(&sim, before);
+        }
+        assert_eq!(overview.revision, 4);
+        overview.world_replaced();
+        assert_eq!(overview.revision, 5);
+    }
+
+    #[test]
+    fn restored_pending_paint_invalidates_only_when_there_is_a_visible_change() {
+        let sim = Simulation::new(2);
+        let at = (0, 0);
+        let unchanged = sim.terrain_at(at.0, at.1).unwrap();
+        let changed = if unchanged == Terrain::Snow {
+            Terrain::Desert
+        } else {
+            Terrain::Snow
+        };
+        for (terrain, expected) in [(unchanged, 0), (changed, 1)] {
+            let mut snapshot = sim.snapshot();
+            snapshot.pending.push(Command::Paint {
+                x: at.0,
+                y: at.1,
+                terrain,
+            });
+            snapshot.pending.push(Command::Paint {
+                x: u32::MAX,
+                y: u32::MAX,
+                terrain,
+            });
+            let mut overview = OverviewState::default();
+            overview.restored_commands(&snapshot.pending);
+            let mut restored = Simulation::restore(snapshot).unwrap();
+            let before = overview.paint_baseline(&restored);
+            restored.step();
+            overview.step(&restored, before);
+            assert_eq!(overview.revision, expected);
+            assert!(overview.paint_baseline(&restored).is_empty());
+        }
     }
 
     #[test]
