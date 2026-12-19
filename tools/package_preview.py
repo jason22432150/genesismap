@@ -228,8 +228,9 @@ def main():
             "新生成的地圖預設使用較大片的連續地形；舊存檔地形不會被改寫。\n\n"
             "## 建築占地與舊存檔\n\n"
             "- 上帝模式 → 左側「建造」，點選建築左上角（地圖座標往東與往南增長），再送出。"
-            "聚落、工坊 2×2，倉庫 2×1，營地與資源仍是 1×1。可點占地內任一格，按「近看物件」。\n"
-            "- 舊建築不會搬動。多格占地自 v8 起記錄；若要回舊預覽，請先備份 Windows 的 `%APPDATA%\\GenesisMap`，"
+            "聚落、住宅、工坊 2×2，倉庫 2×1，營地與資源仍是 1×1。可點占地內任一格，按「近看物件」。\n"
+            "- 舊共用據點只顯示一棟主要建築，選取後仍可查看同格內的全部設施；舊位置不會搬動。\n"
+            "- 多格占地自 v8 起記錄；若要回舊預覽，請先備份 Windows 的 `%APPDATA%\\GenesisMap`，"
             "以免舊版無法讀取新寫入的手動存檔或自動存檔。\n\n"
             "## 有限生態與居民自治\n\n"
             "- 新世界預設有可採完的自然樹、野果及野生動物棲地；耗盡後按遊戲步數慢慢恢復。"
@@ -278,7 +279,7 @@ def main():
                "GENESIS_RENEWABLE_ECOLOGY_UI_OK", "GENESIS_CLEAR_HUD_UI_OK",
                "GENESIS_ARTICULATED_RESIDENTS_UI_OK", "GENESIS_NATIVE_DISPLAY_UI_OK",
                "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK", "GENESIS_RESIDENTIAL_EXPANSION_UI_OK",
-               "GENESIS_MODE_CONTINUITY_UI_OK"])
+               "GENESIS_MODE_CONTINUITY_UI_OK", "GENESIS_BUILDING_SCALE_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

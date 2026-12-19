@@ -586,12 +586,16 @@ func _refresh_pieces() -> void:
 		var p := Vector2i(int(person.x), int(person.y))
 		var at := Vector2(p)
 		var chosen := int(person.id) == focused_id
-		var indoors := _building_tiles.has(p)
+		var structure: Dictionary = _building_tiles.get(p, {})
+		var indoors := not structure.is_empty()
 		# Buildings keep their roof silhouette while residents are inside the
-		# same cells. This never changes native positions or traversal rules.
+		# same cells. A selected resident's marker rises above the actual
+		# mesh; neither the resident position nor the follow camera changes.
 		if indoors and not chosen:
 			continue
-		var base := _surface(at) + (1.18 if indoors else 0.0)
+		var base := _surface(at)
+		if indoors:
+			base = _top(int(structure.elevation)) + ObjectLayer.building_roof_height(str(structure.kind)) + 0.08
 		var entry := {"resident": person, "position": Vector3(at.x + 0.07, base, at.y + 0.06),
 			"detail": not indoors and detail_region.has_point(p), "focused": chosen, "distance": at.distance_squared_to(center)}
 		if _site_tiles.has(p):
@@ -600,6 +604,10 @@ func _refresh_pieces() -> void:
 			var side := -0.33 if int(person.id) % 2 == 0 else 0.32
 			entry.visual_offset = Vector3(side - 0.07, 0.0, 0.26)
 			entry.visual_scale = 0.60
+			if chosen:
+				var shared_roof := _shared_camp_roof(p)
+				if shared_roof > 0.0:
+					entry.focus_marker_floor = _surface(at) + shared_roof + 0.08
 		residents.append(entry)
 	resident_layer.update_residents(residents, zoom, _source_tick)
 	var sites: Array[Dictionary] = []
@@ -627,6 +635,19 @@ func _refresh_pieces() -> void:
 		placed.append({"rect": rect, "kind": str(structure.kind), "tribe_id": int(structure.tribe_id),
 			"position": Vector3(p.x, y, p.y), "detail": detail, "distance": centroid.distance_squared_to(center)})
 	object_layer.update_buildings(placed, zoom)
+
+func _shared_camp_roof(tile: Vector2i) -> float:
+	# At most the one selected resident needs this visual offset. Other
+	# campsite residents keep their existing forecourt meshes and transforms.
+	for camp: Dictionary in _camps:
+		if Vector2i(int(camp.x), int(camp.y)) != tile:
+			continue
+		var facilities := ObjectLayer.legacy_facility_kinds(camp.get("economy", {}))
+		if not facilities.is_empty():
+			return ObjectLayer.building_roof_height(facilities[0]) * ObjectLayer.LEGACY_HEIGHT_SCALE
+		break
+	return 0.0
+
 
 func _surface(at: Vector2) -> float:
 	var cell := Vector2i((at + Vector2.ONE * 0.5).floor())

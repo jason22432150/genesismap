@@ -13,6 +13,7 @@ const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
 const TribePanel = preload("res://tribe_panel.gd")
 const Footprints = preload("res://building_footprints.gd")
+const ObjectLayer = preload("res://object_layer.gd")
 const EcologyView = preload("res://ecology_view.gd")
 const EcologySmoke = preload("res://ecology_smoke.gd")
 const ResidentialSmoke = preload("res://residential_expansion_smoke.gd")
@@ -1690,9 +1691,21 @@ func _update_selection_card(tile: PackedInt32Array, site: String, natural: Strin
 					"Shared tribal stock: %d food, %d wood, %d stone, %d planks") % [stock.food, stock.wood, stock.stone, stock.planks])
 				break
 	elif not site.is_empty():
-		kind = "camp"
-		title = _tr("部落營地", "Tribal camp")
-		lines.insert(0, site)
+		var camp := _selected_camp()
+		var facilities := _camp_facilities(camp)
+		if facilities.is_empty():
+			kind = "camp"
+			title = _tr("部落營地", "Tribal camp")
+			lines.insert(0, site)
+		else:
+			kind = "building"
+			title = _tr("部落共用據點", "Shared tribal site")
+			lines.insert(0, _tr("同一地塊 · 部落 #%d", "One tile · Tribe #%d") % int(camp.id))
+			lines.insert(1, "／".join(facilities) if chinese else " / ".join(facilities))
+			extra.append(_tr("設施仍共用原本的據點，沒有額外占地。", "Facilities share the original site and do not reserve additional tiles."))
+			var stock: Dictionary = camp.economy.stock
+			extra.append(_tr("部落共用庫存：食物 %d、木材 %d、石材 %d、木板 %d",
+				"Shared tribal stock: %d food, %d wood, %d stone, %d planks") % [stock.food, stock.wood, stock.stone, stock.planks])
 	elif not person.is_empty():
 		kind = "resident"
 		title = _tr("%s居民 #%d", "%s resident #%d") % [_species_name(str(person.species)), int(person.id)]
@@ -1755,19 +1768,28 @@ func _selected_site_name() -> String:
 		var names: Array = TribePanel.BUILDINGS_ZH if chinese else TribePanel.BUILDINGS
 		var name: String = names[kind] if kind >= 0 else _tr("建築", "Building")
 		return "#%d %s · %d×%d" % [int(item.tribe_id), name, rect.size.x, rect.size.y]
+	var camp := _selected_camp()
+	if camp.is_empty():
+		return ""
+	var facilities := _camp_facilities(camp)
+	if facilities.is_empty():
+		return "#%d %s" % [int(camp.id), _tr("營地", "Camp")]
+	return "#%d %s" % [int(camp.id), "／".join(facilities) if chinese else " / ".join(facilities)]
+
+func _selected_camp() -> Dictionary:
 	for camp: Dictionary in ui_snapshot.get("tribes", []):
-		if Vector2i(int(camp.x), int(camp.y)) != selected:
-			continue
-		var names := PackedStringArray()
-		var economy: Dictionary = camp.get("economy", {})
-		var labels: Array = TribePanel.BUILDINGS_ZH if chinese else TribePanel.BUILDINGS
-		for i in 3:
-			if bool(economy.get(["settlement", "warehouse", "workshop"][i], false)):
-					names.append(labels[i])
-		if names.is_empty():
-			names.append(_tr("營地", "Camp"))
-		return "#%d %s" % [int(camp.id), "／".join(names)]
-	return ""
+		if Vector2i(int(camp.x), int(camp.y)) == selected:
+			return camp
+	return {}
+
+func _camp_facilities(camp: Dictionary) -> PackedStringArray:
+	var names := PackedStringArray()
+	var labels: Array = TribePanel.BUILDINGS_ZH if chinese else TribePanel.BUILDINGS
+	for kind in ObjectLayer.legacy_facility_kinds(camp.get("economy", {})):
+		var index := Footprints.KINDS.find(kind)
+		if index >= 0:
+			names.append(labels[index])
+	return names
 
 func _pick(pos: Vector2i) -> void:
 	if pos == INVALID:

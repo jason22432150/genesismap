@@ -218,6 +218,7 @@ func update_residents(entries: Array[Dictionary], zoom: float, tick := -1) -> vo
 			"guard": str(resident.get("combat_duty", "civilian")) == "guard",
 			"visual_offset": entry.get("visual_offset", Vector3.ZERO),
 			"visual_scale": float(entry.get("visual_scale", 1.0)),
+			"focus_marker_floor": float(entry.get("focus_marker_floor", -INF)),
 		}
 		active_ids.append(id)
 		if left > 0.0:
@@ -348,8 +349,11 @@ func _render_detail(state: Dictionary, update_pose: bool) -> void:
 func _render_ring(state: Dictionary) -> void:
 	var scale := float(state.visual_scale) if state.detail else clampf(_zoom / 48.0, 1.0, 11.0)
 	var pos: Vector3 = state.display_position + (state.visual_offset if state.detail else Vector3.ZERO)
+	pos.y = maxf(pos.y, float(state.focus_marker_floor))
 	var i := int(state.ring_index)
-	_rings.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * scale), pos + Vector3.UP * (scale * 0.05)))
+	var raised := pos + Vector3.UP * (scale * 0.05)
+	state.focus_ring_position = raised
+	_rings.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * scale), raised))
 	_rings.set_instance_color(i, GOLD)
 
 

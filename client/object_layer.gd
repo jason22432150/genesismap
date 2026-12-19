@@ -11,15 +11,18 @@ const MAX_COARSE_RESOURCES := 192
 const MAX_SITES := 1000
 const MAX_DETAILED_SITE_MODELS := 192
 const MAX_FOOTPRINT_SIDE := 8
-const FOOTPRINT_FILL := 0.92
+const FOOTPRINT_FILL := 0.95
 const FOUNDATION_DROP := 0.27
 const INVALID := Vector2i(-1, -1)
 
-# Relative visual offsets only. Every part belongs to the same native site tile.
-const COMPOUND_LAYOUT := [
-	Vector2(-0.22, -0.22), Vector2(0.22, -0.22),
-	Vector2(-0.22, 0.22), Vector2(0.22, 0.22),
-]
+## One old tile holds its original site and any compact facilities. Leave
+## an invariant front lane for co-located resources; never shrink a building
+## because resources changed, and do not consume a neighbor's grid space.
+const LEGACY_WIDTH := 0.92
+const LEGACY_DEPTH := 0.71
+const LEGACY_BACK := -0.105
+const LEGACY_HEIGHT_SCALE := 0.9
+const LEGACY_FACILITY_ORDER := ["settlement", "warehouse", "workshop"]
 
 var _batches: Dictionary = {}
 var _transforms: Dictionary = {}
@@ -202,7 +205,25 @@ func _source_before(a: Dictionary, b: Dictionary) -> bool:
 		return a.strength > 0
 	return _before(a, b)
 
-func update_sites(entries: Array[Dictionary], zoom: float = 26.0) -> void:
+static func legacy_facility_kinds(economy: Dictionary) -> Array[String]:
+	var explicitly_placed: Dictionary = {}
+	var rows: Variant = economy.get("placed", [])
+	if rows is Array:
+		for row: Variant in rows:
+			if row is Dictionary:
+				explicitly_placed[str(row.get("building", ""))] = true
+	var kinds: Array[String] = []
+	for kind: String in LEGACY_FACILITY_ORDER:
+		if bool(economy.get(kind, false)) and not explicitly_placed.has(kind):
+			kinds.append(kind)
+	return kinds
+
+
+static func building_roof_height(kind: String) -> float:
+	return float(Models.ROOF_HEIGHT.get(kind, 1.18))
+
+
+func update_sites(entries: Array[Dictionary], _zoom: float = 26.0) -> void:
 	var ranked: Array[Dictionary] = []
 	var seen: Dictionary = {}
 	for i in mini(MAX_SITES, entries.size()):
@@ -213,24 +234,17 @@ func update_sites(entries: Array[Dictionary], zoom: float = 26.0) -> void:
 		seen[row.tile] = true
 		var camp: Dictionary = raw.get("camp", {})
 		var economy: Dictionary = camp.get("economy", {})
-		var list: Array[String] = ["camp"]
-		var placed_kinds := {}
-		var placed: Variant = economy.get("placed", [])
-		if placed is Array:
-			for item in placed:
-				if item is Dictionary:
-					placed_kinds[str(item.get("building", ""))] = true
-		for kind: String in ["settlement", "warehouse", "workshop"]:
-			if bool(economy.get(kind, false)) and not placed_kinds.has(kind):
-				list.append(kind)
-		row.parts = list
+		var facilities := legacy_facility_kinds(economy)
+		var kinds: Array[String] = ["camp"]
+		kinds.append_array(facilities)
+		row.parts = kinds
+		row.primary = "camp" if facilities.is_empty() else facilities[0]
 		row.tribe_id = int(camp.get("id", 0))
 		row.shared_deposit = bool(raw.get("shared_deposit", false))
 		ranked.append(row)
 	ranked.sort_custom(_before)
 
 	var next: Dictionary = {}
-	var pixel_scale := _coarse_scale(zoom)
 	_site_states.clear()
 	_site_hits.clear()
 	_detail_sites = 0
@@ -238,48 +252,38 @@ func update_sites(entries: Array[Dictionary], zoom: float = 26.0) -> void:
 	_coarse_sites = 0
 	for row in ranked:
 		var tile: Vector2i = row.tile
-		var parts: Array[String] = row.parts
-		var available := MAX_DETAILED_SITE_MODELS - _detail_site_models
-		var detail: bool = row.detail and parts.size() <= available
-		var positions: Array[Vector3] = []
-		var rendered: Array[String] = []
+		var kind: String = row.primary
+		var detail: bool = row.detail and _detail_site_models < MAX_DETAILED_SITE_MODELS
 		var anchor: Vector3 = row.position
 		var hue := fmod(float(row.tribe_id) * 0.382, 1.0)
-		var site_tint := Color.WHITE.lerp(Color.from_hsv(hue, 0.52, 0.95), 0.22) if int(row.tribe_id) > 0 else Color.WHITE
+		var tint := Color.WHITE.lerp(Color.from_hsv(hue, 0.52, 0.95), 0.22) if int(row.tribe_id) > 0 else Color.WHITE
+		var mesh := _mesh(kind, detail)
+		if mesh == null:
+			continue
+		var mesh_bounds := mesh.get_aabb()
+		var center := mesh_bounds.get_center()
+		center.y = 0.0
+		var width := 0.81 if kind == "camp" else LEGACY_WIDTH
+		var height := 1.0 if kind == "camp" else LEGACY_HEIGHT_SCALE
+		var basis := Basis.from_scale(Vector3(width / mesh_bounds.size.x, height, LEGACY_DEPTH / mesh_bounds.size.z))
+		var position := anchor + Vector3(0, 0, LEGACY_BACK)
+		var transform := Transform3D(basis, position - basis * center)
 		if detail:
 			_detail_sites += 1
-			_detail_site_models += parts.size()
-			for kind in parts:
-				var inset: Vector2 = COMPOUND_LAYOUT[BUILDINGS.find(kind)] if parts.size() > 1 else Vector2.ZERO
-				var scale := 0.48 if parts.size() > 1 else 0.93
-				if row.shared_deposit:
-					if parts.size() > 1:
-						inset.y = -0.27 if inset.y < 0.0 else 0.055
-						scale = 0.42
-					else:
-						inset.y = -0.12
-						scale = 0.70
-				var position := anchor + Vector3(inset.x, 0.0, inset.y)
-				var transform := _transform(position, scale)
-				_append(next, "s", kind, true, transform, site_tint)
-				_add_hit(_site_hits, kind, tile, transform)
-				positions.append(position)
-				rendered.append(kind)
+			_detail_site_models += 1
+			_add_hit(_site_hits, kind, tile, transform)
 		else:
-			# Distant sites show one actual model of the most advanced structure.
-			# This is a visual simplification, not a separate new world object.
-			var symbol: String = parts.back()
 			_coarse_sites += 1
-			_append(next, "s", symbol, false, _transform(anchor, pixel_scale), site_tint)
-			positions.append(anchor)
-			rendered.append(symbol)
+		_append(next, "s", kind, detail, transform, tint)
 		_site_states[tile] = {
 			"tribe_id": int(row.tribe_id), "position": anchor, "detail": detail,
-			"kinds": rendered, "model_positions": positions, "all_kinds": parts, "tint": site_tint,
-			"shared_deposit": bool(row.shared_deposit),
+			"primary": kind, "kinds": [kind], "model_positions": [transform.origin],
+			"all_kinds": row.parts, "tint": tint, "shared_deposit": bool(row.shared_deposit),
+			"transform": transform, "bounds": transform * mesh_bounds,
 		}
 	if _upload("s", next):
 		_site_uploads += 1
+
 
 ## Fields per explicit placement: rect, kind, position (Y = highest native
 ## cell's ground level), detail, distance, tribe_id; optional selected/turn.
@@ -329,11 +333,9 @@ func update_buildings(entries: Array[Dictionary], _zoom: float = 26.0) -> void:
 		var turn: int = row.turn
 		if turn % 2 != 0:
 			extent = Vector2(extent.y, extent.x)
-		# Every kind fits the full occupied width and depth, with an inset
-		# clearance at the edge. Tall roofs grow gently rather than multiplying
-		# with the surface area. All baked meshes stand on local y = 0.
-		var height := minf(1.65, 1.0 + (mini(rect.size.x, rect.size.y) - 1) * 0.33)
-		var model_scale := Vector3(extent.x / local.size.x, height, extent.y / local.size.z)
+		# X/Z fit only the authoritative occupied rectangle. Walls and doors
+		# are already built in adult world units, in both model tiers.
+		var model_scale := Vector3(extent.x / local.size.x, 1.0, extent.y / local.size.z)
 		var basis := Basis(Vector3.UP, float(turn) * PI * 0.5) * Basis.from_scale(model_scale)
 		var authored_center := local.get_center()
 		authored_center.y = 0.0
