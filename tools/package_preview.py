@@ -26,6 +26,13 @@ PLATFORMS = {
 }
 
 
+# Source-style game packs keep reviewed runtime content, but not world data or
+# developer/engine caches. Godot shaders are runtime dependencies of GDScript.
+CLIENT_RESOURCE_SUFFIXES = frozenset({
+    ".gd", ".gdshader", ".uid", ".tscn", ".godot", ".gdextension",
+})
+
+
 def process(args, cwd=ROOT):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
@@ -76,6 +83,17 @@ def add_credits(folder, metadata):
     (out / "rust-licenses.json").write_text(
         json.dumps(records, indent=2) + "\n", encoding="utf-8"
     )
+
+
+def copy_client_payload(game):
+    for name in process(["git", "ls-files", "client"]).splitlines():
+        source = (ROOT / name).resolve()
+        relative = source.relative_to(CLIENT)
+        if relative.suffix not in CLIENT_RESOURCE_SUFFIXES:
+            continue
+        target = game / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
 
 
 def safe_env(temp):
@@ -169,14 +187,7 @@ def main():
             shutil.copy2(engine, packaged)
         game = root / "game"
         game.mkdir()
-        for name in process(["git","ls-files","client"]).splitlines():
-            source = (ROOT / name).resolve()
-            relative = source.relative_to(CLIENT)
-            if relative.suffix not in (".gd",".uid",".tscn",".godot",".gdextension"):
-                continue
-            target = game / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+        copy_client_payload(game)
         dll = HOSTS[host][1]
         (game / "bin").mkdir()
         shutil.copy2(Path(metadata["target_directory"]) / "release" / dll, game / "bin" / dll)

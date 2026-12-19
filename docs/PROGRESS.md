@@ -146,3 +146,4 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 行走、待機、採集、工作、進食、休息依原生移動／活動呈現；暫停凍結，單步只更新一次。64 人進階動畫上限，模擬與 v9 儲存不變。
 - 固定「設定」增加實際視窗／全螢幕尺寸及 3D 物理像素渲染；與字級互相獨立。明確拒絕不支援的尺寸，並支援安全自動還原。見[操作與測試](RESIDENT-MOTION-DISPLAY.md)。
 - 此草稿的精確 Foundation CI 要求 `GENESIS_ARTICULATED_RESIDENTS_UI_OK` 與 `GENESIS_NATIVE_DISPLAY_UI_OK` 同時通過，且不跳過既有回歸。未合併、部署或發行，不宣稱實體裝置 FPS。
+- R02：獨立解壓啟動在 R01 抓到打包清單未納入 Godot 動作著色器。僅補納入已追蹤的 `.gdshader` 遊戲素材，並加入「同收 shader、不同收世界存檔和本機偏好」回歸；R01 不交付。

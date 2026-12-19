@@ -1,14 +1,39 @@
-"""Regression for archives containing shipped files with pre-DOS timestamps."""
+"""Packaging regressions for archive bytes and runtime payload dependencies."""
 import os
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
-from package_preview import write_windows_zip
+from package_preview import copy_client_payload, write_windows_zip
 
 
 class PreviewArchiveTests(unittest.TestCase):
+    def test_packs_shader_without_packing_local_preferences_or_worlds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "client"
+            game = root / "packaged-game"
+            (source / "materials").mkdir(parents=True)
+            runtime = {
+                "pilot.gd": b'const Shader = preload("res://materials/motion.gdshader")',
+                "materials/motion.gdshader": b"shader_type spatial;\n",
+                "materials/motion.gdshader.uid": b"uid://test-motion\n",
+            }
+            non_runtime = {"display-preferences.cfg": b"display", "world.sqlite3": b"private"}
+            for name, data in (runtime | non_runtime).items():
+                (source / name).write_bytes(data)
+            files = "\n".join(f"client/{path}" for path in runtime | non_runtime)
+            with patch("package_preview.ROOT", root), patch("package_preview.CLIENT", source), patch(
+                "package_preview.process", return_value=files
+            ):
+                copy_client_payload(game)
+            packaged = {p.relative_to(game).as_posix() for p in game.rglob("*") if p.is_file()}
+            self.assertEqual(packaged, set(runtime))
+            for name, data in runtime.items():
+                self.assertEqual((game / name).read_bytes(), data)
+
     def test_timestamp_normalized_preserving_every_byte(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "GenesisMap-preview"
