@@ -1,0 +1,147 @@
+extends RefCounted
+## Exercises the main scene via actual Viewport input events, without touching player saves.
+const AtlasView = preload("res://atlas_view.gd")
+
+static func _screen(app: Control, p: Vector2i) -> Vector2:
+	var local: Vector2i = p - app.region
+	var tile: PackedInt32Array = app.world.tile_info(p.x, p.y)
+	var v := Vector3(local.x, AtlasView.top(tile[1]), local.y)
+	return app.atlas.get_global_rect().position + app.atlas.camera.unproject_position(v)
+
+static func _mouse(app: Control, position: Vector2, pressed: bool) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.pressed = pressed
+	event.position = position
+	app.get_tree().root.push_input(event)
+
+static func _click(app: Control, tile: Vector2i) -> void:
+	var p := _screen(app, tile)
+	_mouse(app, p, true)
+	_mouse(app, p, false)
+
+static func _drag(app: Control, a: Vector2i, b: Vector2i) -> void:
+	var first := _screen(app, a)
+	var last := _screen(app, b)
+	_mouse(app, first, true)
+	var event := InputEventMouseMotion.new()
+	event.position = last
+	event.relative = last - first
+	event.button_mask = MOUSE_BUTTON_MASK_LEFT
+	app.get_tree().root.push_input(event)
+	_mouse(app, last, false)
+
+static func _button(app: Control, id: String) -> void:
+	var control: Control = app.find_child(id, true, false)
+	var scroll: ScrollContainer = app.find_child("ToolScroll", true, false)
+	scroll.ensure_control_visible(control)
+	await app.get_tree().process_frame
+	var p := control.get_global_rect().get_center()
+	_mouse(app, p, true)
+	_mouse(app, p, false)
+	await app.get_tree().process_frame
+
+static func _choose(app: Control, index: int) -> void:
+	app.tool_select.select(index)
+	app.tool_select.item_selected.emit(index)
+
+static func _see(app: Control, p: Vector2i, field: int) -> int:
+	return app.world.tile_info(p.x, p.y)[field]
+
+static func exercise(app: Control) -> String:
+	var world: Object = app.world
+	# Last chunk covers a clipped edge. Use the actual Generate button and an
+	# explicit flat training area so ray picking is stable on all platforms.
+	app.seed_input.text = "42"
+	app.width_input.value = 34
+	app.height_input.value = 33
+	await _button(app, "Generate")
+	if world.map_size() != Vector2i(34, 33):
+		return "Generate button did not apply dimensions: %s %s" % [world.map_size(), app.message]
+	if not world.edit_rect(0, 0, 33, 32, 1, 3, 0).ok or not world.edit_rect(0, 0, 33, 32, 0, 0, 0).ok:
+		return "setup"
+	app._refresh()
+	var before: String = world.snapshot_json()
+	for i in range(4):
+		await _button(app, "Rotate")
+	app.atlas.zoom_by(-2.0)
+	await _button(app, "Grid")
+	if app.atlas.show_grid or app.atlas.turn != 0 or world.snapshot_json() != before:
+		return "camera or grid changed world"
+	app._pan(Vector2i.ONE * 4)
+	if app.atlas.tiles.instance_count != 256 or app.region != Vector2i(18, 17):
+		return "clipped chunks failed to render"
+	app._pan(Vector2i.ONE * -4)
+	await _button(app, "Save")
+	var p := Vector2i(4, 4)
+	var neighbor := Vector2i(5, 4)
+	var far := Vector2i(6, 4)
+	_choose(app, 2) # terrain brush
+	app.terrain_select.select(2)
+	app.radius_input.value = 1
+	_click(app, p)
+	if app.selected != p or _see(app, p, 0) != 2 or _see(app, neighbor, 0) != 2 or _see(app, far, 0) != 0:
+		return "pointer brush coverage"
+	await _button(app, "Undo")
+	if world.snapshot_json() != before:
+		return "undo button did not restore the world"
+	await _button(app, "Redo")
+	if _see(app, neighbor, 0) != 2:
+		return "redo button"
+	_choose(app, 1) # reverse drag verifies normalized corners
+	_drag(app, Vector2i(11, 9), Vector2i(8, 7))
+	if app.selection != Rect2i(8, 7, 4, 3):
+		return "rectangle pointer selection"
+	_choose(app, 3) # fill only the bounded selection
+	app.terrain_select.select(5)
+	_click(app, Vector2i(8, 7))
+	if _see(app, Vector2i(11, 9), 0) != 5 or _see(app, Vector2i(12, 9), 0) != 0:
+		return "bounded connected fill"
+	_choose(app, 8) # deposit selected rectangle
+	app.resource_select.select(3)
+	app.amount_input.value = 215
+	app.density_input.value = 0
+	await _button(app, "ApplySelection")
+	var dry: PackedInt32Array = world.tile_info(10, 8)
+	app.density_input.value = 100
+	await _button(app, "ApplySelection")
+	if dry[3] == 215 or _see(app, Vector2i(10, 8), 2) != 3 or _see(app, Vector2i(10, 8), 3) != 215:
+		return "deposit density, type or quantity"
+	_choose(app, 6) # absolute height
+	app.radius_input.value = 0
+	app.elevation_input.value = 8
+	_click(app, p)
+	if _see(app, p, 1) != 8:
+		return "absolute height"
+	_choose(app, 4)
+	_click(app, p)
+	if _see(app, p, 1) != 9:
+		return "raise"
+	_choose(app, 5)
+	_click(app, p)
+	if _see(app, p, 1) != 8:
+		return "lower"
+	_choose(app, 7)
+	_click(app, p)
+	if _see(app, p, 1) >= 8 or app.ui_snapshot.tick != "0":
+		return "smooth or editor unexpectedly advanced simulation"
+	await _button(app, "Language")
+	if app.chinese or app.tool_select.selected != 7 or app.selection != Rect2i(8, 7, 4, 3):
+		return "English language button did not preserve tool state"
+	var after: String = world.snapshot_json()
+	await _button(app, "Save")
+	app.world = ClassDB.instantiate("GenesisWorld")
+	await _button(app, "Load")
+	if app.world.snapshot_json() != after:
+		return "saved editor world did not reopen on fresh instance"
+	await _button(app, "Previous")
+	if app.world.snapshot_json() != before:
+		return "previous archive"
+	if app.world.queue_paint(-1, 0, 0) or app.world.queue_resident(99):
+		return "accepted invalid command"
+	if not app.world.queue_resident(2):
+		return "valid simulation command rejected"
+	app._step()
+	if app.ui_snapshot.tick != "1" or app.ui_snapshot.residents.size() != 1:
+		return "existing simulation step regressed"
+	return ""

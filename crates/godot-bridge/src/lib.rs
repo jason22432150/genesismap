@@ -1,5 +1,9 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
-use genesis_core::{Command, Simulation, Snapshot, Species, Terrain};
+use genesis_core::{
+    Command, Deposit, EditArea, EditOperation, EditOutcome, MapEdit, Rect, Resource, Simulation,
+    Snapshot, Species, Terrain, Tile, CHUNK_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT,
+    MAX_ELEVATION, MIN_ELEVATION,
+};
 use genesis_storage::Slot;
 use godot::prelude::*;
 
@@ -36,6 +40,146 @@ const PALETTE: [Terrain; 7] = [
     Terrain::Mana,
 ];
 
+fn tile_codes(tile: Tile) -> [i32; 4] {
+    let terrain = PALETTE
+        .iter()
+        .position(|&t| t == tile.terrain)
+        .expect("every terrain has a bridge palette entry") as i32;
+    let (resource, amount) = tile.deposit.map_or((0, 0), |deposit| {
+        let id = match deposit.resource {
+            Resource::Food => 1,
+            Resource::Wood => 2,
+            Resource::Stone => 3,
+        };
+        (id, i32::from(deposit.amount))
+    });
+    [terrain, i32::from(tile.elevation), resource, amount]
+}
+
+fn coord(v: i64) -> Result<u32, &'static str> {
+    u32::try_from(v).map_err(|_| "invalid map coordinate")
+}
+
+fn brush(x: i64, y: i64, radius: i64) -> Result<EditArea, &'static str> {
+    let radius = u32::try_from(radius).map_err(|_| "invalid brush radius")?;
+    if radius > MAX_BRUSH_RADIUS {
+        return Err("invalid brush radius");
+    }
+    Ok(EditArea::Brush {
+        x: coord(x)?,
+        y: coord(y)?,
+        radius,
+    })
+}
+
+fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Result<Rect, &'static str> {
+    Ok(Rect {
+        x0: coord(x0)?,
+        y0: coord(y0)?,
+        x1: coord(x1)?,
+        y1: coord(y1)?,
+    })
+}
+
+fn flood(x: i64, y: i64, x0: i64, y0: i64, x1: i64, y1: i64) -> Result<EditArea, &'static str> {
+    Ok(EditArea::Flood {
+        x: coord(x)?,
+        y: coord(y)?,
+        bounds: Some(rect(x0, y0, x1, y1)?),
+    })
+}
+
+fn deposit(id: i64, amount: i64) -> Result<Option<Deposit>, &'static str> {
+    let resource = match (id, amount) {
+        (0, 0) => return Ok(None),
+        (1, _) => Resource::Food,
+        (2, _) => Resource::Wood,
+        (3, _) => Resource::Stone,
+        _ => return Err("invalid resource id or removal quantity"),
+    };
+    let amount = u16::try_from(amount).map_err(|_| "invalid deposit quantity")?;
+    if amount == 0 || amount > MAX_DEPOSIT_AMOUNT {
+        return Err("invalid deposit quantity");
+    }
+    Ok(Some(Deposit { resource, amount }))
+}
+
+fn deposit_density(id: i64, amount: i64, percent: i64) -> Result<EditOperation, &'static str> {
+    let percent = u8::try_from(percent).map_err(|_| "invalid deposit density")?;
+    if percent > 100 {
+        return Err("invalid deposit density");
+    }
+    let deposit = deposit(id, amount)?;
+    if deposit.is_none() {
+        return Err("use the resource eraser for removal");
+    }
+    Ok(EditOperation::DepositDensity { deposit, percent })
+}
+
+fn operation(code: i64, value: i64, amount: i64) -> Result<EditOperation, &'static str> {
+    match code {
+        0 if amount == 0 => {
+            let index = usize::try_from(value).map_err(|_| "invalid terrain id")?;
+            let terrain = PALETTE.get(index).ok_or("invalid terrain id")?;
+            Ok(EditOperation::SetTerrain(*terrain))
+        }
+        1 if amount == 0 => {
+            let h = i16::try_from(value).map_err(|_| "invalid elevation")?;
+            if !(MIN_ELEVATION..=MAX_ELEVATION).contains(&h) {
+                return Err("invalid elevation");
+            }
+            Ok(EditOperation::SetElevation(h))
+        }
+        2 if amount == 0 => {
+            let delta = i16::try_from(value).map_err(|_| "invalid elevation delta")?;
+            let range = MAX_ELEVATION - MIN_ELEVATION;
+            if !(-range..=range).contains(&delta) {
+                return Err("invalid elevation delta");
+            }
+            Ok(EditOperation::AddElevation(delta))
+        }
+        3 if value == 0 && amount == 0 => Ok(EditOperation::Smooth),
+        4 => Ok(EditOperation::SetDeposit(deposit(value, amount)?)),
+        // Packed notation is available to data-driven inspectors; normal UI
+        // callers use the explicit deposit methods.
+        5 if amount >= 0 => deposit_density(value, amount % 1024, amount / 1024),
+        _ => Err("invalid editor operation or unused quantity"),
+    }
+}
+
+fn outcome(result: Result<EditOutcome, String>) -> VarDictionary {
+    let mut payload = VarDictionary::new();
+    let mut chunks = Array::<Vector2i>::new();
+    let (changed, error) = match result {
+        Ok(report) => {
+            for (cx, cy) in report.dirty_chunks {
+                chunks.push(Vector2i::new(cx as i32, cy as i32));
+            }
+            (report.changed_tiles as i64, GString::new())
+        }
+        Err(err) => (0, GString::from(&err)),
+    };
+    payload.set("ok", error.is_empty());
+    payload.set("error", &error);
+    payload.set("changed_tiles", changed);
+    payload.set("dirty_chunks", &chunks);
+    payload
+}
+
+impl GenesisWorld {
+    fn submit(
+        &mut self,
+        area: Result<EditArea, &'static str>,
+        operation: Result<EditOperation, &'static str>,
+    ) -> VarDictionary {
+        let result = area
+            .and_then(|area| operation.map(|operation| MapEdit { area, operation }))
+            .map_err(str::to_owned)
+            .and_then(|edit| self.sim.edit(edit).map_err(|err| err.to_string()));
+        outcome(result)
+    }
+}
+
 #[godot_api]
 impl GenesisWorld {
     #[func]
@@ -45,6 +189,181 @@ impl GenesisWorld {
         };
         self.sim = Simulation::new(seed);
         true
+    }
+
+    #[func]
+    fn begin_world_sized(&mut self, seed: i64, width: i64, height: i64) -> bool {
+        let (Ok(seed), Ok(width), Ok(height)) = (
+            u64::try_from(seed),
+            u32::try_from(width),
+            u32::try_from(height),
+        ) else {
+            return false;
+        };
+        let Ok(sim) = Simulation::with_dimensions(seed, width, height) else {
+            return false;
+        };
+        self.sim = sim;
+        true
+    }
+
+    #[func]
+    fn map_size(&self) -> Vector2i {
+        Vector2i::new(self.sim.width() as i32, self.sim.height() as i32)
+    }
+
+    #[func]
+    fn chunk_side(&self) -> i64 {
+        i64::from(CHUNK_SIDE)
+    }
+
+    #[func]
+    fn view_json(&self) -> GString {
+        let view = serde_json::json!({
+            "seed": self.sim.seed().to_string(),
+            "tick": self.sim.tick().to_string(),
+            "width": self.sim.width(),
+            "height": self.sim.height(),
+            "residents": self.sim.residents(),
+        });
+        GString::from(view.to_string().as_str())
+    }
+
+    #[func]
+    fn tile_info(&self, x: i64, y: i64) -> PackedInt32Array {
+        let (Ok(x), Ok(y)) = (coord(x), coord(y)) else {
+            return PackedInt32Array::new();
+        };
+        self.sim
+            .tile_at(x, y)
+            .map(|tile| PackedInt32Array::from(tile_codes(tile).as_slice()))
+            .unwrap_or_default()
+    }
+
+    #[func]
+    fn tile_chunk(&self, cx: i64, cy: i64) -> PackedInt32Array {
+        let (Ok(cx), Ok(cy)) = (coord(cx), coord(cy)) else {
+            return PackedInt32Array::new();
+        };
+        let codes: Vec<i32> = self
+            .sim
+            .tile_chunk(cx, cy)
+            .into_iter()
+            .flat_map(tile_codes)
+            .collect();
+        PackedInt32Array::from(codes.as_slice())
+    }
+
+    #[func]
+    fn edit_brush(
+        &mut self,
+        x: i64,
+        y: i64,
+        radius: i64,
+        op: i64,
+        value: i64,
+        amount: i64,
+    ) -> VarDictionary {
+        self.submit(brush(x, y, radius), operation(op, value, amount))
+    }
+
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn edit_rect(
+        &mut self,
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+        op: i64,
+        value: i64,
+        amount: i64,
+    ) -> VarDictionary {
+        self.submit(
+            rect(x0, y0, x1, y1).map(EditArea::Rectangle),
+            operation(op, value, amount),
+        )
+    }
+
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn edit_flood(
+        &mut self,
+        x: i64,
+        y: i64,
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+        op: i64,
+        value: i64,
+        amount: i64,
+    ) -> VarDictionary {
+        self.submit(flood(x, y, x0, y0, x1, y1), operation(op, value, amount))
+    }
+
+    #[func]
+    fn deposit_brush(
+        &mut self,
+        x: i64,
+        y: i64,
+        radius: i64,
+        resource: i64,
+        amount: i64,
+        density: i64,
+    ) -> VarDictionary {
+        self.submit(
+            brush(x, y, radius),
+            deposit_density(resource, amount, density),
+        )
+    }
+
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn deposit_rect(
+        &mut self,
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+        resource: i64,
+        amount: i64,
+        density: i64,
+    ) -> VarDictionary {
+        self.submit(
+            rect(x0, y0, x1, y1).map(EditArea::Rectangle),
+            deposit_density(resource, amount, density),
+        )
+    }
+
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn deposit_flood(
+        &mut self,
+        x: i64,
+        y: i64,
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+        resource: i64,
+        amount: i64,
+        density: i64,
+    ) -> VarDictionary {
+        self.submit(
+            flood(x, y, x0, y0, x1, y1),
+            deposit_density(resource, amount, density),
+        )
+    }
+
+    #[func]
+    fn undo_edit(&mut self) -> VarDictionary {
+        outcome(self.sim.undo().map_err(|err| err.to_string()))
+    }
+
+    #[func]
+    fn redo_edit(&mut self) -> VarDictionary {
+        outcome(self.sim.redo().map_err(|err| err.to_string()))
     }
 
     #[func]
@@ -72,7 +391,7 @@ impl GenesisWorld {
     }
 
     #[func]
-    fn terrain_code(&self, x: i32, y: i32) -> i32 {
+    fn terrain_code(&self, x: i64, y: i64) -> i32 {
         let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
             return -1;
         };
@@ -83,7 +402,7 @@ impl GenesisWorld {
     }
 
     #[func]
-    fn queue_paint(&mut self, x: i32, y: i32, terrain: i32) -> bool {
+    fn queue_paint(&mut self, x: i64, y: i64, terrain: i64) -> bool {
         let (Ok(x), Ok(y), Ok(i)) = (u32::try_from(x), u32::try_from(y), usize::try_from(terrain))
         else {
             return false;
@@ -124,5 +443,65 @@ impl GenesisWorld {
             }
             Err(err) => GString::from(err.as_str()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_inputs_do_not_wrap_or_mutate_on_invalid_values() {
+        assert!(coord(-1).is_err());
+        assert!(coord(i64::MAX).is_err());
+        assert!(brush(0, 0, i64::from(MAX_BRUSH_RADIUS) + 1).is_err());
+        assert!(rect(-1, 0, 5, 3).is_err());
+        assert!(flood(0, 0, 0, 0, i64::MAX, 5).is_err());
+        assert!(operation(0, 4_294_967_296, 0).is_err());
+        assert!(operation(1, 65_536, 0).is_err());
+        assert!(operation(2, 200, 0).is_err());
+        assert!(operation(3, 1, 0).is_err());
+        assert!(operation(4, 0, 1).is_err());
+        assert!(operation(4, 4, 10).is_err());
+        assert!(operation(4, 1, 0).is_err());
+        assert!(operation(4, 1, 1_001).is_err());
+        assert!(operation(5, 3, i64::MAX).is_err());
+        assert!(operation(4, 0, 0).is_ok());
+        assert!(deposit_density(1, 30, -1).is_err());
+        assert!(deposit_density(1, 30, 101).is_err());
+        assert!(deposit_density(1, 30, 0).is_ok());
+        assert_eq!(
+            deposit_density(3, 1_000, 100),
+            Ok(EditOperation::DepositDensity {
+                deposit: Some(Deposit {
+                    resource: Resource::Stone,
+                    amount: 1_000
+                }),
+                percent: 100
+            })
+        );
+    }
+
+    #[test]
+    fn packed_tile_contract_is_stable() {
+        assert_eq!(
+            tile_codes(Tile {
+                terrain: Terrain::Mana,
+                elevation: -3,
+                deposit: Some(Deposit {
+                    resource: Resource::Wood,
+                    amount: 100
+                }),
+            }),
+            [6, -3, 2, 100]
+        );
+        assert_eq!(
+            tile_codes(Tile {
+                terrain: Terrain::Grassland,
+                elevation: 0,
+                deposit: None
+            }),
+            [0, 0, 0, 0]
+        );
     }
 }
