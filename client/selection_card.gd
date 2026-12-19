@@ -27,6 +27,7 @@ var _expanded := false
 var _has_selection := false
 var _identity: Variant
 var _large := false
+var _font_scale := 1.0
 var _text_layout_queued := false
 
 
@@ -237,8 +238,9 @@ func hide_selection() -> void:
 	hide()
 
 
-func set_large(enabled: bool) -> void:
+func set_large(enabled: bool, font_scale := 1.0) -> void:
 	_large = enabled
+	_font_scale = font_scale
 	if _ready_controls:
 		_apply_text_size()
 		_queue_text_layout()
@@ -246,12 +248,12 @@ func set_large(enabled: bool) -> void:
 
 func _apply_text_size() -> void:
 	var extra := 2 if _large else 0
-	kind_label.add_theme_font_size_override("font_size", 12 + extra)
-	title_label.add_theme_font_size_override("font_size", 18 + extra)
-	summary_label.add_theme_font_size_override("font_size", 14 + extra)
-	detail_label.add_theme_font_size_override("font_size", 13 + extra)
+	kind_label.add_theme_font_size_override("font_size", HudShell.font_pixels(12 + extra, _font_scale))
+	title_label.add_theme_font_size_override("font_size", HudShell.font_pixels(18 + extra, _font_scale))
+	summary_label.add_theme_font_size_override("font_size", HudShell.font_pixels(14 + extra, _font_scale))
+	detail_label.add_theme_font_size_override("font_size", HudShell.font_pixels(13 + extra, _font_scale))
 	for node: Button in [focus_button, detail_button, close_button]:
-		node.add_theme_font_size_override("font_size", 13 + extra)
+		node.add_theme_font_size_override("font_size", HudShell.font_pixels(13 + extra, _font_scale))
 
 
 func _sync_expansion() -> void:

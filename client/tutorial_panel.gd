@@ -75,9 +75,15 @@ func setup(owner_app: Control) -> void:
 	skip = _button("TutorialSkip", actions, _close)
 	hide()
 
+func set_font_scale(font_scale: float) -> void:
+	for label: Label in [heading, badge, objective, detail, feedback]:
+		if is_instance_valid(label):
+			label.add_theme_font_size_override("font_size", HudShell.font_pixels(int(label.get_meta("tutorial_font_size")), font_scale))
+
 func _label(text: String, font_size: int, tint: Color) -> Label:
 	var result := Label.new()
 	result.text = text
+	result.set_meta("tutorial_font_size", font_size)
 	result.add_theme_font_size_override("font_size", font_size)
 	result.add_theme_color_override("font_color", tint)
 	result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

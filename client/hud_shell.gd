@@ -63,6 +63,7 @@ var _built := false
 var _chinese := true
 var _large := false
 var _compact := false
+var _font_scale := 1.0
 
 
 func _ready() -> void:
@@ -162,10 +163,11 @@ func set_active(key: String) -> void:
 	_apply_active()
 
 
-func restyle(chinese: bool, large: bool, compact: bool) -> void:
+func restyle(chinese: bool, large: bool, compact: bool, font_scale := 1.0) -> void:
 	_chinese = chinese
 	_large = large
 	_compact = compact
+	_font_scale = font_scale
 	_ensure_navigation()
 	_apply_layout()
 
@@ -186,8 +188,8 @@ func _apply_layout() -> void:
 		var hint: Label = _hints[key]
 		title.text = localized[index]
 		hint.text = localized[index + 1]
-		title.add_theme_font_size_override("font_size", title_size)
-		hint.add_theme_font_size_override("font_size", hint_size)
+		title.add_theme_font_size_override("font_size", font_pixels(title_size, _font_scale))
+		hint.add_theme_font_size_override("font_size", font_pixels(hint_size, _font_scale))
 		var icon: TextureRect = _icons[key]
 		icon.custom_minimum_size.x = 22 if _compact else 27
 		var rail: Panel = _rails[key]
@@ -304,16 +306,20 @@ static func style_button(button: Button, role: String = "plain") -> void:
 	button.add_theme_color_override("font_disabled_color", DISABLED_TEXT)
 
 
-static func make_theme(large: bool = false) -> Theme:
+static func font_pixels(standard_px: int, font_scale: float) -> int:
+	return maxi(11, roundi(standard_px * font_scale))
+
+
+static func make_theme(large: bool = false, font_scale := 1.0) -> Theme:
 	var look := Theme.new()
 	look.default_font = _font(false)
-	look.default_font_size = 18 if large else 15
+	look.default_font_size = font_pixels(18 if large else 15, font_scale)
 	look.set_type_variation("HudHeading", "Label")
 	look.set_font("font", "HudHeading", _font(true))
-	look.set_font_size("font_size", "HudHeading", 27 if large else 23)
+	look.set_font_size("font_size", "HudHeading", font_pixels(27 if large else 23, font_scale))
 	look.set_color("font_color", "HudHeading", INK)
 	look.set_type_variation("HudHint", "Label")
-	look.set_font_size("font_size", "HudHint", 16 if large else 14)
+	look.set_font_size("font_size", "HudHint", font_pixels(16 if large else 14, font_scale))
 	look.set_color("font_color", "HudHint", SOFT)
 	look.set_type_variation("HudAccent", "Label")
 	look.set_font("font", "HudAccent", _font(true))
@@ -350,7 +356,8 @@ static func make_theme(large: bool = false) -> Theme:
 	look.set_color("font_hover_color", "PopupMenu", INK)
 	look.set_color("font_disabled_color", "PopupMenu", DISABLED_TEXT)
 	look.set_color("font_separator_color", "PopupMenu", LIME)
-	look.set_constant("v_separation", "PopupMenu", 8)
+	# Keep menu row targets comparable when the glyphs are compact.
+	look.set_constant("v_separation", "PopupMenu", 8 + (18 if large else 15) - look.default_font_size)
 	look.set_stylebox("panel", "TooltipPanel", _box(CARD, SELECT_LINE, 7, 1, 9, 6))
 	look.set_color("font_color", "TooltipLabel", INK)
 	look.set_stylebox("panel", "ItemList", _box(BACK, LINE, 7, 1, 5, 5))

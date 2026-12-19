@@ -28,8 +28,11 @@ const HudShell = preload("res://hud_shell.gd")
 const SelectionCard = preload("res://selection_card.gd")
 const DisplaySettings = preload("res://display_settings.gd")
 const DisplaySceneSmoke = preload("res://display_scene_smoke.gd")
+const FullscreenTypographySmoke = preload("res://fullscreen_typography_smoke.gd")
 const HudSmoke = preload("res://hud_smoke.gd")
 const HUD_PREFERENCES := "user://interface-preferences.cfg"
+const HUD_TEXT_POLICIES := ["auto", "compact", "standard"]
+const HUD_COMPACT_TEXT := 0.875
 const HUD_KEYS := ["observe", "map", "residents", "build", "tribes", "more", "settings"]
 const TUTORIAL_PREFERENCES := "user://tutorial-preferences.cfg"
 const EDGE := AtlasView.EDGE
@@ -93,6 +96,14 @@ var resolution_info: Label
 var resolution_ids: Array[String] = []
 var selection_card: SelectionCard
 var hud_large_text := false
+var hud_text_size_policy := "auto"
+var hud_text_size_select: OptionButton
+var hud_text_size_note: Label
+var _applied_hud_font_scale := -1.0
+var _hud_measure_stamp: Array = []
+var _hud_resize_stamp: Array = []
+var _hud_text_settle: Timer
+var _hud_preferences_saved := true
 var hud_preferences_override := "" # Smoke tests use a separate temporary settings file.
 var more_tabs := {}
 var more_buttons := {}
@@ -192,6 +203,12 @@ func _ready() -> void:
 			ai_panel.refresh())
 	add_child(ai_poll)
 	_read_hud_preferences()
+	_hud_text_settle = Timer.new()
+	_hud_text_settle.one_shot = true
+	_hud_text_settle.wait_time = 0.12
+	_hud_text_settle.timeout.connect(_settle_hud_text_for_window)
+	add_child(_hud_text_settle)
+	get_window().size_changed.connect(_sync_hud_text_for_window)
 	display_settings = DisplaySettings.new()
 	if not display_preferences_override.is_empty():
 		display_settings.preferences_override = display_preferences_override
@@ -203,6 +220,10 @@ func _ready() -> void:
 	_refresh()
 	_sync_world_fields()
 	_reset_autosave_clock()
+	if _applied_hud_font_scale < 1.0:
+		# An explicitly compact launch can build the HUD before the desktop
+		# has finalized dynamic font oversampling for its first canvas.
+		_queue_hud_text_measurement(_hud_canvas_stamp())
 	if "--genesis-smoke" in OS.get_cmdline_user_args():
 		call_deferred("_smoke")
 	elif DisplayServer.get_name() != "headless":
@@ -216,7 +237,7 @@ func _label(value: String, size_px := 16, tint := CREAM) -> Label:
 	label.text = value
 	var base := maxi(size_px, 13)
 	label.set_meta("hud_base_font_size", base)
-	label.add_theme_font_size_override("font_size", base + (2 if hud_large_text else 0))
+	label.add_theme_font_size_override("font_size", _hud_font_pixels(base, _hud_text_scale()))
 	label.add_theme_color_override("font_color", tint)
 	return label
 
@@ -325,7 +346,7 @@ func _make_layout() -> void:
 	header_row.add_child(full_map_button)
 	header_row.add_child(detail_map_button)
 	header_row.add_child(fit_detail_button)
-	region_label = _label("", 14, MINT)
+	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	region_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -392,7 +413,7 @@ func _make_layout() -> void:
 	stage.add_child(footer)
 	var readout := _column(footer)
 	readout.add_theme_constant_override("separation", 2)
-	pick_label = _label("", 14, MINT)
+	pick_label = _fixed_hud_line(_label("", 14, MINT))
 	pick_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	readout.add_child(pick_label)
 	status_label = _label("", 13, MUTED)
@@ -436,48 +457,185 @@ func _clear_children(container: Node) -> void:
 func _resize_hud() -> void:
 	if hud_navigation == null:
 		return
-	var compact := size.y < 745.0 or size.x < 1110.0
 	hud_panel.custom_minimum_size.x = 290 if hud_large_text else 272
-	hud_navigation.restyle(chinese, hud_large_text, compact)
+	_restyle_hud_navigation(_hud_text_scale())
+
+func _restyle_hud_navigation(font_scale: float) -> void:
+	var compact_layout := size.y < 745.0 or size.x < 1110.0
+	hud_navigation.restyle(chinese, hud_large_text, compact_layout, font_scale)
 
 func _hud_path() -> String:
 	return HUD_PREFERENCES if hud_preferences_override.is_empty() else hud_preferences_override
 
 func _read_hud_preferences() -> void:
+	hud_large_text = false
+	hud_text_size_policy = "auto"
 	var config := ConfigFile.new()
 	if config.load(_hud_path()) == OK:
-		hud_large_text = bool(config.get_value("interface", "large_text", false))
+		var large: Variant = config.get_value("interface", "large_text", false)
+		hud_large_text = large if typeof(large) == TYPE_BOOL else false
+		var policy: Variant = config.get_value("interface", "text_size", "auto")
+		if typeof(policy) == TYPE_STRING and policy in HUD_TEXT_POLICIES:
+			hud_text_size_policy = policy
+
+func _save_hud_preferences() -> void:
+	var config := ConfigFile.new()
+	config.load(_hud_path())
+	config.set_value("interface", "large_text", hud_large_text)
+	config.set_value("interface", "text_size", hud_text_size_policy)
+	var target := ProjectSettings.globalize_path(_hud_path())
+	var temp := target + "." + str(OS.get_process_id()) + ".tmp"
+	_hud_preferences_saved = config.save(temp) == OK and DirAccess.rename_absolute(temp, target) == OK
+	if not _hud_preferences_saved and FileAccess.file_exists(temp):
+		DirAccess.remove_absolute(temp)
+	_sync_hud_text_settings()
 
 func _set_hud_text_size(enabled: bool) -> void:
 	if hud_large_text == enabled:
 		return
 	hud_large_text = enabled
 	_apply_hud_text_size()
-	var config := ConfigFile.new()
-	config.set_value("interface", "large_text", hud_large_text)
-	config.save(_hud_path())
+	_save_hud_preferences()
+
+func _set_hud_text_size_policy(id: String) -> bool:
+	if id not in HUD_TEXT_POLICIES:
+		return false
+	if hud_text_size_policy != id:
+		hud_text_size_policy = id
+		if not is_equal_approx(_applied_hud_font_scale, _hud_text_scale()):
+			_apply_hud_text_size()
+		_save_hud_preferences()
+	return true
+
+func _effective_hud_text_scale(fullscreen: bool) -> float:
+	if hud_large_text:
+		return 1.0 # Existing explicit accessibility enlargement always wins.
+	if hud_text_size_policy == "compact" or (hud_text_size_policy == "auto" and fullscreen):
+		return HUD_COMPACT_TEXT
+	return 1.0
+
+func _hud_text_scale() -> float:
+	var window_mode := get_window().mode
+	var fullscreen := DisplayServer.get_name() != "headless" and window_mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
+	return _effective_hud_text_scale(fullscreen)
+
+func _hud_font_pixels(base: int, font_scale: float) -> int:
+	return HudShell.font_pixels(base + (2 if hud_large_text else 0), font_scale)
+
+func _hud_canvas_stamp() -> Array:
+	var window := get_window()
+	return [window.size, window.get_visible_rect().size,
+		window.get_stretch_transform().get_scale(), window.mode]
+
+func _sync_hud_text_for_window() -> void:
+	if not is_instance_valid(hud_text_size_select):
+		return
+	var font_scale := _hud_text_scale()
+	var stamp := _hud_canvas_stamp()
+	# Native size can change without changing the logical 16:9 Control rect;
+	# glyph metrics still change with Godot's canvas oversampling. Re-capture
+	# standard minima only on a mode/size change, not on a poll or every frame.
+	if not is_equal_approx(_applied_hud_font_scale, font_scale) or (font_scale < 1.0 and stamp != _hud_measure_stamp):
+		_queue_hud_text_measurement(stamp)
+	_sync_hud_text_settings()
+
+func _queue_hud_text_measurement(stamp: Array) -> void:
+	if _hud_text_settle.is_stopped() or stamp != _hud_resize_stamp:
+		_hud_resize_stamp = stamp
+		_hud_text_settle.start()
+
+func _settle_hud_text_for_window() -> void:
+	# Native fullscreen may report its mode before the compositor has
+	# delivered the new canvas. Measure after the resize and one layout turn.
+	var expected := _hud_resize_stamp
+	await get_tree().process_frame
+	var stamp := _hud_canvas_stamp()
+	if stamp != expected:
+		_queue_hud_text_measurement(stamp)
+		return
+	if _hud_text_scale() < 1.0 or _applied_hud_font_scale < 1.0:
+		_apply_hud_text_size()
+
+func _sync_hud_text_settings() -> void:
+	if not is_instance_valid(hud_text_size_select) or not is_instance_valid(hud_text_size_note):
+		return
+	var next := maxi(0, HUD_TEXT_POLICIES.find(hud_text_size_policy))
+	if hud_text_size_select.selected != next:
+		hud_text_size_select.select(next)
+	var note: String
+	if hud_large_text:
+		note = _tr("放大文字優先於字級選項。", "Larger text overrides the size preset.")
+	elif hud_text_size_policy == "auto":
+		note = _tr("全螢幕用精簡字級，視窗用標準字級。", "Compact in fullscreen; standard in a window.")
+	else:
+		note = _tr("只改字級，不改解析度或地圖縮放。", "Changes text, not resolution or map zoom.")
+	if not _hud_preferences_saved:
+		note += "\n" + _tr("目前已套用，但無法儲存字級偏好。", "Applied, but the text preference could not be saved.")
+	if hud_text_size_note.text != note:
+		hud_text_size_note.text = note
 
 func _apply_hud_text_size() -> void:
-	theme = HudShell.make_theme(hud_large_text)
-	selection_card.set_large(hud_large_text)
-	_resize_label_tree(self)
-	_resize_hud()
+	var font_scale := _hud_text_scale()
+	# Measure standard hit targets and fixed map-adjacent line heights before
+	# making font sizes smaller. The window, camera and map viewport are untouched.
+	_update_hud_text_metrics(self, false)
+	_apply_hud_fonts(1.0)
+	if font_scale < 1.0:
+		_update_hud_text_metrics(self, true)
+		_apply_hud_fonts(font_scale)
+	_applied_hud_font_scale = font_scale
+	_hud_measure_stamp = _hud_canvas_stamp()
+	_sync_hud_text_settings()
 
-func _resize_label_tree(node: Node) -> void:
-	if node is Label and node.has_meta("hud_base_font_size"):
-		node.add_theme_font_size_override("font_size", int(node.get_meta("hud_base_font_size")) + (2 if hud_large_text else 0))
+func _apply_hud_fonts(font_scale: float) -> void:
+	theme = HudShell.make_theme(hud_large_text, font_scale)
+	selection_card.set_large(hud_large_text, font_scale)
+	tutorial_panel.set_font_scale(font_scale)
+	hud_panel.custom_minimum_size.x = 290 if hud_large_text else 272
+	_restyle_hud_navigation(font_scale)
+	_resize_label_tree(self, font_scale)
+
+func _fixed_hud_line(label: Label) -> Label:
+	label.set_meta("hud_fixed_line", true)
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	return label
+
+func _update_hud_text_metrics(node: Control, hold: bool) -> void:
+	const ORIGINAL := "hud_original_minimum"
+	if hold:
+		var interactive := node is BaseButton or node is LineEdit or node is TextEdit or node is SpinBox or node is ItemList
+		if interactive or node.has_meta("hud_fixed_line"):
+			var original := node.custom_minimum_size
+			var wanted := node.get_minimum_size().max(original)
+			if node is Label:
+				# Preserve the standard label's fractional metrics exactly;
+				# rounding before VBox layout would grow the toolbar/footer.
+				wanted.x = original.x # Ellipsized readouts must not grow their column.
+			node.set_meta(ORIGINAL, original)
+			node.custom_minimum_size = wanted
+	elif node.has_meta(ORIGINAL):
+		node.custom_minimum_size = node.get_meta(ORIGINAL)
+		node.remove_meta(ORIGINAL)
 	for child in node.get_children():
-		_resize_label_tree(child)
+		if child is Control:
+			_update_hud_text_metrics(child, hold)
+
+func _resize_label_tree(node: Control, font_scale: float) -> void:
+	if node is Label and node.has_meta("hud_base_font_size"):
+		node.add_theme_font_size_override("font_size", _hud_font_pixels(int(node.get_meta("hud_base_font_size")), font_scale))
+	for child in node.get_children():
+		if child is Control:
+			_resize_label_tree(child, font_scale)
 
 func _build_fixed_toolbar() -> void:
 	_clear_children(hud_top)
 	var title_group := _column(hud_top)
 	title_group.add_theme_constant_override("separation", 0)
 	title_group.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var title := _label("GENESISMAP", 20)
+	var title := _fixed_hud_line(_label("GENESISMAP", 20))
 	title.theme_type_variation = "HudHeading"
 	title_group.add_child(title)
-	world_title_label = _label("", 14, MINT)
+	world_title_label = _fixed_hud_line(_label("", 14, MINT))
 	world_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title_group.add_child(world_title_label)
 	time_panel = _row(hud_top)
@@ -495,7 +653,7 @@ func _build_fixed_toolbar() -> void:
 	speed_select.tooltip_text = _tr("模擬速度", "Simulation speed")
 	speed_select.select(speed_index)
 	speed_select.item_selected.connect(_set_speed)
-	time_status_label = _label("", 14, MINT)
+	time_status_label = _fixed_hud_line(_label("", 14, MINT))
 	time_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	time_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	time_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -525,6 +683,7 @@ func _restore_display_resolution() -> void:
 	_sync_resolution_ui()
 
 func _sync_resolution_ui() -> void:
+	_sync_hud_text_for_window()
 	if not is_instance_valid(resolution_select) or not is_instance_valid(display_settings):
 		return
 	resolution_select.clear()
@@ -821,6 +980,13 @@ func _build_sidebar() -> void:
 
 	var settings: VBoxContainer = hud_sections.settings
 	_panel_heading(settings, _tr("介面設定", "Interface settings"))
+	_panel_heading(settings, _tr("介面字級", "Interface text size"))
+	hud_text_size_select = _options(settings, [_tr("自動", "Auto"), _tr("精簡", "Compact"), _tr("標準", "Standard")], "HudTextSize")
+	hud_text_size_select.item_selected.connect(func(index: int) -> void:
+		if index >= 0 and index < HUD_TEXT_POLICIES.size():
+			_set_hud_text_size_policy(HUD_TEXT_POLICIES[index]))
+	hud_text_size_note = _panel_hint(settings, "")
+	hud_text_size_note.name = "HudTextSizeStatus"
 	var text_size := CheckButton.new()
 	text_size.name = "HudLargeText"
 	text_size.text = _tr("放大介面文字", "Larger UI text")
@@ -838,8 +1004,8 @@ func _build_sidebar() -> void:
 		_restore_display_resolution, "DisplayResolutionReset"))
 	_panel_hint(settings, _tr("字級與解析度各自調整，不會更動遊戲存檔。",
 		"Text size and resolution are independent of your saved game."))
-	_sync_resolution_ui()
 	_apply_hud_text_size()
+	_sync_resolution_ui()
 	_show_more_tab(active_more)
 	_show_tribe_tab(active_tribe)
 	_show_hud_section(active_section)
@@ -1966,6 +2132,8 @@ func _smoke() -> void:
 		failure = await HudSmoke.run(self)
 	if failure.is_empty():
 		failure = await DisplaySceneSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await FullscreenTypographySmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ResidentMotionSmoke.exercise(self)
 	for preferences: String in [tutorial_preferences_override, hud_preferences_override]:
