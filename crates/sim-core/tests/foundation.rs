@@ -134,7 +134,14 @@ fn map_is_lazy_and_updates_are_local_and_reversible() {
 fn fixture_spans_all_seven_terrains_and_multiple_seeds_differ() {
     let a = Simulation::new(1);
     let b = Simulation::new(2);
-    let chunks: Vec<_> = (0..16).flat_map(|cx| a.chunk(cx, 0)).collect();
+    let chunks: Vec<_> = (0..16)
+        .flat_map(|cy| {
+            (0..16).flat_map({
+                let a = &a;
+                move |cx| a.chunk(cx, cy)
+            })
+        })
+        .collect();
     for terrain in [
         Terrain::Grassland,
         Terrain::Forest,

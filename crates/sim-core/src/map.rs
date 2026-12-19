@@ -1,11 +1,14 @@
 //! Seeded terrain, sparse overrides and atomic authoring edits. Only queried
 //! chunks are materialized; history is local to the editing session.
 mod editing;
+mod generation;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use editing::{EditArea, EditError, EditOperation, EditOutcome, MapEdit, Rect};
+use generation::Generator;
+pub use generation::TerrainGeneration;
 pub const CHUNK_SIDE: u32 = 32;
 pub const DEFAULT_SIDE: u32 = 512;
 pub const MAX_MAP_SIDE: u32 = 4_096;
@@ -88,6 +91,7 @@ pub(crate) struct Map {
     pub(crate) width: u32,
     pub(crate) height: u32,
     seed: u64,
+    generator: Generator,
     edits: BTreeMap<(u32, u32), Tile>,
     history: editing::History,
 }
@@ -99,14 +103,29 @@ pub(crate) fn mix(mut value: u64) -> u64 {
 }
 
 impl Map {
+    #[cfg(test)]
     pub(crate) fn new(seed: u64, width: u32, height: u32) -> Self {
+        Self::with_generation(seed, width, height, TerrainGeneration::default())
+    }
+
+    pub(crate) fn with_generation(
+        seed: u64,
+        width: u32,
+        height: u32,
+        version: TerrainGeneration,
+    ) -> Self {
         Self {
             width,
             height,
             seed,
+            generator: Generator::new(seed, width, height, version),
             edits: BTreeMap::new(),
             history: Default::default(),
         }
+    }
+
+    pub(crate) fn terrain_generation(&self) -> TerrainGeneration {
+        self.generator.version
     }
 
     pub(crate) fn valid_dimensions(width: u32, height: u32) -> bool {
@@ -118,32 +137,7 @@ impl Map {
     }
 
     fn base(&self, x: u32, y: u32) -> Tile {
-        // Keep the v1 terrain/chunk generator exactly stable for old saves.
-        let jitter = mix(self.seed ^ ((x as u64) << 32 | y as u64));
-        let ax = (u64::from(x) + (jitter & 3)) / 10;
-        let ay = (u64::from(y) + ((jitter >> 2) & 3)) / 10;
-        let sample = mix(self.seed ^ ((ax << 32) | ay));
-        let terrain = match sample % 24 {
-            0..=8 => Terrain::Grassland,
-            9..=13 => Terrain::Forest,
-            14..=16 => Terrain::Mountain,
-            17..=18 => Terrain::River,
-            19..=20 => Terrain::Desert,
-            21..=22 => Terrain::Snow,
-            _ => Terrain::Mana,
-        };
-        let elevation = match terrain {
-            Terrain::Grassland => 0,
-            Terrain::Forest | Terrain::Desert | Terrain::Mana => 1,
-            Terrain::River => -1,
-            Terrain::Snow => 3,
-            Terrain::Mountain => 5 + ((sample >> 8) & 3) as i16,
-        };
-        Tile {
-            terrain,
-            elevation,
-            deposit: None,
-        }
+        self.generator.tile(x, y)
     }
 
     fn put(&mut self, x: u32, y: u32, tile: Tile) {

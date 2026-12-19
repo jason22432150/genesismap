@@ -203,8 +203,16 @@ const TUTORIAL_SIDE: u32 = 16;
 const TUTORIAL_HOME: (u32, u32) = (7, 7);
 const TUTORIAL_POPULATION: u16 = 6;
 
+// Authored practice and demo fixtures keep their original background terrain.
+// Only ordinary new worlds select the new default terrain generator.
 fn tutorial_world() -> Option<Simulation> {
-    let mut sim = Simulation::with_dimensions(24, TUTORIAL_SIDE, TUTORIAL_SIDE).ok()?;
+    let mut sim = Simulation::with_terrain_generation(
+        24,
+        TUTORIAL_SIDE,
+        TUTORIAL_SIDE,
+        genesis_core::TerrainGeneration::LegacyPatchesV1,
+    )
+    .ok()?;
     let area = EditArea::Rectangle(Rect {
         x0: 0,
         y0: 0,
@@ -255,7 +263,13 @@ fn tutorial_world() -> Option<Simulation> {
 }
 
 fn survival_demo() -> Option<Simulation> {
-    let mut sim = Simulation::with_dimensions(42, 64, 64).ok()?;
+    let mut sim = Simulation::with_terrain_generation(
+        42,
+        64,
+        64,
+        genesis_core::TerrainGeneration::LegacyPatchesV1,
+    )
+    .ok()?;
     let patch = EditArea::Rectangle(Rect {
         x0: 2,
         y0: 2,
@@ -309,7 +323,13 @@ fn playable_demo() -> Option<Simulation> {
 fn realm_demo(playable: bool) -> Option<Simulation> {
     let size = if playable { 512 } else { 64 };
     let second = if playable { 13 } else { 26 };
-    let mut sim = Simulation::with_dimensions(42, size, size).ok()?;
+    let mut sim = Simulation::with_terrain_generation(
+        42,
+        size,
+        size,
+        genesis_core::TerrainGeneration::LegacyPatchesV1,
+    )
+    .ok()?;
     let patch = EditArea::Rectangle(Rect {
         x0: 2,
         y0: 2,

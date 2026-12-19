@@ -373,7 +373,7 @@ fn undo_history_is_bounded_and_not_saved() {
 }
 
 #[test]
-fn pre_p02_snapshot_reads_and_v2_map_roundtrips_back_to_editor() {
+fn pre_p02_snapshot_preserves_legacy_terrain_and_roundtrips_back_to_editor() {
     let mut json: serde_json::Value = serde_json::from_str(
         r#"{
         "version":1,"seed":42,"tick":8,"rng_state":42,"width":512,"height":512,
@@ -383,7 +383,15 @@ fn pre_p02_snapshot_reads_and_v2_map_roundtrips_back_to_editor() {
     )
     .unwrap();
     // Use a known different value without depending on the prototype terrain at (2,4).
-    let base = Simulation::new(42).tile_at(2, 4).unwrap();
+    let base = Simulation::with_terrain_generation(
+        42,
+        512,
+        512,
+        genesis_core::TerrainGeneration::LegacyPatchesV1,
+    )
+    .unwrap()
+    .tile_at(2, 4)
+    .unwrap();
     let chosen = different_terrain(base.terrain);
     json["edits"][0]["terrain"] = serde_json::to_value(chosen).unwrap();
     let mut sim = Simulation::restore(serde_json::from_value(json).unwrap()).unwrap();

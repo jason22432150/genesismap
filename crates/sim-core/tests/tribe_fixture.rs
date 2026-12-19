@@ -186,6 +186,7 @@ fn v3_preserves_id_gaps_while_v4_rejects_impossible_group_membership() {
     old.as_object_mut().unwrap().remove("tribes");
     old.as_object_mut().unwrap().remove("relations");
     old.as_object_mut().unwrap().remove("combat_enabled");
+    old.as_object_mut().unwrap().remove("terrain_generation");
     old["entities"][0]
         .as_object_mut()
         .unwrap()

@@ -27,14 +27,14 @@ pub use tribe::{Tribe, DEFAULT_TRIBE_SIZE, MAX_TRIBES, MAX_TRIBE_SIZE};
 use hecs::World;
 pub use map::{
     Deposit, EditArea, EditError, EditOperation, EditOutcome, MapEdit, Rect, Resource, Terrain,
-    Tile, TileEdit, CHUNK_SIDE, DEFAULT_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT, MAX_EDIT_TILES,
-    MAX_ELEVATION, MAX_MAP_SIDE, MAX_OVERRIDES, MIN_ELEVATION,
+    TerrainGeneration, Tile, TileEdit, CHUNK_SIDE, DEFAULT_SIDE, MAX_BRUSH_RADIUS,
+    MAX_DEPOSIT_AMOUNT, MAX_EDIT_TILES, MAX_ELEVATION, MAX_MAP_SIDE, MAX_OVERRIDES, MIN_ELEVATION,
 };
 use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 6;
+pub const SNAPSHOT_VERSION: u32 = 7;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -229,6 +229,7 @@ pub struct Snapshot {
     pub tick: u64,
     pub rng_state: u64,
     pub next_resident_id: u64,
+    pub terrain_generation: TerrainGeneration,
     pub width: u32,
     pub height: u32,
     pub entities: Vec<Resident>,
@@ -249,6 +250,7 @@ struct SnapshotWire {
     tick: u64,
     rng_state: u64,
     next_resident_id: Option<u64>,
+    terrain_generation: Option<TerrainGeneration>,
     width: u32,
     height: u32,
     entities: Vec<ResidentWire>,
@@ -306,13 +308,19 @@ impl TryFrom<SnapshotWire> for Snapshot {
         let (relations, combat_enabled) = match (wire.version, wire.relations, wire.combat_enabled)
         {
             (1..=5, None, None) => (Vec::new(), false),
-            (SNAPSHOT_VERSION, Some(relations), Some(combat_enabled)) => {
+            (6..=SNAPSHOT_VERSION, Some(relations), Some(combat_enabled)) => {
                 (relations, combat_enabled)
             }
             _ => return Err("diplomacy or combat state does not match snapshot schema"),
         };
+        let terrain_generation = match (wire.version, wire.terrain_generation) {
+            (1..=6, None) => TerrainGeneration::LegacyPatchesV1,
+            (SNAPSHOT_VERSION, Some(generation)) => generation,
+            _ => return Err("terrain generator does not match snapshot schema"),
+        };
         Ok(Self {
             version: wire.version,
+            terrain_generation,
             seed: wire.seed,
             tick: wire.tick,
             rng_state: wire.rng_state,
@@ -348,6 +356,15 @@ impl Simulation {
     }
 
     pub fn with_dimensions(seed: u64, width: u32, height: u32) -> Result<Self, EditError> {
+        Self::with_terrain_generation(seed, width, height, TerrainGeneration::default())
+    }
+
+    pub fn with_terrain_generation(
+        seed: u64,
+        width: u32,
+        height: u32,
+        generation: TerrainGeneration,
+    ) -> Result<Self, EditError> {
         if !map::Map::valid_dimensions(width, height) {
             return Err(EditError::Dimensions);
         }
@@ -356,7 +373,7 @@ impl Simulation {
             tribes: Vec::new(),
             relations: Relations::default(),
             combat_enabled: false,
-            map: map::Map::new(seed, width, height),
+            map: map::Map::with_generation(seed, width, height, generation),
             seed,
             tick: 0,
             rng_state: seed,
@@ -847,6 +864,7 @@ impl Simulation {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             version: SNAPSHOT_VERSION,
+            terrain_generation: self.map.terrain_generation(),
             seed: self.seed,
             tick: self.tick,
             rng_state: self.rng_state,
@@ -878,7 +896,16 @@ impl Simulation {
         if snapshot.tick == u64::MAX && !snapshot.pending.is_empty() {
             return Err("terminal world contains unexecutable commands".into());
         }
-        let mut map = map::Map::new(snapshot.seed, snapshot.width, snapshot.height);
+        if snapshot.version < 7 && snapshot.terrain_generation != TerrainGeneration::LegacyPatchesV1
+        {
+            return Err("unsupported terrain generation for legacy snapshot".into());
+        }
+        let mut map = map::Map::with_generation(
+            snapshot.seed,
+            snapshot.width,
+            snapshot.height,
+            snapshot.terrain_generation,
+        );
         let mut last = None;
         for edit in snapshot.edits {
             let key = (edit.x, edit.y);
