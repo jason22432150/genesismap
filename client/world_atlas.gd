@@ -44,6 +44,9 @@ var selection_draws: int:
 var grid_draws: int:
 	get:
 		return _grid_draws
+var selected_footprint := Rect2i()
+var preview_footprint := Rect2i()
+var preview_allowed := false
 var screen_selection_active: bool:
 	get:
 		return _use_screen_selection
@@ -56,6 +59,7 @@ var object_layer: ObjectLayer
 var turn := 0
 var zoom := 26.0
 var pan_on_left := true
+var inspect_models := true
 var center := Vector2.ZERO
 var world_size := Vector2i.ONE
 
@@ -90,6 +94,7 @@ var _grid_size := Vector2i.ZERO
 var _detail := PackedInt32Array()
 var _people: Array = []
 var _camps: Array = []
+var _buildings: Array[Dictionary] = []
 var _site_tiles: Dictionary = {}
 var _claims: Array[Rect2i] = []
 var _pointer := 0
@@ -213,7 +218,7 @@ func _batch(shape: PrimitiveMesh) -> MultiMesh:
 static func _top(elevation: int) -> float:
 	return elevation * 0.13 + 0.3
 
-func redraw(world: Object, people: Array, tribal_sites: Array = []) -> void:
+func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: Array[Dictionary] = []) -> void:
 	if world == null or not is_instance_valid(world) or not is_instance_valid(camera):
 		return
 	var dims: Vector2i = world.map_size()
@@ -227,6 +232,7 @@ func redraw(world: Object, people: Array, tribal_sites: Array = []) -> void:
 	_world = world
 	_people = people
 	_camps = tribal_sites
+	_buildings = structures
 	world_size = dims
 	var occupied: Dictionary = {}
 	for camp: Dictionary in _camps:
@@ -555,6 +561,16 @@ func _refresh_pieces() -> void:
 		sites.append({"camp": camp, "tile": p, "position": Vector3(at.x, _surface(at), at.y),
 			"detail": detail, "distance": at.distance_squared_to(center), "shared_deposit": shared})
 	object_layer.update_sites(sites, zoom)
+	var placed: Array[Dictionary] = []
+	for structure: Dictionary in _buildings:
+		var rect: Rect2i = structure.rect
+		var p := rect.position
+		var centroid := Vector2(p) + Vector2(rect.size - Vector2i.ONE) * 0.5
+		var detail := detail_region.intersects(rect)
+		var y := _top(int(structure.elevation)) if detail else maxf(_surface(centroid), _top(int(structure.elevation)))
+		placed.append({"rect": rect, "kind": str(structure.kind), "tribe_id": int(structure.tribe_id),
+			"position": Vector3(p.x, y, p.y), "detail": detail, "distance": centroid.distance_squared_to(center)})
+	object_layer.update_buildings(placed, zoom)
 
 func _surface(at: Vector2) -> float:
 	var cell := Vector2i((at + Vector2.ONE * 0.5).floor())
@@ -583,6 +599,14 @@ func set_selection_overlay(tile: Vector2i, area: Rect2i) -> void:
 	point = tile
 	selection = area
 	_overlay_batch = false
+	_refresh_selection()
+
+func set_footprints(selected_rect: Rect2i, preview_rect: Rect2i, allowed: bool) -> void:
+	if selected_footprint == selected_rect and preview_footprint == preview_rect and preview_allowed == allowed:
+		return
+	selected_footprint = selected_rect
+	preview_footprint = preview_rect
+	preview_allowed = allowed
 	_refresh_selection()
 
 func redraw_overlay() -> void:
@@ -614,11 +638,14 @@ func _refresh_selection() -> void:
 	if not _ready_for_world or not is_instance_valid(_selection_lines):
 		return
 	var valid_point := point if _in_map(point) else Vector2i(-1, -1)
-	var clipped := selection.intersection(Rect2i(Vector2i.ZERO, world_size))
+	var board := Rect2i(Vector2i.ZERO, world_size)
+	var clipped := selection.intersection(board)
+	var focus_rect := selected_footprint.intersection(board)
+	var ghost := preview_footprint.intersection(board)
 	# Near tiles use their exact 3D geometry. At coarse scale a single cell
 	# can be smaller than a pixel, so identify its projection with a bounded frame.
 	var use_screen := valid_point.x >= 0 and not detail_region.has_point(valid_point) and size.y / maxf(zoom, 1.0) < 13.0
-	var key := [_world_id, _revision, detail_region, valid_point, clipped, use_screen]
+	var key := [_world_id, _revision, detail_region, valid_point, clipped, use_screen, focus_rect, ghost, preview_allowed]
 	if key == _selection_key:
 		return
 	_selection_key = key
@@ -628,15 +655,19 @@ func _refresh_selection() -> void:
 	_selection_lines.clear_surfaces()
 	_screen_selection.queue_redraw()
 	var draw_tile := valid_point.x >= 0 and not use_screen
-	if not clipped.has_area() and not draw_tile:
+	var draw_ghost := ghost.has_area() and size.y / maxf(zoom, 1.0) >= 13.0
+	if not clipped.has_area() and not draw_tile and not draw_ghost:
 		return
 	_selection_lines.surface_begin(Mesh.PRIMITIVE_TRIANGLES, _selection_material)
 	if clipped.has_area():
 		_selection_border(clipped, Color("#dca967"), 0.036, 0.064, 0.070)
 	if draw_tile:
-		var tile := Rect2i(valid_point, Vector2i.ONE)
+		var tile := focus_rect if focus_rect.has_area() else Rect2i(valid_point, Vector2i.ONE)
 		_selection_border(tile, Color("#221d13"), 0.104, 0.111, 0.086)
 		_selection_border(tile, Color("#fff0a6"), 0.062, 0.111, 0.095)
+	if draw_ghost:
+		_selection_border(ghost, Color("#21190c"), 0.117, 0.067, 0.111)
+		_selection_border(ghost, Color("#9ef2c6") if preview_allowed else Color("#ff9590"), 0.073, 0.067, 0.120)
 	_selection_lines.surface_end()
 
 func _selection_border(rect: Rect2i, tint: Color, width: float, inset: float, lift: float) -> void:
@@ -661,15 +692,38 @@ func _selection_border(rect: Rect2i, tint: Color, width: float, inset: float, li
 				_selection_lines.surface_set_color(tint)
 				_selection_lines.surface_add_vertex(Vector3(vertex.x, _surface(vertex) + lift, vertex.y))
 
+func _screen_footprint(rect: Rect2i) -> Rect2:
+	var board := Rect2i(Vector2i.ZERO, world_size)
+	var r := rect.intersection(board)
+	if not r.has_area():
+		return Rect2()
+	var a := Vector2(r.position) - Vector2.ONE * 0.46
+	var b := Vector2(r.end) - Vector2.ONE * 0.54
+	var bounds := Rect2()
+	var ratio := size / Vector2(viewport.size).max(Vector2.ONE)
+	for p: Vector2 in [a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]:
+		var projection := camera.unproject_position(Vector3(p.x, _surface(p), p.y)) * ratio
+		if not bounds.has_area() and p == a:
+			bounds = Rect2(projection, Vector2.ONE * 0.01)
+		else:
+			bounds = bounds.expand(projection)
+	var extent := bounds.size.max(Vector2(14, 14))
+	return Rect2(bounds.get_center() - extent * 0.5, extent)
+
 func _draw_screen_selection() -> void:
-	if not _use_screen_selection or not _ready_for_world or not _in_map(_displayed_point):
+	if not _ready_for_world:
 		return
-	var projected := screen_at(_displayed_point)
-	var border := Rect2(projected - Vector2(7, 7), Vector2(14, 14))
-	if not Rect2(Vector2.ZERO, size).intersects(border):
-		return
-	_screen_selection.draw_rect(border, Color("#21190c"), false, 4.0)
-	_screen_selection.draw_rect(border, Color("#fff0a6"), false, 2.0)
+	if _use_screen_selection and _in_map(_displayed_point):
+		var projected := screen_at(_displayed_point)
+		var border := _screen_footprint(selected_footprint) if selected_footprint.has_area() else Rect2(projected - Vector2(7, 7), Vector2(14, 14))
+		_screen_border(border, Color("#fff0a6"))
+	if preview_footprint.has_area() and size.y / maxf(zoom, 1.0) < 13.0:
+		_screen_border(_screen_footprint(preview_footprint), Color("#9ef2c6") if preview_allowed else Color("#ff9590"))
+
+func _screen_border(border: Rect2, tint: Color) -> void:
+	if border.has_area() and Rect2(Vector2.ZERO, size).intersects(border):
+		_screen_selection.draw_rect(border, Color("#21190c"), false, 4.0)
+		_screen_selection.draw_rect(border, tint, false, 2.0)
 
 func _outline(rect: Rect2i, tint: Color, margin: float) -> void:
 	if not rect.has_area():
@@ -798,7 +852,7 @@ func _gui_input(event: InputEvent) -> void:
 				if not _pointer_is_pan:
 					picked.emit(at_screen(event.position))
 			elif not event.pressed and button == _pointer:
-				var inspect_objects := button == MOUSE_BUTTON_LEFT and _pointer_is_pan and not _moved
+				var inspect_objects := inspect_models and button == MOUSE_BUTTON_LEFT and _pointer_is_pan and not _moved
 				var at := at_screen(event.position, inspect_objects)
 				var right_click: bool = button == MOUSE_BUTTON_RIGHT and not _moved and event.position.distance_to(_start) < PAN_THRESHOLD
 				if button == MOUSE_BUTTON_LEFT and not _moved:

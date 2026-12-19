@@ -10,6 +10,9 @@ const MAX_DETAILED_RESOURCES := 320
 const MAX_COARSE_RESOURCES := 192
 const MAX_SITES := 1000
 const MAX_DETAILED_SITE_MODELS := 192
+const MAX_FOOTPRINT_SIDE := 8
+const FOOTPRINT_FILL := 0.92
+const FOUNDATION_DROP := 0.27
 const INVALID := Vector2i(-1, -1)
 
 # Relative visual offsets only. Every part belongs to the same native site tile.
@@ -22,8 +25,12 @@ var _batches: Dictionary = {}
 var _transforms: Dictionary = {}
 var _deposit_states: Dictionary = {}
 var _site_states: Dictionary = {}
+var _building_states: Dictionary = {}
+var _building_cells: Dictionary = {}
+var _foundation_mesh: BoxMesh
 var _deposit_hits: Array[Dictionary] = []
 var _site_hits: Array[Dictionary] = []
+var _building_hits: Array[Dictionary] = []
 var _mesh_pick_data: Dictionary = {}
 var _detail_deposits := 0
 var _coarse_deposits := 0
@@ -32,6 +39,9 @@ var _detail_site_models := 0
 var _coarse_sites := 0
 var _deposit_uploads := 0
 var _site_uploads := 0
+var _building_uploads := 0
+var _detail_buildings := 0
+var _coarse_buildings := 0
 var _transform_writes := 0
 
 func update_deposits(entries: Array[Dictionary], zoom: float = 26.0) -> void:
@@ -110,8 +120,14 @@ func update_sites(entries: Array[Dictionary], zoom: float = 26.0) -> void:
 		var camp: Dictionary = raw.get("camp", {})
 		var economy: Dictionary = camp.get("economy", {})
 		var list: Array[String] = ["camp"]
+		var placed_kinds := {}
+		var placed: Variant = economy.get("placed", [])
+		if placed is Array:
+			for item in placed:
+				if item is Dictionary:
+					placed_kinds[str(item.get("building", ""))] = true
 		for kind: String in ["settlement", "warehouse", "workshop"]:
-			if bool(economy.get(kind, false)):
+			if bool(economy.get(kind, false)) and not placed_kinds.has(kind):
 				list.append(kind)
 		row.parts = list
 		row.tribe_id = int(camp.get("id", 0))
@@ -171,6 +187,100 @@ func update_sites(entries: Array[Dictionary], zoom: float = 26.0) -> void:
 	if _upload("s", next):
 		_site_uploads += 1
 
+## Fields per explicit placement: rect, kind, position (Y = highest native
+## cell's ground level), detail, distance, tribe_id; optional selected/turn.
+## X/Z are derived from native cell centers, never from a camp's visual offset.
+func update_buildings(entries: Array[Dictionary], _zoom: float = 26.0) -> void:
+	var ranked: Array[Dictionary] = []
+	for i in mini(MAX_SITES, entries.size()):
+		var raw := entries[i]
+		var kind := str(raw.get("kind", ""))
+		var footprint: Variant = raw.get("rect")
+		if kind == "camp" or kind not in BUILDINGS or not footprint is Rect2i:
+			continue
+		var rect: Rect2i = footprint
+		if not rect.has_area() or rect.size.x > MAX_FOOTPRINT_SIDE or rect.size.y > MAX_FOOTPRINT_SIDE:
+			continue
+		var row := _tile_entry({
+			"tile": rect.position, "position": raw.get("position"), "detail": raw.get("detail", true),
+			"distance": raw.get("distance", 0.0), "selected": raw.get("selected", false),
+		})
+		if row.is_empty():
+			continue
+		row.rect = rect
+		row.kind = kind
+		row.tribe_id = int(raw.get("tribe_id", 0))
+		row.turn = posmod(int(raw.get("turn", int(bool(raw.get("rotated", false))))), 4)
+		ranked.append(row)
+	ranked.sort_custom(_before)
+
+	var next: Dictionary = {}
+	_building_states.clear()
+	_building_cells.clear()
+	_building_hits.clear()
+	_detail_buildings = 0
+	_coarse_buildings = 0
+	var detailed_available := maxi(0, MAX_DETAILED_SITE_MODELS - _detail_site_models)
+	for row in ranked:
+		var rect: Rect2i = row.rect
+		if _overlaps_rendered(rect):
+			continue
+		var kind: String = row.kind
+		var detail: bool = row.detail and _detail_buildings < detailed_available
+		var mesh := _mesh(kind, detail)
+		if mesh == null:
+			continue
+		var local := mesh.get_aabb()
+		var extent := Vector2(rect.size) * FOOTPRINT_FILL
+		var turn: int = row.turn
+		if turn % 2 != 0:
+			extent = Vector2(extent.y, extent.x)
+		# Every kind fits the full occupied width and depth, with an inset
+		# clearance at the edge. Tall roofs grow gently rather than multiplying
+		# with the surface area. All baked meshes stand on local y = 0.
+		var height := minf(1.65, 1.0 + (mini(rect.size.x, rect.size.y) - 1) * 0.33)
+		var model_scale := Vector3(extent.x / local.size.x, height, extent.y / local.size.z)
+		var basis := Basis(Vector3.UP, float(turn) * PI * 0.5) * Basis.from_scale(model_scale)
+		var authored_center := local.get_center()
+		authored_center.y = 0.0
+		var middle := Vector2(rect.position) + Vector2(rect.size - Vector2i.ONE) * 0.5
+		var center := Vector3(middle.x, row.position.y, middle.y)
+		var transform := Transform3D(basis, center - basis * authored_center)
+		var hue := fmod(float(row.tribe_id) * 0.382, 1.0)
+		var tint := Color.WHITE.lerp(Color.from_hsv(hue, 0.52, 0.95), 0.22) if int(row.tribe_id) > 0 else Color.WHITE
+		_append(next, "b", kind, detail, transform, tint)
+		_add_hit(_building_hits, kind, rect.position, transform, detail, rect)
+
+		# A thin inset masonry skirt contacts native terrain up to two
+		# elevation levels below the highest cell. It does not change terrain.
+		var foundation_scale := Vector3(rect.size.x * 0.97, FOUNDATION_DROP, rect.size.y * 0.97)
+		var foundation := Transform3D(Basis.from_scale(foundation_scale),
+			center - Vector3.UP * (FOUNDATION_DROP * 0.5 + 0.006))
+		_append(next, "b", "foundation", false, foundation, Color("#81786e"))
+		_add_hit(_building_hits, "foundation", rect.position, foundation, false, rect)
+		_building_states[rect.position] = {
+			"kind": kind, "tribe_id": int(row.tribe_id), "rect": rect, "tile": rect.position,
+			"position": center, "model_position": transform.origin, "scale": model_scale,
+			"turn": turn, "detail": detail, "tint": tint, "transform": transform,
+			"bounds": transform * local, "foundation": foundation,
+		}
+		for y in range(rect.position.y, rect.end.y):
+			for x in range(rect.position.x, rect.end.x):
+				_building_cells[Vector2i(x, y)] = rect.position
+		if detail:
+			_detail_buildings += 1
+		else:
+			_coarse_buildings += 1
+	if _upload("b", next):
+		_building_uploads += 1
+
+func _overlaps_rendered(rect: Rect2i) -> bool:
+	for y in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			if _building_cells.has(Vector2i(x, y)):
+				return true
+	return false
+
 func _tile_entry(raw: Dictionary) -> Dictionary:
 	var tile_value: Variant = raw.get("tile", INVALID)
 	var position_value: Variant = raw.get("position")
@@ -214,9 +324,17 @@ func _append(groups: Dictionary, prefix: String, kind: String, detail: bool, tra
 	var instances: Array = groups[key]
 	instances.append([transform, tint])
 
+func _mesh(kind: String, detail: bool) -> Mesh:
+	if kind == "foundation":
+		if _foundation_mesh == null:
+			_foundation_mesh = BoxMesh.new()
+			_foundation_mesh.size = Vector3.ONE
+		return _foundation_mesh
+	return Models.mesh_for(kind) if detail else Models.coarse_mesh_for(kind)
+
 func _make_batch(key: String) -> MultiMesh:
 	var kind := key.get_slice(":", 2)
-	var mesh := Models.mesh_for(kind) if key.get_slice(":", 1) == "near" else Models.coarse_mesh_for(kind)
+	var mesh := _mesh(kind, key.get_slice(":", 1) == "near")
 	if mesh == null:
 		return null
 	var batch := MultiMesh.new()
@@ -267,58 +385,71 @@ func _upload(prefix: String, next: Dictionary) -> bool:
 		changed = true
 	return changed
 
-func _add_hit(hits: Array[Dictionary], kind: String, tile: Vector2i, transform: Transform3D) -> void:
-	if not _mesh_pick_data.has(kind):
-		var mesh := Models.mesh_for(kind)
+func _add_hit(hits: Array[Dictionary], kind: String, tile: Vector2i, transform: Transform3D,
+		detail := true, footprint := Rect2i()) -> void:
+	var key := "%s:%s" % ["near" if detail else "coarse", kind]
+	if not _mesh_pick_data.has(key):
+		var mesh := _mesh(kind, detail)
 		if mesh == null:
 			return
-		_mesh_pick_data[kind] = {"bounds": mesh.get_aabb(), "triangles": mesh.get_faces()}
-	var cached: Dictionary = _mesh_pick_data[kind]
+		_mesh_pick_data[key] = {"bounds": mesh.get_aabb(), "triangles": mesh.get_faces()}
+	var cached: Dictionary = _mesh_pick_data[key]
 	var local: AABB = cached.bounds
-	var scale := transform.basis.x.x
-	var bounds := AABB(transform.origin + local.position * scale, local.size * scale)
-	hits.append({"tile": tile, "bounds": bounds, "origin": transform.origin, "scale": scale, "kind": kind})
+	hits.append({
+		"tile": tile, "bounds": transform * local, "transform": transform,
+		"inverse": transform.affine_inverse(), "mesh": key, "footprint": footprint,
+	})
 
-func _nearest_triangle_hit(item: Dictionary, origin: Vector3, direction: Vector3, maximum: float) -> float:
-	var layout: Dictionary = _mesh_pick_data[item.kind]
+func _nearest_triangle_hit(item: Dictionary, origin: Vector3, direction: Vector3, maximum: float) -> Variant:
+	var layout: Dictionary = _mesh_pick_data[item.mesh]
 	var faces: PackedVector3Array = layout.triangles
-	var scale: float = item.scale
-	var anchor: Vector3 = item.origin
-	var local_origin := (origin - anchor) / scale
-	var local_direction := direction / scale
-	# TriangleMesh has no script-visible ray query in Godot 4.4. This native
-	# test is double-sided, matching a rendered roof from either normal direction.
+	var transform: Transform3D = item.transform
+	var inverse: Transform3D = item.inverse
+	var local_origin := inverse * origin
+	var local_direction := (inverse.basis * direction).normalized()
+	# Ray on the actual opaque geometry (not its enclosing box). Compare all
+	# hits in world-space because wider rectangular models scale X/Z unequally.
 	var best := maximum
+	var result: Variant = null
 	for i in range(0, faces.size(), 3):
 		var intersection: Variant = Geometry3D.ray_intersects_triangle(local_origin, local_direction,
 			faces[i], faces[i + 1], faces[i + 2])
 		if intersection == null:
 			continue
 		var local_hit: Vector3 = intersection
-		var distance := local_origin.distance_squared_to(local_hit) * scale * scale
+		var world_hit := transform * local_hit
+		var distance := origin.distance_squared_to(world_hit)
 		if distance < best:
 			best = distance
-	return best if best < maximum else INF
+			result = world_hit
+	return result
 
 func tile_at_ray(origin: Vector3, direction: Vector3, limit_distance_squared: float = INF) -> Vector2i:
-	# Only detailed anchored objects can affect inspection. The terrain-only
-	# picker is independent, so a roof never changes an editor paint location.
+	# Selection uses real model surfaces, including multi-tile roofs and their
+	# footprint. Editor paint can still use the independent terrain-only picker.
 	if not origin.is_finite() or not direction.is_finite() or direction.is_zero_approx() or is_nan(limit_distance_squared) or limit_distance_squared <= 0.0:
 		return INVALID
 	var tile := INVALID
 	var best := limit_distance_squared
-	for layer: Array in [_deposit_hits, _site_hits]:
+	for layer: Array in [_deposit_hits, _site_hits, _building_hits]:
 		for item: Dictionary in layer:
 			var bounds: AABB = item.bounds
 			if not bounds.has_point(origin):
 				var entry: Variant = bounds.intersects_ray(origin, direction)
 				if entry == null or origin.distance_squared_to(entry) > best:
 					continue
-			var distance := _nearest_triangle_hit(item, origin, direction, limit_distance_squared)
-			if distance >= limit_distance_squared:
+			var point: Variant = _nearest_triangle_hit(item, origin, direction, limit_distance_squared)
+			if point == null:
 				continue
+			var actual: Vector3 = point
+			var distance := origin.distance_squared_to(actual)
 			var hit: Vector2i = item.tile
-			if distance < best or (distance == best and (hit.y < tile.y or (hit.y == tile.y and hit.x < tile.x))):
+			var rect: Rect2i = item.footprint
+			if rect.has_area():
+				var cell := Vector2i(floori(actual.x + 0.5), floori(actual.z + 0.5))
+				hit = cell.clamp(rect.position, rect.end - Vector2i.ONE)
+			if distance < best or (is_equal_approx(distance, best) and distance < limit_distance_squared
+					and (hit.y < tile.y or (hit.y == tile.y and hit.x < tile.x))):
 				tile = hit
 				best = distance
 	return tile
@@ -329,10 +460,15 @@ func deposit_state(tile: Vector2i) -> Dictionary:
 func site_state(tile: Vector2i) -> Dictionary:
 	return _site_states.get(tile, {}).duplicate(true)
 
+func building_state(tile: Vector2i) -> Dictionary:
+	var anchor: Vector2i = _building_cells.get(tile, INVALID)
+	return _building_states.get(anchor, {}).duplicate(true)
+
 func reset_objects() -> void:
 	var empty: Array[Dictionary] = []
 	update_deposits(empty)
 	update_sites(empty)
+	update_buildings(empty)
 
 func render_diagnostics() -> Dictionary:
 	return {
@@ -344,6 +480,11 @@ func render_diagnostics() -> Dictionary:
 		"detailed_site_models": _detail_site_models,
 		"coarse_sites": _coarse_sites,
 		"site_models": _detail_site_models + _coarse_sites,
+		"placed_buildings": _detail_buildings + _coarse_buildings,
+		"detailed_buildings": _detail_buildings,
+		"coarse_buildings": _coarse_buildings,
+		"building_cells": _building_cells.size(),
+		"building_uploads": _building_uploads,
 		"batches": _batches.size(),
 		"resource_uploads": _deposit_uploads,
 		"site_uploads": _site_uploads,

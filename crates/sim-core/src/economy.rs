@@ -1,7 +1,10 @@
 //! Local P04 economy. Stocks and terrain deposits have one Rust authority.
 //! The deterministic offline planner submits the same checked actions as a
 //! player command. No provider, travel network or market is implied.
-use crate::{map::Map, Activity, EventKind, Resident, Resource, Tribe, MAX_CARRIED_FOOD};
+use crate::{
+    footprint, map::Map, Activity, EventKind, PlacedBuilding, Resident, Resource, Tribe,
+    MAX_CARRIED_FOOD,
+};
 use serde::{Deserialize, Serialize};
 
 const BASE_CAPACITY: u32 = 40;
@@ -88,6 +91,21 @@ pub enum Building {
 }
 
 impl Building {
+    pub const fn footprint(self) -> (u32, u32) {
+        match self {
+            Self::Settlement | Self::Workshop => (2, 2),
+            Self::Warehouse => (2, 1),
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Settlement => 0,
+            Self::Warehouse => 1,
+            Self::Workshop => 2,
+        }
+    }
+
     pub fn cost(self) -> (u32, u32) {
         match self {
             Self::Settlement => (4, 3),
@@ -149,6 +167,8 @@ pub struct Economy {
     pub warehouse: bool,
     pub workshop: bool,
     pub nation: Option<Nation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed: Vec<PlacedBuilding>,
 }
 
 impl Economy {
@@ -164,6 +184,15 @@ impl Economy {
         if self.stock.total() > u64::from(self.capacity())
             || ((self.warehouse || self.workshop) && !self.settlement)
             || (self.stock.planks > 0 && !self.settlement)
+            || self.placed.len() > 3
+            || self
+                .placed
+                .iter()
+                .any(|placement| !self.has(placement.building))
+            || self
+                .placed
+                .windows(2)
+                .any(|pair| pair[0].building.rank() >= pair[1].building.rank())
         {
             return false;
         }
@@ -179,6 +208,34 @@ impl Economy {
             Building::Settlement => self.settlement,
             Building::Warehouse => self.warehouse,
             Building::Workshop => self.workshop,
+        }
+    }
+
+    fn build_stock(&self, building: Building) -> Result<Stock, EconomyRejection> {
+        use EconomyRejection as E;
+        if self.has(building) {
+            return Err(E::AlreadyBuilt);
+        }
+        if building != Building::Settlement && !self.settlement {
+            return Err(E::MissingBuilding);
+        }
+        let (wood, stone) = building.cost();
+        let mut stock = self.stock;
+        stock
+            .remove(Commodity::Wood, wood)
+            .ok_or(E::NotEnoughStock)?;
+        stock
+            .remove(Commodity::Stone, stone)
+            .ok_or(E::NotEnoughStock)?;
+        Ok(stock)
+    }
+
+    fn complete_build(&mut self, building: Building, stock: Stock) {
+        self.stock = stock;
+        match building {
+            Building::Settlement => self.settlement = true,
+            Building::Warehouse => self.warehouse = true,
+            Building::Workshop => self.workshop = true,
         }
     }
 
@@ -206,6 +263,14 @@ pub enum TribeAction {
     Build {
         tribe_id: u64,
         building: Building,
+    },
+    /// Explicit player placement; the offline planner and model allowlist
+    /// intentionally continue to use the legacy compound Build command.
+    BuildAt {
+        tribe_id: u64,
+        building: Building,
+        x: u32,
+        y: u32,
     },
     Craft {
         tribe_id: u64,
@@ -240,6 +305,12 @@ pub enum EconomyRejection {
     NotEnoughStock,
     InventoryFull,
     AlreadyBuilt,
+    FootprintOutside,
+    FootprintBlocked,
+    FootprintOverlap,
+    FootprintDeposit,
+    FootprintUnlevel,
+    FootprintOutOfReach,
     MissingBuilding,
     TradeSameParty,
     TradeSameCommodity,
@@ -264,6 +335,10 @@ pub enum EconomyEvent {
     Built {
         tribe_id: u64,
         building: Building,
+    },
+    BuiltAt {
+        tribe_id: u64,
+        placement: PlacedBuilding,
     },
     Crafted {
         tribe_id: u64,
@@ -315,6 +390,38 @@ fn worker(residents: &[Resident], tribe_id: u64, x: u32, y: u32, map: &Map) -> O
         })
         .map(|r| r.id)
         .min()
+}
+
+pub(crate) fn check_build_at(
+    map: &Map,
+    tribes: &[Tribe],
+    residents: &[Resident],
+    tribe_id: u64,
+    building: Building,
+    x: u32,
+    y: u32,
+) -> Result<(usize, PlacedBuilding, Stock), EconomyRejection> {
+    use EconomyRejection as E;
+    let i = tribes
+        .iter()
+        .position(|tribe| tribe.id == tribe_id)
+        .ok_or(E::UnknownTribe)?;
+    let tribe = &tribes[i];
+    if !map.passable(tribe.x, tribe.y) {
+        return Err(E::WrongLocation);
+    }
+    let placement = footprint::check_ground(map, tribes, tribe, building, x, y)?;
+    if !residents.iter().any(|r| {
+        live_member(r, tribe_id)
+            && r.energy > 10
+            && r.hunger < 90
+            && map.passable(r.x, r.y)
+            && placement.distance_to(r.x, r.y) <= 1
+    }) {
+        return Err(E::NoWorker);
+    }
+    let stock = tribe.economy.build_stock(building)?;
+    Ok((i, placement, stock))
 }
 
 fn checked_apply(
@@ -382,28 +489,28 @@ fn checked_apply(
             if !residents.iter().any(|r| live_member(r, tribe_id)) {
                 return Err(E::NoWorker);
             }
-            let econ = &mut tribe.economy;
-            if econ.has(building) {
-                return Err(E::AlreadyBuilt);
-            }
-            if building != Building::Settlement && !econ.settlement {
-                return Err(E::MissingBuilding);
-            }
-            let (wood, stone) = building.cost();
-            let mut stock = econ.stock;
-            stock
-                .remove(Commodity::Wood, wood)
-                .ok_or(E::NotEnoughStock)?;
-            stock
-                .remove(Commodity::Stone, stone)
-                .ok_or(E::NotEnoughStock)?;
-            econ.stock = stock;
-            match building {
-                Building::Settlement => econ.settlement = true,
-                Building::Warehouse => econ.warehouse = true,
-                Building::Workshop => econ.workshop = true,
-            }
+            let stock = tribe.economy.build_stock(building)?;
+            tribe.economy.complete_build(building, stock);
             Ok(EconomyEvent::Built { tribe_id, building })
+        }
+        TribeAction::BuildAt {
+            tribe_id,
+            building,
+            x,
+            y,
+        } => {
+            let (i, placement, stock) =
+                check_build_at(map, tribes, residents, tribe_id, building, x, y)?;
+            let economy = &mut tribes[i].economy;
+            economy.complete_build(building, stock);
+            economy.placed.push(placement);
+            economy
+                .placed
+                .sort_unstable_by_key(|placement| placement.building.rank());
+            Ok(EconomyEvent::BuiltAt {
+                tribe_id,
+                placement,
+            })
         }
         TribeAction::Craft { tribe_id, batches } => {
             let i = lookup(tribe_id)?;

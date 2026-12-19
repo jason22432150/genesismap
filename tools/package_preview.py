@@ -205,7 +205,12 @@ def main():
             "- 四種族近看有不同輪廓，遠看是簡化標記；金色環標出目前追蹤的居民。\n"
             "- 想新增角色：切「上帝模式」，在陸地按一下右鍵，選「新增角色」再選種族。"
             "3D 按住右鍵拖曳仍是平移。\n\n"
-            "新生成的地圖預設使用較大片的連續地形；舊存檔地形不會被改寫。\n",
+            "新生成的地圖預設使用較大片的連續地形；舊存檔地形不會被改寫。\n\n"
+            "## 建築占地與舊存檔\n\n"
+            "- 上帝模式 → 部落與國家 → 建築，點選建築左上角（地圖座標往東與往南增長），再送出。"
+            "聚落、工坊 2×2，倉庫 2×1，營地與資源仍是 1×1。可點占地內任一格，按「近看物件」。\n"
+            "- 舊建築不會搬動。此版本新增 v8 快照；若要回舊預覽，請先備份 Windows 的 `%APPDATA%\\GenesisMap`，"
+            "以免舊版無法讀取新寫入的手動存檔或自動存檔。\n",
             encoding="utf-8",
         )
         save_env = safe_env(tmp / "saves")
@@ -242,7 +247,7 @@ def main():
                "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
                "GENESIS_RESIDENT_MODELS_UI_OK", "GENESIS_TILE_SELECTION_UI_OK",
                "GENESIS_CONTEXT_SPAWN_UI_OK", "GENESIS_BIOME_GENERATION_UI_OK",
-               "GENESIS_OBJECT_MODELS_UI_OK"])
+               "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

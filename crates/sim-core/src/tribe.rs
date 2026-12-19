@@ -1,5 +1,5 @@
 //! Stable tribe identity, initial population bounds and snapshot validation.
-use crate::{map::Map, Economy, Species, Terrain, Tile};
+use crate::{footprint, map::Map, Economy, Species};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -45,9 +45,5 @@ pub(crate) fn validate_all(tribes: &[Tribe], map: &Map) -> Result<(), String> {
             }
         }
     }
-    Ok(())
-}
-
-pub(crate) fn allows_tile(tribes: &[Tribe], (x, y): (u32, u32), tile: Tile) -> bool {
-    tile.terrain != Terrain::River || !tribes.iter().any(|tribe| tribe.x == x && tribe.y == y)
+    footprint::validate_layout(tribes, map)
 }

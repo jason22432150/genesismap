@@ -25,6 +25,10 @@ var texture_updates := 0
 var _source: Object
 var _revision := -1
 var _camps: Array[Vector2i] = []
+var _buildings: Array[Dictionary] = []
+var selected_footprint := Rect2i()
+var preview_footprint := Rect2i()
+var preview_allowed := false
 var _occupied := false
 var _right_start := Vector2.ZERO
 var _right_down := false
@@ -88,6 +92,34 @@ func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array) ->
 	if changed:
 		queue_redraw()
 
+func set_footprints(rows: Array[Dictionary], selected_rect: Rect2i, preview_rect: Rect2i, allowed: bool) -> void:
+	if rows == _buildings and selected_rect == selected_footprint and preview_rect == preview_footprint and allowed == preview_allowed:
+		return
+	_buildings = rows
+	selected_footprint = selected_rect
+	preview_footprint = preview_rect
+	preview_allowed = allowed
+	queue_redraw()
+
+func _screen_rect(rect: Rect2i) -> Rect2:
+	var clipped := rect.intersection(Rect2i(Vector2i.ZERO, world_size))
+	if not clipped.has_area():
+		return Rect2()
+	var fitted := fit_rect()
+	var scale := fitted.size / Vector2(world_size)
+	return Rect2(fitted.position + Vector2(clipped.position) * scale, Vector2(clipped.size) * scale)
+
+func _highlight(rect: Rect2i, color: Color) -> void:
+	var screen := _screen_rect(rect)
+	if not screen.has_area():
+		return
+	# A distant large-world view still shows a clear target without resizing tiles.
+	var extent := screen.size.max(Vector2(8, 8))
+	screen = Rect2(screen.get_center() - extent * 0.5, extent)
+	draw_rect(screen.intersection(fit_rect()), Color(color, 0.25))
+	draw_rect(screen.intersection(fit_rect()), Color("#15241e"), false, 3.5)
+	draw_rect(screen.intersection(fit_rect()), color, false, 1.9)
+
 func _valid(p: Vector2i) -> bool:
 	return Rect2i(Vector2i.ZERO, world_size).has_point(p)
 
@@ -139,11 +171,20 @@ func _draw() -> void:
 		draw_colored_polygon(diamond, Color("#ffeaaa"))
 		diamond.append(diamond[0])
 		draw_polyline(diamond, Color("#172d28"), 1.6, true)
-	if _valid(picked):
+	for item: Dictionary in _buildings:
+		var box := _screen_rect(item.rect)
+		if box.has_area():
+			var extent := box.size.max(Vector2(3, 3))
+			draw_rect(Rect2(box.get_center() - extent * 0.5, extent), Color("#bdd4c1"))
+	if selected_footprint.has_area():
+		_highlight(selected_footprint, Color("#fff0a6"))
+	elif _valid(picked):
 		var center := tile_center(picked)
 		var radius := 8.5 if _occupied else 6.0
 		draw_arc(center, radius + 1.0, 0.0, TAU, 20, Color("#10211d"), 3.5, true)
 		draw_arc(center, radius, 0.0, TAU, 20, Color("#ecfff0"), 2.0, true)
+	if preview_footprint.has_area():
+		_highlight(preview_footprint, Color("#9ef2c6") if preview_allowed else Color("#ff9590"))
 	var font := ThemeDB.fallback_font
 	var ink := Color("#bde0cd")
 	draw_string(font, Vector2(SIDE_PAD, 18), "↑ 北" if chinese else "↑ N", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, ink)
