@@ -5,6 +5,7 @@ mod behavior;
 mod combat;
 mod diplomacy;
 mod economy;
+mod footprint;
 mod life;
 mod map;
 mod tribe;
@@ -21,6 +22,7 @@ pub use economy::{
     Building, Commodity, Economy, EconomyEvent, EconomyRejection, Nation, NationPolicy, Stock,
     Territory, TribeAction,
 };
+pub use footprint::PlacedBuilding;
 pub use life::{Activity, DeathCause, MAX_CARRIED_FOOD, NEED_MAX};
 pub use tribe::{Tribe, DEFAULT_TRIBE_SIZE, MAX_TRIBES, MAX_TRIBE_SIZE};
 
@@ -34,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 7;
+pub const SNAPSHOT_VERSION: u32 = 8;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -148,6 +150,7 @@ pub enum Rejection {
     HomeOccupied,
     GuardUnavailable,
     ProtectedHome,
+    ProtectedFootprint,
     MapOverrideLimit,
     TickExhausted,
 }
@@ -315,7 +318,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
         };
         let terrain_generation = match (wire.version, wire.terrain_generation) {
             (1..=6, None) => TerrainGeneration::LegacyPatchesV1,
-            (SNAPSHOT_VERSION, Some(generation)) => generation,
+            (7..=SNAPSHOT_VERSION, Some(generation)) => generation,
             _ => return Err("terrain generator does not match snapshot schema"),
         };
         Ok(Self {
@@ -446,26 +449,26 @@ impl Simulation {
     /// Authoritative map editor transaction; does not advance a simulation tick.
     /// Use only from the local editor authority, never directly from an AI proposal.
     pub fn edit(&mut self, edit: MapEdit) -> Result<EditOutcome, EditError> {
-        let tribes = &self.tribes;
-        let outcome = self
-            .map
-            .edit_checked(edit, |point, tile| tribe::allows_tile(tribes, point, tile))?;
+        let protected = footprint::ProtectedTiles::new(&self.tribes);
+        let outcome = self.map.edit_checked(edit, |p, before, after| {
+            protected.validate(p, before, after)
+        })?;
         self.invalidate_routes(&outcome);
         Ok(outcome)
     }
     pub fn undo(&mut self) -> Result<EditOutcome, EditError> {
-        let tribes = &self.tribes;
+        let protected = footprint::ProtectedTiles::new(&self.tribes);
         let outcome = self
             .map
-            .undo_checked(|point, tile| tribe::allows_tile(tribes, point, tile))?;
+            .undo_checked(|p, before, after| protected.validate(p, before, after))?;
         self.invalidate_routes(&outcome);
         Ok(outcome)
     }
     pub fn redo(&mut self) -> Result<EditOutcome, EditError> {
-        let tribes = &self.tribes;
+        let protected = footprint::ProtectedTiles::new(&self.tribes);
         let outcome = self
             .map
-            .redo_checked(|point, tile| tribe::allows_tile(tribes, point, tile))?;
+            .redo_checked(|p, before, after| protected.validate(p, before, after))?;
         self.invalidate_routes(&outcome);
         Ok(outcome)
     }
@@ -548,7 +551,9 @@ impl Simulation {
         if !self.map.passable(x, y) {
             return Err(Rejection::Impassable);
         }
-        if self.tribes.iter().any(|tribe| tribe.x == x && tribe.y == y) {
+        if self.tribes.iter().any(|tribe| tribe.x == x && tribe.y == y)
+            || footprint::building_at(&self.tribes, x, y).is_some()
+        {
             return Err(Rejection::HomeOccupied);
         }
         if self.population() + usize::from(count) > POPULATION_LIMIT {
@@ -577,6 +582,33 @@ impl Simulation {
         }
         self.next_resident_id = next;
         Ok(id)
+    }
+
+    /// The explicit structure covering this cell (legacy installations remain
+    /// inside their camp and do not occupy other cells).
+    pub fn building_at(&self, x: u32, y: u32) -> Option<(u64, PlacedBuilding)> {
+        footprint::building_at(&self.tribes, x, y)
+    }
+
+    /// Validate an explicit construction exactly as at Tick commit, without
+    /// consuming supplies or reserving space. A later command rechecks state.
+    pub fn check_build_at(
+        &self,
+        tribe_id: u64,
+        building: Building,
+        x: u32,
+        y: u32,
+    ) -> Result<PlacedBuilding, EconomyRejection> {
+        economy::check_build_at(
+            &self.map,
+            &self.tribes,
+            &self.residents(),
+            tribe_id,
+            building,
+            x,
+            y,
+        )
+        .map(|(_, placement, _)| placement)
     }
 
     pub fn tribes(&self) -> Vec<Tribe> {
@@ -722,6 +754,9 @@ impl Simulation {
                         },
                         Err(EditError::ProtectedHome) => EventKind::Rejected {
                             reason: Rejection::ProtectedHome,
+                        },
+                        Err(EditError::ProtectedFootprint) => EventKind::Rejected {
+                            reason: Rejection::ProtectedFootprint,
                         },
                         Err(_) => EventKind::Rejected {
                             reason: Rejection::OutsideMap,
@@ -948,6 +983,19 @@ impl Simulation {
                 }))
         {
             return Err("legacy snapshot contains P06 action or state".into());
+        }
+        if snapshot.version < 8
+            && (tribes.iter().any(|tribe| !tribe.economy.placed.is_empty())
+                || snapshot.pending.iter().any(|command| {
+                    matches!(
+                        command,
+                        Command::TribeAction {
+                            action: TribeAction::BuildAt { .. }
+                        }
+                    )
+                }))
+        {
+            return Err("legacy snapshot contains explicit building footprints".into());
         }
         tribe::validate_all(&tribes, &map)?;
         let relations = Relations::restore(snapshot.relations, &tribes, snapshot.tick)?;

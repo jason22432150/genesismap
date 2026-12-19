@@ -11,6 +11,8 @@ const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
 const TribePanel = preload("res://tribe_panel.gd")
+const Footprints = preload("res://building_footprints.gd")
+const FootprintSmoke = preload("res://building_footprints_smoke.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
 const AISmoke = preload("res://ai_smoke.gd")
@@ -58,6 +60,10 @@ var full_map_button: Button
 var detail_map_button: Button
 var fit_detail_button: Button
 var object_focus_button: Button
+var buildings: Array[Dictionary] = []
+var occupied_buildings: Dictionary = {}
+var build_preview := Rect2i()
+var build_preview_valid := false
 var camera_nav: HBoxContainer
 var camera_lens: HBoxContainer
 var sidebar: VBoxContainer
@@ -934,6 +940,8 @@ func _refresh() -> void:
 	_refresh_people()
 	region = region.clamp(Vector2i.ZERO, _region_limit())
 	var tribes: Array = ui_snapshot.get("tribes", [])
+	buildings = Footprints.collect(tribes, world.map_size())
+	occupied_buildings = Footprints.index(buildings)
 	if tutorial_active:
 		atlas.point = selected
 		atlas.selection = selection
@@ -942,7 +950,7 @@ func _refresh() -> void:
 		overview.chinese = chinese
 		overview.redraw(world, selected, tribes, ui_snapshot.residents)
 	else:
-		world_atlas.redraw(world, ui_snapshot.residents, tribes)
+		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings)
 		world_atlas.set_selection_overlay(selected, selection)
 		if follow_id != 0 and selected != INVALID and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
 			world_atlas.focus_tile(selected, false)
@@ -967,6 +975,7 @@ func _update_readout() -> void:
 	state_label.text = "Tick %s   /   %s %d" % [ui_snapshot.tick, _tr("居民", "Residents"), ui_snapshot.residents.size()]
 	var tile: PackedInt32Array = world.tile_info(selected.x, selected.y) if selected != INVALID else PackedInt32Array()
 	var site := _selected_site_name() if tile.size() == 4 else ""
+	_update_footprint_overlay()
 	object_focus_button.visible = not tutorial_active and tile.size() == 4 and (tile[2] > 0 or not site.is_empty())
 	if tile.size() == 4:
 		var note := ""
@@ -999,7 +1008,29 @@ func _focus_selected_object() -> void:
 	world_atlas.focus_tile(tile, true, 6.8)
 	_update_readout()
 
+func _set_build_preview(rect: Rect2i, allowed: bool) -> void:
+	build_preview = rect
+	build_preview_valid = allowed
+	world_atlas.inspect_models = not (tribes_panel != null and tribes_panel.is_choosing_footprint())
+	_update_footprint_overlay()
+
+func _update_footprint_overlay() -> void:
+	if tutorial_active:
+		return
+	var item: Dictionary = occupied_buildings.get(selected, {})
+	var footprint: Rect2i = item.get("rect", Rect2i())
+	if full_map:
+		overview.set_footprints(buildings, footprint, build_preview, build_preview_valid)
+	else:
+		world_atlas.set_footprints(footprint, build_preview, build_preview_valid)
+
 func _selected_site_name() -> String:
+	var item: Dictionary = occupied_buildings.get(selected, {})
+	if not item.is_empty():
+		var rect: Rect2i = item.rect
+		var kind := Footprints.KINDS.find(str(item.kind))
+		var names: Array = TribePanel.BUILDINGS_ZH if chinese else TribePanel.BUILDINGS
+		return "#%d %s · %d×%d" % [int(item.tribe_id), names[kind], rect.size.x, rect.size.y]
 	for camp: Dictionary in ui_snapshot.get("tribes", []):
 		if Vector2i(int(camp.x), int(camp.y)) != selected:
 			continue
@@ -1026,10 +1057,12 @@ func _pick(pos: Vector2i) -> void:
 	selected = pos
 	follow_id = 0
 	if mode != Mode.EDITOR:
-		for person: Dictionary in ui_snapshot.residents:
-			if Vector2i(int(person.x), int(person.y)) == pos:
-				follow_id = int(person.id)
-				break
+		# A placement anchor or building inspection must not silently move with a resident.
+		if not occupied_buildings.has(pos) and not tribes_panel.is_choosing_footprint():
+			for person: Dictionary in ui_snapshot.residents:
+				if Vector2i(int(person.x), int(person.y)) == pos:
+					follow_id = int(person.id)
+					break
 		_update_pick_overlay(pos)
 		if follow_id != 0 or was_following:
 			_refresh()
@@ -1373,6 +1406,8 @@ func _smoke() -> void:
 		failure = await BiomeGenerationSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ObjectModelsSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await FootprintSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.exercise(self)
 	if failure.is_empty():

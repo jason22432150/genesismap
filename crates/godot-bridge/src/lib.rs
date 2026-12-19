@@ -517,6 +517,15 @@ fn operation(code: i64, value: i64, amount: i64) -> Result<EditOperation, &'stat
     }
 }
 
+fn building_kind(code: i64) -> Option<Building> {
+    match code {
+        0 => Some(Building::Settlement),
+        1 => Some(Building::Warehouse),
+        2 => Some(Building::Workshop),
+        _ => None,
+    }
+}
+
 fn outcome(result: Result<EditOutcome, String>) -> VarDictionary {
     let mut payload = VarDictionary::new();
     let mut chunks = Array::<Vector2i>::new();
@@ -799,15 +808,72 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn building_dimensions(&self, code: i64) -> Vector2i {
+        let Some(building) = building_kind(code) else {
+            return Vector2i::ZERO;
+        };
+        let (width, height) = building.footprint();
+        Vector2i::new(width as i32, height as i32)
+    }
+
+    #[func]
+    fn preview_tribe_build(&self, id: i64, code: i64, x: i64, y: i64) -> VarDictionary {
+        let mut preview = VarDictionary::new();
+        let answer = if !self.mode.allows(Capability::ManageTribes) {
+            Err("mode_denied".to_owned())
+        } else if let (Ok(tribe_id), Some(building), Ok(x), Ok(y)) =
+            (u64::try_from(id), building_kind(code), coord(x), coord(y))
+        {
+            self.sim
+                .check_build_at(tribe_id, building, x, y)
+                .map_err(|reason| {
+                    serde_json::to_value(reason)
+                        .ok()
+                        .and_then(|name| name.as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "invalid_placement".to_owned())
+                })
+        } else {
+            Err("footprint_outside".to_owned())
+        };
+        preview.set("size", self.building_dimensions(code));
+        match answer {
+            Ok(placement) => {
+                preview.set("ok", true);
+                preview.set("error", &GString::new());
+                preview.set("elevation", i64::from(placement.elevation));
+            }
+            Err(error) => {
+                preview.set("ok", false);
+                preview.set("error", &GString::from(&error));
+            }
+        }
+        preview
+    }
+
+    #[func]
+    fn queue_tribe_build_at(&mut self, id: i64, code: i64, x: i64, y: i64) -> bool {
+        let (Ok(tribe_id), Some(building), Ok(x), Ok(y)) =
+            (u64::try_from(id), building_kind(code), coord(x), coord(y))
+        else {
+            return false;
+        };
+        self.mode.allows(Capability::ManageTribes)
+            && self.sim.check_build_at(tribe_id, building, x, y).is_ok()
+            && self.submit_tribe(TribeAction::BuildAt {
+                tribe_id,
+                building,
+                x,
+                y,
+            })
+    }
+
+    #[func]
     fn queue_tribe_build(&mut self, id: i64, code: i64) -> bool {
         let Ok(tribe_id) = u64::try_from(id) else {
             return false;
         };
-        let building = match code {
-            0 => Building::Settlement,
-            1 => Building::Warehouse,
-            2 => Building::Workshop,
-            _ => return false,
+        let Some(building) = building_kind(code) else {
+            return false;
         };
         if tribe_id == 0 {
             return false;

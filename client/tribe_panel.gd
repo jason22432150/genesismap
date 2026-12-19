@@ -25,6 +25,8 @@ var harvest_resource: OptionButton
 var harvest_count: SpinBox
 var build_items: HBoxContainer
 var building: OptionButton
+var building_tip: Label
+var building_preview: Dictionary = {}
 var craft_items: HBoxContainer
 var craft_batches: SpinBox
 var trade_items: VBoxContainer
@@ -77,7 +79,17 @@ func setup(owner_app: Control) -> void:
 	harvest_resource = app._options(harvest_items, ["食物", "木材", "石材"] if app.chinese else ["Food", "Wood", "Stone"], "HarvestResource")
 	harvest_count = app._number(harvest_items, app._tr("數量", "Units"), 1, 12, 5, "HarvestAmount")
 	build_items = app._row(actions)
-	building = app._options(build_items, BUILDINGS_ZH if app.chinese else BUILDINGS, "Building")
+	var labels: Array[String] = []
+	var building_names := BUILDINGS_ZH if app.chinese else BUILDINGS
+	for i in building_names.size():
+		var extent: Vector2i = app.world.building_dimensions(i)
+		labels.append("%s · %d×%d" % [building_names[i], extent.x, extent.y])
+	building = app._options(build_items, labels, "Building")
+	building.item_selected.connect(func(_index: int) -> void: _action_controls())
+	building_tip = app._label("", 13, app.MUTED)
+	building_tip.name = "BuildFootprintHint"
+	building_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	actions.add_child(building_tip)
 	craft_items = app._row(actions)
 	craft_batches = app._number(craft_items, app._tr("批次", "Batches"), 1, 12, 1, "CraftBatches")
 	trade_items = VBoxContainer.new()
@@ -183,6 +195,9 @@ func _refresh() -> void:
 				trade_target.add_item(_name(other))
 	_action_controls()
 
+func is_choosing_footprint() -> bool:
+	return action != null and action.selected == Action.BUILD and tribe_id > 0 and app.mode == app.Mode.GOD and not app.tutorial_active
+
 func _action_controls() -> void:
 	var current := action.selected
 	harvest_items.visible = current == Action.HARVEST
@@ -191,6 +206,26 @@ func _action_controls() -> void:
 	trade_items.visible = current == Action.TRADE
 	policy_items.visible = current == Action.POLICY
 	request.disabled = tribe_id == 0 or (current == Action.HARVEST and app.selected.x < 0) or (current == Action.TRADE and trade_ids.is_empty())
+	var choose := is_choosing_footprint()
+	building_tip.visible = choose
+	building_preview = {}
+	if not choose:
+		app._set_build_preview(Rect2i(), false)
+		return
+	var tile: Vector2i = app.selected
+	var extent: Vector2i = app.world.building_dimensions(building.selected)
+	var instruction: String = app._tr("選建築的左上角（%d×%d 格）。", "Choose the upper-left tile (%d×%d).") % [extent.x, extent.y]
+	if tile.x < 0 or extent.x <= 0:
+		building_tip.text = instruction
+		request.disabled = true
+		app._set_build_preview(Rect2i(), false)
+		return
+	building_preview = app.world.preview_tribe_build(tribe_id, building.selected, tile.x, tile.y)
+	var allowed := bool(building_preview.get("ok", false))
+	var note: String = app._tr("可建造", "Ready to build") if allowed else _reason(str(building_preview.get("error", "")))
+	building_tip.text = "%s\n%d,%d · %s" % [instruction, tile.x, tile.y, note]
+	request.disabled = not allowed
+	app._set_build_preview(Rect2i(tile, extent), allowed)
 
 func _locate() -> void:
 	var camp := _current()
@@ -227,7 +262,13 @@ func _act() -> void:
 			if app.selected.x >= 0:
 				accepted = app.world.queue_tribe_harvest(tribe_id, app.selected.x, app.selected.y, harvest_resource.selected, int(harvest_count.value))
 		Action.BUILD:
-			accepted = app.world.queue_tribe_build(tribe_id, building.selected)
+			var tile: Vector2i = app.selected
+			var preview: Dictionary = app.world.preview_tribe_build(tribe_id, building.selected, tile.x, tile.y)
+			if not bool(preview.get("ok", false)):
+				app.message = app._tr("無法建造：%s", "Cannot build: %s") % _reason(str(preview.get("error", "")))
+				app._update_readout()
+				return
+			accepted = app.world.queue_tribe_build_at(tribe_id, building.selected, tile.x, tile.y)
 		Action.CRAFT:
 			accepted = app.world.queue_tribe_craft(tribe_id, int(craft_batches.value))
 		Action.TRADE:
@@ -237,7 +278,7 @@ func _act() -> void:
 			accepted = app.world.request_nation(tribe_id)
 		Action.POLICY:
 			accepted = app.world.set_tribe_policy(tribe_id, policy.selected)
-	_submit(accepted, ["harvested", "built", "crafted", "traded", "founded", "policy_changed"][action.selected])
+	_submit(accepted, ["harvested", "built_at", "crafted", "traded", "founded", "policy_changed"][action.selected])
 
 func _submit(accepted: bool, hint: String) -> void:
 	if not accepted:
@@ -264,7 +305,7 @@ func _submit(accepted: bool, hint: String) -> void:
 				var order: Dictionary = kind.event
 				if order.get("type") == "rejected":
 					var denied: Dictionary = order.action
-					var code: String = ["harvest", "build", "craft", "trade", "found_nation", "set_policy"][action.selected]
+					var code: String = ["harvest", "build_at", "craft", "trade", "found_nation", "set_policy"][action.selected]
 					if int(denied.get("tribe_id", denied.get("from", 0))) == tribe_id and denied.get("type") == code:
 						app.message = app._tr("部落指令遭拒：%s", "Tribal order denied: %s") % _reason(str(order.reason))
 						break
@@ -284,5 +325,13 @@ func _reason(raw: String) -> String:
 		"territory_conflict": "領地重疊", "wrong_location": "地塊不通行或不在工作範圍",
 		"inventory_full": "庫存容量不足", "unchanged_policy": "政策未變動",
 		"population_limit": "世界人口已達上限", "occupied_home": "出生點已有部落",
+		"footprint_outside": "建築會超出地圖",
+		"footprint_blocked": "占地包含水域或不通行地形",
+		"footprint_overlap": "占地與既有建築或營地重疊",
+		"footprint_deposit": "占地有資源，先採集或改選位置",
+		"footprint_unlevel": "占地高低差太大",
+		"footprint_out_of_reach": "占地離部落營地太遠",
+		"mode_denied": "請改用上帝模式",
+		"invalid_placement": "不是有效的建築位置",
 	}
 	return zh.get(raw, raw) if app.chinese else raw.replace("_", " ").capitalize()
