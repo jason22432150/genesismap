@@ -6,6 +6,7 @@ const ContinuousAtlasSmoke = preload("res://continuous_atlas_smoke.gd")
 const ResidentModelsSmoke = preload("res://resident_models_smoke.gd")
 const TileSelectionSmoke = preload("res://tile_selection_smoke.gd")
 const ContextSpawnSmoke = preload("res://context_spawn_smoke.gd")
+const BiomeGenerationSmoke = preload("res://biome_generation_smoke.gd")
 const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
@@ -1333,6 +1334,8 @@ func _smoke() -> void:
 		failure = await TileSelectionSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ContextSpawnSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await BiomeGenerationSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.exercise(self)
 	if failure.is_empty():

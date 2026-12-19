@@ -204,7 +204,8 @@ def main():
             "- 按「查看細節」後，用滾輪拉近居民；或從左側「居民追蹤」選一位，直接拉近到對方。\n"
             "- 四種族近看有不同輪廓，遠看是簡化標記；金色環標出目前追蹤的居民。\n"
             "- 想新增角色：切「上帝模式」，在陸地按一下右鍵，選「新增角色」再選種族。"
-            "3D 按住右鍵拖曳仍是平移。\n",
+            "3D 按住右鍵拖曳仍是平移。\n\n"
+            "新生成的地圖預設使用較大片的連續地形；舊存檔地形不會被改寫。\n",
             encoding="utf-8",
         )
         save_env = safe_env(tmp / "saves")
@@ -240,7 +241,7 @@ def main():
               ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK",
                "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
                "GENESIS_RESIDENT_MODELS_UI_OK", "GENESIS_TILE_SELECTION_UI_OK",
-               "GENESIS_CONTEXT_SPAWN_UI_OK"])
+               "GENESIS_CONTEXT_SPAWN_UI_OK", "GENESIS_BIOME_GENERATION_UI_OK"])
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )
