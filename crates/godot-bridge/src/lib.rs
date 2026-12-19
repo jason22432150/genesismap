@@ -1,11 +1,12 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
 use genesis_core::{
-    Command, Deposit, EditArea, EditOperation, EditOutcome, MapEdit, Rect, Resource, Simulation,
-    Snapshot, Species, Terrain, Tile, CHUNK_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT,
-    MAX_ELEVATION, MIN_ELEVATION,
+    Capability, Command, Deposit, EditArea, EditOperation, EditOutcome, Event, MapEdit, Rect,
+    Resource, Role, Simulation, Snapshot, Species, Terrain, Tile, CHUNK_SIDE, MAX_BRUSH_RADIUS,
+    MAX_DEPOSIT_AMOUNT, MAX_ELEVATION, MIN_ELEVATION,
 };
 use genesis_storage::Slot;
 use godot::prelude::*;
+use std::collections::VecDeque;
 
 struct GenesisExtension;
 
@@ -17,6 +18,8 @@ unsafe impl ExtensionLibrary for GenesisExtension {}
 #[class(base=RefCounted)]
 struct GenesisWorld {
     sim: Simulation,
+    mode: Role,
+    recent: VecDeque<Event>,
     base: Base<RefCounted>,
 }
 
@@ -25,9 +28,63 @@ impl IRefCounted for GenesisWorld {
     fn init(base: Base<RefCounted>) -> Self {
         Self {
             sim: Simulation::new(0),
+            mode: Role::Editor,
+            recent: VecDeque::new(),
             base,
         }
     }
+}
+
+const MAX_ADVANCE: i64 = 100;
+const RECENT_EVENTS: usize = 32;
+
+fn species(code: i64) -> Option<Species> {
+    [Species::Human, Species::Elf, Species::Dwarf, Species::Orc]
+        .get(usize::try_from(code).ok()?)
+        .copied()
+}
+
+fn survival_demo() -> Option<Simulation> {
+    let mut sim = Simulation::with_dimensions(42, 64, 64).ok()?;
+    let patch = EditArea::Rectangle(Rect {
+        x0: 2,
+        y0: 2,
+        x1: 15,
+        y1: 15,
+    });
+    for operation in [
+        EditOperation::SetTerrain(Terrain::Grassland),
+        EditOperation::SetElevation(1),
+    ] {
+        sim.edit(MapEdit {
+            area: patch,
+            operation,
+        })
+        .ok()?;
+    }
+    for (x, y) in [(5, 6), (6, 11), (12, 6), (11, 12)] {
+        sim.edit(MapEdit {
+            area: EditArea::Brush { x, y, radius: 0 },
+            operation: EditOperation::SetDeposit(Some(Deposit {
+                resource: Resource::Food,
+                amount: 400,
+            })),
+        })
+        .ok()?;
+    }
+    for (species, x, y) in [
+        (Species::Human, 7, 7),
+        (Species::Elf, 8, 7),
+        (Species::Dwarf, 7, 8),
+        (Species::Orc, 8, 8),
+    ] {
+        sim.queue(Command::SpawnAt { species, x, y }).ok()?;
+    }
+    sim.step();
+    if sim.population() != 4 {
+        return None;
+    }
+    Simulation::restore(sim.snapshot()).ok()
 }
 
 const PALETTE: [Terrain; 7] = [
@@ -172,11 +229,29 @@ impl GenesisWorld {
         area: Result<EditArea, &'static str>,
         operation: Result<EditOperation, &'static str>,
     ) -> VarDictionary {
+        if !self.mode.allows(Capability::EditMap) {
+            return outcome(Err("map editing requires Editor mode".into()));
+        }
         let result = area
             .and_then(|area| operation.map(|operation| MapEdit { area, operation }))
             .map_err(str::to_owned)
             .and_then(|edit| self.sim.edit(edit).map_err(|err| err.to_string()));
         outcome(result)
+    }
+    fn replace_world(&mut self, sim: Simulation) {
+        self.sim = sim;
+        self.recent.clear();
+    }
+
+    fn advance_one(&mut self) -> usize {
+        let events = self.sim.step();
+        let n = events.len();
+        self.recent
+            .extend(events.into_iter().skip(n.saturating_sub(RECENT_EVENTS)));
+        while self.recent.len() > RECENT_EVENTS {
+            self.recent.pop_front();
+        }
+        n
     }
 }
 
@@ -184,15 +259,21 @@ impl GenesisWorld {
 impl GenesisWorld {
     #[func]
     fn begin_world(&mut self, seed: i64) -> bool {
+        if !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
         let Ok(seed) = u64::try_from(seed) else {
             return false;
         };
-        self.sim = Simulation::new(seed);
+        self.replace_world(Simulation::new(seed));
         true
     }
 
     #[func]
     fn begin_world_sized(&mut self, seed: i64, width: i64, height: i64) -> bool {
+        if !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
         let (Ok(seed), Ok(width), Ok(height)) = (
             u64::try_from(seed),
             u32::try_from(width),
@@ -203,8 +284,38 @@ impl GenesisWorld {
         let Ok(sim) = Simulation::with_dimensions(seed, width, height) else {
             return false;
         };
-        self.sim = sim;
+        self.replace_world(sim);
         true
+    }
+
+    #[func]
+    fn begin_survival_demo(&mut self) -> bool {
+        if !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let Some(sim) = survival_demo() else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn set_player_mode(&mut self, mode: i64) -> bool {
+        self.mode = match mode {
+            0 => Role::Observer,
+            1 => Role::Editor,
+            2 => Role::God,
+            _ => return false,
+        };
+        true
+    }
+
+    #[func]
+    fn last_events_json(&self) -> GString {
+        serde_json::to_string(&self.recent)
+            .map(|s| GString::from(s.as_str()))
+            .unwrap_or_default()
     }
 
     #[func]
@@ -219,12 +330,24 @@ impl GenesisWorld {
 
     #[func]
     fn view_json(&self) -> GString {
+        let residents: Vec<_> = self
+            .sim
+            .residents()
+            .into_iter()
+            .map(|r| {
+                serde_json::json!({
+                    "id":r.id, "species":r.species, "x":r.x, "y":r.y,
+                    "age_ticks":r.age_ticks, "hunger":r.hunger, "energy":r.energy,
+                    "health":r.health, "activity":r.activity,
+                })
+            })
+            .collect();
         let view = serde_json::json!({
             "seed": self.sim.seed().to_string(),
             "tick": self.sim.tick().to_string(),
             "width": self.sim.width(),
             "height": self.sim.height(),
-            "residents": self.sim.residents(),
+            "residents": residents,
         });
         GString::from(view.to_string().as_str())
     }
@@ -358,11 +481,17 @@ impl GenesisWorld {
 
     #[func]
     fn undo_edit(&mut self) -> VarDictionary {
+        if !self.mode.allows(Capability::EditMap) {
+            return outcome(Err("map editing requires Editor mode".into()));
+        }
         outcome(self.sim.undo().map_err(|err| err.to_string()))
     }
 
     #[func]
     fn redo_edit(&mut self) -> VarDictionary {
+        if !self.mode.allows(Capability::EditMap) {
+            return outcome(Err("map editing requires Editor mode".into()));
+        }
         outcome(self.sim.redo().map_err(|err| err.to_string()))
     }
 
@@ -375,19 +504,55 @@ impl GenesisWorld {
 
     #[func]
     fn advance(&mut self) -> i64 {
-        self.sim.step().len() as i64
+        if !self.mode.allows(Capability::ControlTime) {
+            return 0;
+        }
+        self.advance_one() as i64
     }
 
     #[func]
-    fn queue_resident(&mut self, species: i64) -> bool {
-        let species = match species {
-            0 => Species::Human,
-            1 => Species::Elf,
-            2 => Species::Dwarf,
-            3 => Species::Orc,
-            _ => return false,
+    fn advance_ticks(&mut self, requested: i64) -> i64 {
+        if !self.mode.allows(Capability::ControlTime) || !(1..=MAX_ADVANCE).contains(&requested) {
+            return 0;
+        }
+        let mut done = 0;
+        for _ in 0..requested {
+            if self.sim.tick() == u64::MAX {
+                break;
+            }
+            self.advance_one();
+            done += 1;
+        }
+        done
+    }
+
+    #[func]
+    fn queue_resident(&mut self, code: i64) -> bool {
+        if !self.mode.allows(Capability::SpawnResidents) {
+            return false;
+        }
+        let Some(species) = species(code) else {
+            return false;
         };
         self.sim.queue(Command::Spawn { species }).is_ok()
+    }
+
+    #[func]
+    fn queue_resident_at(&mut self, code: i64, x: i64, y: i64) -> bool {
+        if !self.mode.allows(Capability::SpawnResidents) {
+            return false;
+        }
+        let (Some(species), Ok(x), Ok(y)) = (species(code), coord(x), coord(y)) else {
+            return false;
+        };
+        if !self
+            .sim
+            .terrain_at(x, y)
+            .is_some_and(|terrain| terrain != Terrain::River)
+        {
+            return false;
+        }
+        self.sim.queue(Command::SpawnAt { species, x, y }).is_ok()
     }
 
     #[func]
@@ -401,21 +566,6 @@ impl GenesisWorld {
             .map_or(-1, |i| i as i32)
     }
 
-    #[func]
-    fn queue_paint(&mut self, x: i64, y: i64, terrain: i64) -> bool {
-        let (Ok(x), Ok(y), Ok(i)) = (u32::try_from(x), u32::try_from(y), usize::try_from(terrain))
-        else {
-            return false;
-        };
-        let Some(t) = PALETTE.get(i) else {
-            return false;
-        };
-        if self.sim.terrain_at(x, y).is_none() {
-            return false;
-        }
-        self.sim.queue(Command::Paint { x, y, terrain: *t }).is_ok()
-    }
-
     /// The trusted local client supplies a fixed app-private save path, never AI input.
     #[func]
     fn write_save(&self, path: GString) -> GString {
@@ -427,6 +577,9 @@ impl GenesisWorld {
 
     #[func]
     fn read_save(&mut self, path: GString, previous: bool) -> GString {
+        if !self.mode.allows(Capability::LoadWorld) {
+            return GString::from("mode does not allow world loading");
+        }
         let slot = if previous {
             Slot::Previous
         } else {
@@ -438,7 +591,7 @@ impl GenesisWorld {
             .and_then(Simulation::restore);
         match result {
             Ok(sim) => {
-                self.sim = sim;
+                self.replace_world(sim);
                 GString::default()
             }
             Err(err) => GString::from(err.as_str()),

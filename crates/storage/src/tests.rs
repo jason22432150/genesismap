@@ -139,7 +139,7 @@ fn restores_actual_core_snapshot() {
 }
 
 #[test]
-fn v1_sqlite_generation_is_readable_after_v2_map_edit_and_save() {
+fn v1_sqlite_generation_is_readable_after_current_map_edit_and_save() {
     use genesis_core::{
         Deposit, EditArea, EditOperation, MapEdit, Resource, Simulation, Snapshot, Terrain,
     };
@@ -182,7 +182,7 @@ fn v1_sqlite_generation_is_readable_after_v2_map_edit_and_save() {
     })
     .unwrap();
     let current = sim.snapshot();
-    assert_eq!(current.version, 2);
+    assert_eq!(current.version, genesis_core::SNAPSHOT_VERSION);
     save(&path, &serde_json::to_string(&current).unwrap()).unwrap();
     let restored = reopen(Slot::Current);
     assert_eq!(restored.snapshot(), current);
@@ -193,4 +193,31 @@ fn v1_sqlite_generation_is_readable_after_v2_map_edit_and_save() {
     );
     assert_eq!(load(&path, Slot::Previous).unwrap(), v1);
     assert_eq!(reopen(Slot::Previous).tile_at(0, 0), Some(original));
+}
+
+#[test]
+fn v2_sqlite_lifecycle_migration_keeps_previous_generation() {
+    use genesis_core::{Simulation, Snapshot};
+    let v2 = r#"{
+        "version": 2, "seed": 42, "tick": 25, "rng_state": 19, "width": 32, "height": 32,
+        "entities": [{"id":1,"species":"dwarf","x":1,"y":1}], "edits":[], "pending":[]
+    }"#;
+    let root = tempdir().unwrap();
+    let path = root.path().join("legacy-editor.sqlite");
+    save(&path, v2).unwrap();
+    let mut world = Simulation::restore(
+        serde_json::from_str::<Snapshot>(&load(&path, Slot::Current).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(world.residents()[0].age_ticks, 0);
+    assert_eq!(world.residents()[0].health, 100);
+    world.step();
+    let current = serde_json::to_string(&world.snapshot()).unwrap();
+    save(&path, &current).unwrap();
+    assert_eq!(load(&path, Slot::Previous).unwrap(), v2);
+    let reopened = Simulation::restore(
+        serde_json::from_str::<Snapshot>(&load(&path, Slot::Current).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reopened.snapshot(), world.snapshot());
 }

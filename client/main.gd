@@ -13,6 +13,9 @@ const SPECIES := ["Human", "Elf", "Dwarf", "Orc"]
 const SPECIES_ZH := ["人類", "精靈", "矮人", "獸人"]
 const MINT := Color("#a6d5b3")
 const MUTED := Color("#adc2b6")
+enum Mode { OBSERVER, EDITOR, GOD }
+const SPEEDS := [1, 2, 4, 8]
+const BASE_SECONDS := 0.1
 enum Tool { INSPECT, SELECT, PAINT, FILL, RAISE, LOWER, HEIGHT, SMOOTH, DEPOSIT }
 const INVALID := Vector2i(-1, -1)
 
@@ -21,6 +24,21 @@ var chinese := true
 var atlas: AtlasView
 var sidebar: VBoxContainer
 var controls: VBoxContainer
+var editor_panel: VBoxContainer
+var god_panel: HBoxContainer
+var time_panel: HBoxContainer
+var mode_select: OptionButton
+var speed_select: OptionButton
+var resident_select: OptionButton
+var resident_details: Label
+var run_button: Button
+var step_button: Button
+var timeline: Timer
+var mode := Mode.OBSERVER
+var paused := true
+var speed_index := 0
+var follow_id := 0
+var resident_ids: Array[int] = []
 var terrain_row: HBoxContainer
 var brush_row: HBoxContainer
 var height_row: HBoxContainer
@@ -60,7 +78,14 @@ func _ready() -> void:
 		return
 	world = ClassDB.instantiate("GenesisWorld")
 	world.begin_world(42)
+	world.set_player_mode(mode)
+	timeline = Timer.new()
+	timeline.wait_time = BASE_SECONDS
+	timeline.timeout.connect(_run_tick)
+	add_child(timeline)
 	_make_layout()
+	message = _tr("選擇「地圖編輯」後可開啟生存示範，也可直接讀取存檔。",
+		"Select Map editor to load the survival demo, or open a saved world.")
 	_refresh()
 	_sync_world_fields()
 	if "--genesis-smoke" in OS.get_cmdline_user_args():
@@ -180,11 +205,40 @@ func _build_sidebar() -> void:
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	brand.add_child(label)
 	brand.add_child(_button(_tr("English", "繁體中文"), _toggle_language, "Language"))
-	_section(_tr("01   地圖工具", "01   MAP TOOLS"))
-	tool_select = _options(sidebar, TOOL_ZH if chinese else TOOLS, "Tool")
+	_section(_tr("01   模式與時間", "01   MODE AND TIME"))
+	var mode_names := ["觀察者", "地圖編輯", "上帝模式"] if chinese else ["Observer", "Map editor", "God mode"]
+	mode_select = _options(sidebar, mode_names, "Mode")
+	mode_select.select(mode)
+	mode_select.item_selected.connect(_set_mode)
+	time_panel = _row(sidebar)
+	run_button = _button("", _toggle_run, "RunPause")
+	time_panel.add_child(run_button)
+	step_button = _button(_tr("步進", "Step"), _step, "Step")
+	time_panel.add_child(step_button)
+	speed_select = _options(time_panel, ["1×", "2×", "4×", "8×"], "Speed")
+	speed_select.select(speed_index)
+	speed_select.item_selected.connect(func(next: int) -> void: speed_index = next)
+	var probe := HBoxContainer.new()
+	probe.name = "GodActions"
+	god_panel = probe
+	sidebar.add_child(probe)
+	species_select = _options(probe, SPECIES_ZH if chinese else SPECIES, "Species")
+	probe.add_child(_button(_tr("新增居民", "Spawn"), _spawn, "Spawn"))
+	_section(_tr("02   居民追蹤", "02   FOLLOW RESIDENT"))
+	resident_select = _options(sidebar, [_tr("不追蹤", "No follow")], "Follow")
+	resident_select.item_selected.connect(_follow_choice)
+	resident_details = _label("", 13, MUTED)
+	resident_details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sidebar.add_child(resident_details)
+	resident_ids.clear()
+	editor_panel = VBoxContainer.new()
+	sidebar.add_child(editor_panel)
+	editor_panel.add_child(HSeparator.new())
+	editor_panel.add_child(_label(_tr("03   地圖工具", "03   MAP TOOLS"), 12, MINT))
+	tool_select = _options(editor_panel, TOOL_ZH if chinese else TOOLS, "Tool")
 	tool_select.item_selected.connect(_update_tool)
 	controls = VBoxContainer.new()
-	sidebar.add_child(controls)
+	editor_panel.add_child(controls)
 	terrain_row = _row(controls)
 	terrain_row.add_child(_label(_tr("地形", "Terrain"), 14, MUTED))
 	terrain_select = _options(terrain_row, TERRAIN_ZH if chinese else TERRAINS, "Terrain")
@@ -200,14 +254,14 @@ func _build_sidebar() -> void:
 	quantity_row = _row(controls)
 	amount_input = _number(quantity_row, _tr("存量", "Amount"), 1, 1000, 100, "Amount")
 	density_input = _number(quantity_row, _tr("密度%", "Density%"), 0, 100, 100, "Density")
-	var actions := _row(sidebar)
+	var actions := _row(editor_panel)
 	apply_button = _button(_tr("套用至選取區", "Apply to selection"), _apply_selection, "ApplySelection")
 	actions.add_child(apply_button)
 	actions.add_child(_button(_tr("清除選取", "Clear selection"), _clear_selection, "ClearSelection"))
-	var history := _row(sidebar)
+	var history := _row(editor_panel)
 	history.add_child(_button(_tr("復原", "Undo"), _undo, "Undo"))
 	history.add_child(_button(_tr("重做", "Redo"), _redo, "Redo"))
-	_section(_tr("02   投影與移動", "02   CAMERA"))
+	_section(_tr("04   投影與移動", "04   CAMERA"))
 	var nav := _row(sidebar)
 	for pair in [["←", Vector2i.LEFT], ["↑", Vector2i.UP], ["↓", Vector2i.DOWN], ["→", Vector2i.RIGHT]]:
 		nav.add_child(_button(pair[0], _pan.bind(pair[1])))
@@ -223,7 +277,7 @@ func _build_sidebar() -> void:
 		atlas.show_grid = show_lines
 		atlas.redraw_overlay())
 	lens.add_child(grid)
-	_section(_tr("03   世界與存檔", "03   WORLD AND ARCHIVE"))
+	_section(_tr("05   世界與存檔", "05   WORLD AND ARCHIVE"))
 	state_label = _label("", 15)
 	sidebar.add_child(state_label)
 	var seed_row := _row(sidebar)
@@ -236,16 +290,17 @@ func _build_sidebar() -> void:
 	var size_row := _row(sidebar)
 	width_input = _number(size_row, _tr("寬", "W"), 1, 4096, 512, "WorldWidth")
 	height_input = _number(size_row, _tr("高", "H"), 1, 4096, 512, "WorldHeight")
-	sidebar.add_child(_button(_tr("依種子建立新世界", "Generate new world"), _reset, "Generate"))
+	var generate := _button(_tr("依種子建立新世界", "Generate new world"), _reset, "Generate")
+	generate.disabled = mode == Mode.OBSERVER
+	sidebar.add_child(generate)
+	var demo := _button(_tr("開啟生存示範", "Load survival demo"), _start_demo, "SurvivalDemo")
+	demo.tooltip_text = _tr("建立有居民和有限資源的新世界，不覆寫存檔。", "Create a new world with residents and finite resources, without overwriting saves.")
+	sidebar.add_child(demo)
 	var slots := _row(sidebar)
 	slots.add_child(_button(_tr("儲存", "Save"), _save, "Save"))
 	slots.add_child(_button(_tr("讀取", "Load"), _load_save.bind(false), "Load"))
 	slots.add_child(_button(_tr("上一份存檔", "Previous save"), _load_save.bind(true), "Previous"))
-	_section(_tr("04   基礎模擬測試", "04   SIMULATION PROBE"))
-	var sim := _row(sidebar)
-	sim.add_child(_button(_tr("步進", "Step"), _step))
-	species_select = _options(sim, SPECIES_ZH if chinese else SPECIES, "Species")
-	sim.add_child(_button(_tr("新增", "Spawn"), _spawn))
+	_update_mode_controls()
 	_update_tool(tool_select.selected)
 
 func _toggle_language() -> void:
@@ -269,6 +324,57 @@ func _toggle_language() -> void:
 	_update_tool(tool_select.selected)
 	_refresh()
 
+func _set_mode(next: int) -> void:
+	if not world.set_player_mode(next):
+		mode_select.select(mode)
+		return
+	mode = next
+	mode_select.select(mode)
+	if mode == Mode.EDITOR:
+		_set_paused(true)
+		follow_id = 0
+	else:
+		_clear_selection()
+	drag_start = INVALID
+	_update_mode_controls()
+	message = _tr("地圖編輯時會暫停模擬。", "Map editing pauses simulation.") if mode == Mode.EDITOR else ""
+	_refresh()
+
+func _update_mode_controls() -> void:
+	var editor := mode == Mode.EDITOR
+	editor_panel.visible = editor
+	god_panel.visible = mode == Mode.GOD
+	run_button.disabled = editor
+	step_button.disabled = editor or not paused
+	speed_select.disabled = editor
+	run_button.text = _tr("執行", "Run") if paused else _tr("暫停", "Pause")
+	var generate: Button = sidebar.get_node_or_null("Generate")
+	if generate != null:
+		generate.disabled = mode == Mode.OBSERVER or not paused
+	var demo: Button = sidebar.get_node_or_null("SurvivalDemo")
+	if demo != null:
+		demo.disabled = mode == Mode.OBSERVER or not paused
+
+func _set_paused(value: bool) -> void:
+	paused = value
+	if paused:
+		timeline.stop()
+	else:
+		timeline.start()
+	_update_mode_controls()
+
+func _toggle_run() -> void:
+	if mode != Mode.EDITOR:
+		_set_paused(not paused)
+
+func _run_tick() -> void:
+	if paused or mode == Mode.EDITOR:
+		return
+	if world.advance_ticks(SPEEDS[speed_index]) <= 0:
+		_set_paused(true)
+		message = _tr("無法繼續步進。", "Could not advance the simulation.")
+	_refresh()
+
 func _update_tool(index: int) -> void:
 	terrain_row.visible = index == Tool.PAINT or index == Tool.FILL
 	resource_row.visible = index == Tool.DEPOSIT
@@ -290,6 +396,7 @@ func _region_limit() -> Vector2i:
 	return (dimensions - Vector2i.ONE * EDGE).max(Vector2i.ZERO)
 
 func _pan(direction: Vector2i) -> void:
+	follow_id = 0
 	region = (region + EDGE * direction).clamp(Vector2i.ZERO, _region_limit())
 	_refresh()
 
@@ -298,6 +405,8 @@ func _rotate() -> void:
 	_update_readout()
 
 func _reset() -> void:
+	if mode == Mode.OBSERVER or not paused:
+		return
 	var raw := seed_input.text.strip_edges()
 	var seed := raw.to_int()
 	if not raw.is_valid_int() or seed < 0 or raw != str(seed):
@@ -313,7 +422,21 @@ func _reset() -> void:
 	message = _tr("已建立世界。既有存檔不受影響。", "New world. Existing saves are unchanged.")
 	_update_readout()
 
+func _start_demo() -> void:
+	if mode == Mode.OBSERVER or not paused or not world.begin_survival_demo():
+		return
+	_set_mode(Mode.OBSERVER)
+	_after_world_change()
+	message = _tr("已開啟生存示範。選擇居民後按執行，觀察採集、進食與休息。",
+		"Survival demo loaded. Follow a resident and press Run to watch gathering, eating, and resting.")
+	_update_readout()
+
 func _after_world_change() -> void:
+	_set_paused(true)
+	resident_ids.clear()
+	resident_select.clear()
+	resident_select.add_item(_tr("不追蹤", "No follow"))
+	follow_id = 0
 	selected = INVALID
 	selection = Rect2i()
 	drag_start = INVALID
@@ -323,27 +446,93 @@ func _after_world_change() -> void:
 	_sync_world_fields()
 
 func _step() -> void:
-	world.advance()
+	if mode == Mode.EDITOR or not paused:
+		return
+	world.advance_ticks(1)
 	_refresh()
 
 func _spawn() -> void:
-	var previous_count: int = ui_snapshot.residents.size()
-	if not world.queue_resident(species_select.selected):
-		message = _tr("核心未接受指令。", "Command not accepted.")
+	if mode != Mode.GOD:
+		return
+	if ui_snapshot.residents.size() >= 1000:
+		message = _tr("居民已達 1,000 人上限。", "Population limit reached (1,000).")
 		_update_readout()
 		return
-	_step()
-	if ui_snapshot.residents.size() > previous_count:
-		var resident: Dictionary = ui_snapshot.residents.back()
-		selected = Vector2i(int(resident.x), int(resident.y))
-		region = (selected - Vector2i.ONE * (EDGE >> 1)).clamp(Vector2i.ZERO, _region_limit())
-		message = _tr("已移至新居民的位置。", "Centered on new resident.")
+	var accepted: bool
+	if selected == INVALID:
+		accepted = world.queue_resident(species_select.selected)
 	else:
-		message = _tr("核心拒絕新增居民。", "Spawn rejected by core.")
+		accepted = world.queue_resident_at(species_select.selected, selected.x, selected.y)
+	if not accepted:
+		message = _tr("無法放置居民。請選擇可站立地塊，或等待人口未滿。", "Spawn rejected. Choose a passable tile or check the population limit.")
+		_update_readout()
+		return
+	if not paused:
+		message = _tr("新增指令將於下一 Tick 處理。", "Spawn queued for the next tick.")
+		_update_readout()
+		return
+	var tick := int(ui_snapshot.tick) + 1
+	world.advance_ticks(1)
+	var recent: Array = JSON.parse_string(world.last_events_json())
+	for event: Dictionary in recent:
+		if int(event.tick) == tick and event.kind.get("type") == "spawned":
+			follow_id = int(event.kind.id)
+			message = _tr("已新增居民。", "Resident spawned.")
+			_refresh()
+			return
+	message = _tr("已處理新增指令，請查看居民清單。", "Spawn command processed; check the resident list.")
 	_refresh()
+
+func _follow_choice(index: int) -> void:
+	follow_id = resident_ids[index - 1] if index > 0 and index <= resident_ids.size() else 0
+	_refresh()
+
+func _refresh_people() -> void:
+	var ids: Array[int] = []
+	var followed := {}
+	for person: Dictionary in ui_snapshot.residents:
+		var id := int(person.id)
+		ids.append(id)
+		if id == follow_id:
+			followed = person
+	if ids != resident_ids:
+		resident_ids = ids
+		resident_select.clear()
+		resident_select.add_item(_tr("不追蹤", "No follow"))
+		for person: Dictionary in ui_snapshot.residents:
+			resident_select.add_item("#%d · %s" % [int(person.id), _species_name(str(person.species))])
+	if followed.is_empty():
+		if follow_id != 0:
+			message = _tr("追蹤對象已離開世界。", "That resident is no longer in this world.")
+		follow_id = 0
+		resident_select.select(0)
+		resident_details.text = _tr("在地圖點選有居民的格子，或從清單選取。", "Click an occupied tile or choose an ID from the list.")
+	else:
+		resident_select.select(resident_ids.find(follow_id) + 1)
+		var p := Vector2i(int(followed.x), int(followed.y))
+		selected = p
+		region = (p - Vector2i.ONE * (EDGE >> 1)).clamp(Vector2i.ZERO, _region_limit())
+		var format := _tr("#%d %s · %d,%d · %s\n年齡 %d Tick｜飢餓 %d／100\n體力 %d／100｜生命 %d／100",
+			"#%d %s · %d,%d · %s\nAge %d ticks | Hunger %d/100\nEnergy %d/100 | Health %d/100")
+		resident_details.text = format % [follow_id, _species_name(str(followed.species)), p.x, p.y,
+			_activity_name(str(followed.get("activity","idle"))), followed.age_ticks, followed.hunger,
+			followed.energy, followed.health]
+	atlas.focused_id = follow_id
+
+func _activity_name(raw: String) -> String:
+	var keys := ["idle", "exploring", "seeking_food", "gathering", "eating", "resting", "working"]
+	var zh := ["待命", "探索", "找食物", "採集", "進食", "休息", "工作"]
+	var en := ["Idle", "Exploring", "Seeking food", "Gathering", "Eating", "Resting", "Working"]
+	var i := keys.find(raw)
+	return (zh if chinese else en)[i] if i >= 0 else raw
+
+func _species_name(raw: String) -> String:
+	var i := SPECIES.find(raw.capitalize())
+	return (SPECIES_ZH if chinese else SPECIES)[i] if i >= 0 else raw
 
 func _refresh() -> void:
 	ui_snapshot = JSON.parse_string(world.view_json())
+	_refresh_people()
 	region = region.clamp(Vector2i.ZERO, _region_limit())
 	atlas.point = selected
 	atlas.selection = selection
@@ -375,6 +564,14 @@ func _pick(pos: Vector2i) -> void:
 	if pos == INVALID:
 		return
 	selected = pos
+	follow_id = 0
+	if mode != Mode.EDITOR:
+		for person: Dictionary in ui_snapshot.residents:
+			if Vector2i(int(person.x), int(person.y)) == pos:
+				follow_id = int(person.id)
+				break
+		_refresh()
+		return
 	match tool_select.selected:
 		Tool.SELECT:
 			drag_start = pos
@@ -414,10 +611,12 @@ func _apply_selection() -> void:
 		_apply(selection.position, true)
 
 func _apply(pos: Vector2i, rect: bool) -> void:
-	var mode := tool_select.selected
+	if mode != Mode.EDITOR:
+		return
+	var tool := tool_select.selected
 	var operation := 0
 	var value := 0
-	match mode:
+	match tool:
 		Tool.PAINT, Tool.FILL:
 			value = terrain_select.selected
 		Tool.HEIGHT:
@@ -425,7 +624,7 @@ func _apply(pos: Vector2i, rect: bool) -> void:
 			value = int(elevation_input.value)
 		Tool.RAISE, Tool.LOWER:
 			operation = 2
-			value = 1 if mode == Tool.RAISE else -1
+			value = 1 if tool == Tool.RAISE else -1
 		Tool.SMOOTH:
 			operation = 3
 		Tool.DEPOSIT:
@@ -436,12 +635,12 @@ func _apply(pos: Vector2i, rect: bool) -> void:
 	var b := selection.end - Vector2i.ONE
 	var radius := int(radius_input.value)
 	var result: Dictionary
-	if mode == Tool.FILL:
+	if tool == Tool.FILL:
 		if not selection.has_area():
 			a = Vector2i.ZERO
 			b = world.map_size() - Vector2i.ONE
 		result = world.edit_flood(pos.x, pos.y, a.x, a.y, b.x, b.y, operation, value, 0)
-	elif mode == Tool.DEPOSIT and resource_select.selected > 0:
+	elif tool == Tool.DEPOSIT and resource_select.selected > 0:
 		var resource := resource_select.selected
 		var amount := int(amount_input.value)
 		var density := int(density_input.value)
@@ -463,13 +662,15 @@ func _report_edit(result: Dictionary) -> void:
 	_refresh()
 
 func _undo() -> void:
-	_report_edit(world.undo_edit())
+	if mode == Mode.EDITOR:
+		_report_edit(world.undo_edit())
 
 func _redo() -> void:
-	_report_edit(world.redo_edit())
+	if mode == Mode.EDITOR:
+		_report_edit(world.redo_edit())
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if world != null and event is InputEventKey and event.pressed and not event.echo and event.is_command_or_control_pressed():
+	if world != null and mode == Mode.EDITOR and event is InputEventKey and event.pressed and not event.echo and event.is_command_or_control_pressed():
 		if event.keycode == KEY_Z:
 			if event.shift_pressed:
 				_redo()
@@ -490,6 +691,7 @@ func _save() -> void:
 func _load_save(previous: bool) -> void:
 	var error: String = world.read_save(_save_path(), previous)
 	if error.is_empty():
+		world.set_player_mode(mode)
 		_after_world_change()
 		message = _tr("已載入存檔。編輯歷史已重置。", "Loaded. Edit history was reset.")
 	else:
@@ -503,6 +705,8 @@ func _smoke() -> void:
 	await get_tree().process_frame
 	archive_override = ProjectSettings.globalize_path("user://smoke-%s-%s.sqlite3" % [OS.get_process_id(), Time.get_ticks_usec()])
 	var failure: String = await Smoke.exercise(self)
+	if failure.is_empty():
+		failure = await Smoke.survival(self)
 	for suffix in ["", "-wal", "-shm", "-journal"]:
 		if FileAccess.file_exists(archive_override + suffix):
 			DirAccess.remove_absolute(archive_override + suffix)

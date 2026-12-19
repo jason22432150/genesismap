@@ -163,6 +163,43 @@ impl Map {
         })
     }
 
+    pub(crate) fn passable(&self, x: u32, y: u32) -> bool {
+        self.tile(x, y)
+            .is_some_and(|tile| tile.terrain != Terrain::River)
+    }
+
+    pub(crate) fn food_at(&self, x: u32, y: u32) -> u16 {
+        self.tile(x, y)
+            .and_then(|tile| tile.deposit)
+            .filter(|deposit| deposit.resource == Resource::Food)
+            .map_or(0, |deposit| deposit.amount)
+    }
+
+    /// A simulation gather is not an editor action. Old edit diffs contain
+    /// complete tile states, so allowing them after depletion could duplicate
+    /// harvested resources. Separate playback from authoring by discarding
+    /// the old edit session only on a successful gather.
+    pub(crate) fn take_food(&mut self, x: u32, y: u32, requested: u16) -> u16 {
+        let Some(mut tile) = self.tile(x, y) else {
+            return 0;
+        };
+        let Some(mut food) = tile
+            .deposit
+            .filter(|deposit| deposit.resource == Resource::Food)
+        else {
+            return 0;
+        };
+        let taken = requested.min(food.amount);
+        if taken == 0 {
+            return 0;
+        }
+        food.amount -= taken;
+        tile.deposit = (food.amount != 0).then_some(food);
+        self.put(x, y, tile);
+        self.history = Default::default();
+        taken
+    }
+
     pub(crate) fn chunk(&self, cx: u32, cy: u32) -> Vec<Tile> {
         let (Some(left), Some(top)) = (cx.checked_mul(CHUNK_SIDE), cy.checked_mul(CHUNK_SIDE))
         else {
