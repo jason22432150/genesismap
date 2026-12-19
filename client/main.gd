@@ -16,6 +16,7 @@ const AIPanel = preload("res://ai_panel.gd")
 const AISmoke = preload("res://ai_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignSmoke = preload("res://campaign_smoke.gd")
+const ObjectModelsSmoke = preload("res://object_models_smoke.gd")
 const TutorialPanel = preload("res://tutorial_panel.gd")
 const TutorialSmoke = preload("res://tutorial_smoke.gd")
 const TUTORIAL_PREFERENCES := "user://tutorial-preferences.cfg"
@@ -56,6 +57,7 @@ var full_map := true
 var full_map_button: Button
 var detail_map_button: Button
 var fit_detail_button: Button
+var object_focus_button: Button
 var camera_nav: HBoxContainer
 var camera_lens: HBoxContainer
 var sidebar: VBoxContainer
@@ -238,6 +240,10 @@ func _make_layout() -> void:
 	detail_map_button = _button(_tr("查看細節", "View detail"), _open_map_detail, "DetailMap")
 	full_map_button = _button(_tr("顯示全圖", "Show full map"), _show_full_map, "FullMap")
 	fit_detail_button = _button(_tr("全覽 3D", "Fit 3D world"), _fit_world_detail, "FitDetail")
+	object_focus_button = _button(_tr("近看物件", "Inspect object"), _focus_selected_object, "FocusObject")
+	object_focus_button.tooltip_text = _tr("放大選取地塊上的建築或資源。", "Zoom to the selected tile's building or resource.")
+	object_focus_button.hide()
+	header_row.add_child(object_focus_button)
 	header_row.add_child(detail_map_button)
 	header_row.add_child(fit_detail_button)
 	header_row.add_child(full_map_button)
@@ -279,6 +285,7 @@ func _make_layout() -> void:
 	var readout := VBoxContainer.new()
 	footer.add_child(readout)
 	pick_label = _label("", 14, MINT)
+	pick_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	readout.add_child(pick_label)
 	status_label = _label("", 13, MUTED)
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -959,10 +966,14 @@ func _update_readout() -> void:
 			dimensions.x, dimensions.y, camera_tile.x, camera_tile.y]
 	state_label.text = "Tick %s   /   %s %d" % [ui_snapshot.tick, _tr("居民", "Residents"), ui_snapshot.residents.size()]
 	var tile: PackedInt32Array = world.tile_info(selected.x, selected.y) if selected != INVALID else PackedInt32Array()
+	var site := _selected_site_name() if tile.size() == 4 else ""
+	object_focus_button.visible = not tutorial_active and tile.size() == 4 and (tile[2] > 0 or not site.is_empty())
 	if tile.size() == 4:
 		var note := ""
 		if tile[2] > 0:
 			note = "   ·   %s %d" % [(RESOURCE_ZH if chinese else RESOURCES)[tile[2]], tile[3]]
+		if not site.is_empty():
+			note += "   ·   " + site
 		pick_label.text = "%d,%d   ·   %s   ·   %s %d%s" % [
 			selected.x, selected.y, (TERRAIN_ZH if chinese else TERRAINS)[tile[0]],
 			_tr("高度", "Elevation"), tile[1], note]
@@ -977,7 +988,31 @@ func _update_readout() -> void:
 	if selection.has_area():
 		pick_label.text += "   /   %s %d×%d" % [
 			_tr("選取", "Selection"), selection.size.x, selection.size.y]
+	pick_label.tooltip_text = pick_label.text
 	status_label.text = message
+
+func _focus_selected_object() -> void:
+	if tutorial_active or selected == INVALID:
+		return
+	var tile := selected
+	_focus_detail(tile)
+	world_atlas.focus_tile(tile, true, 6.8)
+	_update_readout()
+
+func _selected_site_name() -> String:
+	for camp: Dictionary in ui_snapshot.get("tribes", []):
+		if Vector2i(int(camp.x), int(camp.y)) != selected:
+			continue
+		var names := PackedStringArray()
+		var economy: Dictionary = camp.get("economy", {})
+		var labels: Array = TribePanel.BUILDINGS_ZH if chinese else TribePanel.BUILDINGS
+		for i in 3:
+			if bool(economy.get(["settlement", "warehouse", "workshop"][i], false)):
+					names.append(labels[i])
+		if names.is_empty():
+			names.append(_tr("營地", "Camp"))
+		return "#%d %s" % [int(camp.id), "／".join(names)]
+	return ""
 
 func _pick(pos: Vector2i) -> void:
 	if pos == INVALID:
@@ -1336,6 +1371,8 @@ func _smoke() -> void:
 		failure = await ContextSpawnSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await BiomeGenerationSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ObjectModelsSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.exercise(self)
 	if failure.is_empty():
