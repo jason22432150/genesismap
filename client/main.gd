@@ -5,6 +5,7 @@ const WorldAtlas = preload("res://world_atlas.gd")
 const ContinuousAtlasSmoke = preload("res://continuous_atlas_smoke.gd")
 const ResidentModelsSmoke = preload("res://resident_models_smoke.gd")
 const TileSelectionSmoke = preload("res://tile_selection_smoke.gd")
+const ContextSpawnSmoke = preload("res://context_spawn_smoke.gd")
 const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
@@ -33,6 +34,8 @@ const SPEEDS := [1, 2, 4, 8]
 const BASE_SECONDS := 0.1
 enum Tool { INSPECT, SELECT, PAINT, FILL, RAISE, LOWER, HEIGHT, SMOOTH, DEPOSIT }
 const INVALID := Vector2i(-1, -1)
+const ADD_RESIDENT_MENU := 900
+const MAP_POPULATION_LIMIT := 1000
 
 var world: Object
 var tutorial_panel: TutorialPanel
@@ -44,6 +47,10 @@ var chinese := true
 var atlas: AtlasView # Dedicated tutorial view and its fixed practice tile layout.
 var world_atlas: WorldAtlas
 var overview: MapOverview
+var tile_context: PopupMenu
+var spawn_species_menu: PopupMenu
+var context_tile := INVALID
+var _context_world_id := 0
 var full_map := true
 var full_map_button: Button
 var detail_map_button: Button
@@ -244,6 +251,7 @@ func _make_layout() -> void:
 	stage.add_child(overview)
 	overview.focused.connect(_overview_pick)
 	overview.detail_requested.connect(_focus_detail)
+	overview.context_requested.connect(_open_tile_context)
 	world_atlas = WorldAtlas.new()
 	world_atlas.name = "ContinuousMap"
 	world_atlas.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -253,6 +261,7 @@ func _make_layout() -> void:
 	world_atlas.dragged.connect(_drag)
 	world_atlas.released.connect(_release)
 	world_atlas.panned.connect(_detail_panned)
+	world_atlas.context_requested.connect(_open_tile_context)
 	atlas = AtlasView.new()
 	atlas.hide()
 	atlas.name = "MapViewport"
@@ -274,7 +283,76 @@ func _make_layout() -> void:
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status_label.custom_minimum_size.y = 19
 	readout.add_child(status_label)
+	_make_tile_context()
 	_build_sidebar()
+
+func _make_tile_context() -> void:
+	tile_context = PopupMenu.new()
+	tile_context.name = "TileContext"
+	tile_context.min_size = Vector2i(190, 0)
+	add_child(tile_context)
+	spawn_species_menu = PopupMenu.new()
+	spawn_species_menu.name = "SpawnSpecies"
+	tile_context.add_child(spawn_species_menu)
+	spawn_species_menu.id_pressed.connect(_context_spawn)
+
+func _close_tile_context() -> void:
+	if is_instance_valid(spawn_species_menu):
+		spawn_species_menu.hide()
+	if is_instance_valid(tile_context):
+		tile_context.hide()
+	context_tile = INVALID
+	_context_world_id = 0
+
+func _open_tile_context(tile: Vector2i, viewport_position: Vector2) -> void:
+	if tutorial_active or world.tile_info(tile.x, tile.y).is_empty():
+		return
+	_close_tile_context()
+	var was_following := follow_id != 0
+	follow_id = 0
+	selected = tile
+	selection = Rect2i()
+	drag_start = INVALID
+	if full_map or was_following:
+		_refresh()
+	else:
+		_update_pick_overlay(tile)
+		tribes_panel._action_controls()
+		_update_readout()
+	context_tile = tile
+	_context_world_id = world.get_instance_id()
+	tile_context.clear()
+	spawn_species_menu.clear()
+	tile_context.add_separator(_tr("地塊 (%d, %d)", "Tile (%d, %d)") % [tile.x, tile.y])
+	tile_context.add_submenu_item(_tr("新增角色", "Add resident"), spawn_species_menu.name, ADD_RESIDENT_MENU)
+	for i in SPECIES.size():
+		spawn_species_menu.add_item((SPECIES_ZH if chinese else SPECIES)[i], i)
+	var reason := _spawn_problem(tile, true)
+	if not reason.is_empty():
+		tile_context.set_item_disabled(1, true)
+		tile_context.add_item(reason)
+		tile_context.set_item_disabled(2, true)
+	# Signals give logical canvas coordinates; embedded popups use physical
+	# positions within the root window, with room for both menus at the edges.
+	var host := get_window()
+	var point := Vector2i((host.get_final_transform() * viewport_position).round()) + Vector2i(5, 5)
+	if not host.gui_embed_subwindows:
+		point += host.position
+		var bounds := DisplayServer.screen_get_usable_rect(host.current_screen)
+		point = point.clamp(bounds.position, (bounds.end - Vector2i(245, 110)).max(bounds.position))
+	else:
+		point = point.clamp(Vector2i.ZERO, (host.size - Vector2i(245, 110)).max(Vector2i.ZERO))
+	tile_context.position = point
+	tile_context.reset_size()
+	tile_context.popup()
+
+func _context_spawn(code: int) -> void:
+	var tile := context_tile
+	var same_world: bool = _context_world_id == world.get_instance_id()
+	_close_tile_context()
+	if not same_world or tile == INVALID:
+		return
+	_spawn_at(code, tile, false)
 
 func _build_sidebar() -> void:
 	for child in sidebar.get_children():
@@ -433,6 +511,7 @@ func _build_sidebar() -> void:
 	_update_tool(tool_select.selected)
 
 func _toggle_language() -> void:
+	_close_tile_context()
 	var settings := [tool_select.selected, terrain_select.selected, resource_select.selected,
 		species_select.selected, radius_input.value, elevation_input.value, amount_input.value,
 		density_input.value, seed_input.text, width_input.value, height_input.value]
@@ -455,6 +534,7 @@ func _toggle_language() -> void:
 	_tutorial_sync()
 
 func _set_mode(next: int) -> void:
+	_close_tile_context()
 	if tutorial_active and next == Mode.GOD:
 		mode_select.select(mode)
 		return
@@ -558,6 +638,7 @@ func _sync_map_presentation() -> void:
 		camera_lens.visible = world_atlas.visible
 
 func _show_full_map() -> void:
+	_close_tile_context()
 	if tutorial_active:
 		return
 	full_map = true
@@ -577,6 +658,7 @@ func _overview_pick(pos: Vector2i) -> void:
 	_refresh()
 
 func _open_map_detail() -> void:
+	_close_tile_context()
 	if tutorial_active:
 		return
 	full_map = false
@@ -595,6 +677,7 @@ func _fit_world_detail() -> void:
 	_update_readout()
 
 func _focus_detail(pos: Vector2i) -> void:
+	_close_tile_context()
 	if tutorial_active or world.tile_info(pos.x, pos.y).is_empty():
 		return
 	full_map = false
@@ -672,6 +755,7 @@ func _start_demo() -> void:
 	_update_readout()
 
 func _after_world_change() -> void:
+	_close_tile_context()
 	world_atlas.resident_layer.reset_residents()
 	full_map = not tutorial_active
 	_sync_map_presentation()
@@ -700,19 +784,32 @@ func _step() -> void:
 	_maybe_autosave()
 
 func _spawn() -> void:
-	if mode != Mode.GOD:
-		return
-	if ui_snapshot.residents.size() >= 1000:
-		message = _tr("居民已達 1,000 人上限。", "Population limit reached (1,000).")
+	_spawn_at(species_select.selected, selected, true)
+
+func _spawn_problem(tile: Vector2i, require_tile: bool) -> String:
+	if tutorial_active or mode != Mode.GOD:
+		return _tr("請切換到上帝模式。", "Switch to God mode.")
+	if ui_snapshot.residents.size() >= MAP_POPULATION_LIMIT:
+		return _tr("居民已達 1,000 人上限。", "Population limit reached (1,000).")
+	if require_tile or tile != INVALID:
+		var terrain: int = world.terrain_code(tile.x, tile.y)
+		if terrain < 0:
+			return _tr("請在地圖內選擇地塊。", "Choose a tile on the map.")
+		if terrain == 3: # Native palette River. The bridge revalidates passability.
+			return _tr("河流上無法新增角色。", "Residents cannot spawn in a river.")
+	return ""
+
+func _spawn_at(code: int, tile: Vector2i, follow_spawn: bool) -> void:
+	var reason := _spawn_problem(tile, false)
+	if not reason.is_empty():
+		message = reason
 		_update_readout()
 		return
-	var accepted: bool
-	if selected == INVALID:
-		accepted = world.queue_resident(species_select.selected)
-	else:
-		accepted = world.queue_resident_at(species_select.selected, selected.x, selected.y)
+	if code < 0 or code >= SPECIES.size():
+		return
+	var accepted: bool = world.queue_resident(code) if tile == INVALID else world.queue_resident_at(code, tile.x, tile.y)
 	if not accepted:
-		message = _tr("無法放置居民。請選擇可站立地塊，或等待人口未滿。", "Spawn rejected. Choose a passable tile or check the population limit.")
+		message = _tr("無法新增居民：核心拒絕指令。", "Spawn rejected by the world.")
 		_update_readout()
 		return
 	if not paused:
@@ -720,12 +817,32 @@ func _spawn() -> void:
 		_update_readout()
 		return
 	var tick := int(ui_snapshot.tick) + 1
-	world.advance_ticks(1)
+	if world.advance_ticks(1) != 1:
+		message = _tr("新增指令仍在等待處理。", "Spawn remains queued.")
+		_update_readout()
+		return
 	var recent: Array = JSON.parse_string(world.last_events_json())
 	for event: Dictionary in recent:
 		if int(event.tick) == tick and event.kind.get("type") == "spawned":
-			follow_id = int(event.kind.id)
-			message = _tr("已新增居民。", "Resident spawned.")
+			if follow_spawn:
+				follow_id = int(event.kind.id)
+			if tile == INVALID or follow_spawn:
+				message = _tr("已新增居民。", "Resident spawned.")
+			else:
+				var race: String = (SPECIES_ZH if chinese else SPECIES)[code]
+				message = _tr("已在 (%d, %d) 新增%s。", "Added %s at the chosen tile (%d, %d).") % (
+					[tile.x, tile.y, race] if chinese else [race, tile.x, tile.y])
+			_refresh()
+			return
+	for event: Dictionary in recent:
+		if int(event.tick) == tick and event.kind.get("type") == "rejected":
+			match str(event.kind.get("reason", "")):
+				"population_limit":
+					message = _tr("居民已達 1,000 人上限。", "Population limit reached (1,000).")
+				"impassable", "outside_map":
+					message = _tr("無法新增：地塊不可站立。", "Spawn rejected: the tile is not passable.")
+				_:
+					message = _tr("無法新增居民：核心拒絕指令。", "Spawn rejected by the world.")
 			_refresh()
 			return
 	message = _tr("已處理新增指令，請查看居民清單。", "Spawn command processed; check the resident list.")
@@ -1113,6 +1230,7 @@ func _tutorial_switch_mode(next: int) -> void:
 		_set_mode(next)
 
 func _enter_tutorial() -> bool:
+	_close_tile_context()
 	if tutorial_active:
 		return false
 	atlas.resident_layer.reset_residents()
@@ -1212,6 +1330,8 @@ func _smoke() -> void:
 		failure = await ResidentModelsSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await TileSelectionSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ContextSpawnSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await Smoke.exercise(self)
 	if failure.is_empty():
