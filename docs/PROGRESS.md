@@ -52,3 +52,11 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - P04-T03：本機策略自動建立合法國家與有限領地，治理模式可提交基本政策；記錄成功／拒絕結果。重複、越權、互斥或缺庫存不會越過規則。兩部落示範不覆寫舊存檔。
 - Linux x86_64 Godot 4.4.1：真正主場景、P02 雙行程重開與 P03 生存前置回歸、P04 UI 和雙部落自主建國／製造／存檔成功，標記 `GENESIS_TRIBE_UI_OK` 與 `GENESIS_TRIBES_OK`。跨平台狀態以本版精確 CI HEAD 為準。
 - 尚未接 P05 外部 AI Provider 或 P06 外交戰鬥。沒有實機 GPU/60 FPS、合併、部署或發行。
+
+## P05 多 AI 調度
+
+- 基準 P04 `dd7348e` 及 [Foundation #5](https://github.com/jason22432150/genesismap/actions/runs/50424676623)，Run 50424676623，Attempt 1，`pull_request`，四原生目標通過；使用獨立 Draft 分支。未合併、發行或部署。
+- P05-T01：預設離線、本機規則；選配非串流 Chat Completions；限制網址、回覆大小及時間，不轉址或使用代理，拒絕工具呼叫。Keychain / Credential Manager / Secret Service 儲存，無明文備援；沒有實際付費 API 或 OS 解鎖驗收。
+- P05-T02：部落及重要人物分別配置，事件與週期調度、限量佇列、逾時／回退、嘗試配額與嚴格 JSON。權限、有效時限、受觀察狀態與世界規則獨立驗證。v5 格式可讀 v1～v4，保存已被合法接納的待執行命令；端點、憑證與模型文字不進世界存檔。
+- P05-T03：Godot 繁中／英文，觀察者只讀公開結果，明確區分已入列與 Rust 實際結果；Provider Token 有回報才做總計，請求配額不是費用上限。GUI 未驗證實體螢幕或真實帳戶。
+- 原生驗證以 `GENESIS_AI_UI_OK` 和 `GENESIS_AI_TRANSPORT_OK` 及當前 HEAD 四平台 CI 為證據。Mock 使用本機 loopback、不連公網 Provider。未宣告 P06 外交、戰鬥、初次可玩整合或 60 FPS 驗收。

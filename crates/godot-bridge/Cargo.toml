@@ -10,6 +10,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 genesis-core = { path = "../sim-core" }
+genesis-ai = { path = "../ai" }
+genesis-ai-provider = { path = "../ai-provider" }
 genesis-storage = { path = "../storage" }
 godot = { version = "=0.5.6", default-features = false, features = ["api-4-4"] }
 serde_json = "1"

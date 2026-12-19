@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 4;
+pub const SNAPSHOT_VERSION: u32 = 5;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -67,6 +67,10 @@ pub enum Command {
     Spawn {
         species: Species,
     },
+    ModelProposal {
+        serial: u64,
+        action: ModelAction,
+    },
     SpawnAt {
         species: Species,
         x: u32,
@@ -88,6 +92,30 @@ pub enum Command {
     },
 }
 
+/// Native allowlist for already-scoped provider proposals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModelAction {
+    Rest { resident_id: u64 },
+    Build { tribe_id: u64, building: Building },
+    Craft { tribe_id: u64, batches: u16 },
+    SetPolicy { tribe_id: u64, policy: NationPolicy },
+}
+
+impl ModelAction {
+    fn tribe_action(self) -> Option<TribeAction> {
+        Some(match self {
+            Self::Rest { .. } => return None,
+            Self::Build { tribe_id, building } => TribeAction::Build { tribe_id, building },
+            Self::Craft { tribe_id, batches } if (1..=4).contains(&batches) => {
+                TribeAction::Craft { tribe_id, batches }
+            }
+            Self::Craft { .. } => return None,
+            Self::SetPolicy { tribe_id, policy } => TribeAction::SetPolicy { tribe_id, policy },
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rejection {
@@ -106,6 +134,10 @@ pub enum Rejection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EventKind {
+    ModelResolved {
+        serial: u64,
+        applied: bool,
+    },
     TribeFounded {
         id: u64,
         count: u16,
@@ -223,7 +255,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
                     Resident::newborn(old.id, old.species, old.x, old.y)
                 }
                 (3, ResidentWire::Current(current)) if current.tribe_id.is_none() => current,
-                (SNAPSHOT_VERSION, ResidentWire::Current(current)) => current,
+                (4 | SNAPSHOT_VERSION, ResidentWire::Current(current)) => current,
                 _ => return Err("resident fields do not match snapshot schema"),
             };
             entities.push(resident);
@@ -232,12 +264,12 @@ impl TryFrom<SnapshotWire> for Snapshot {
             (1 | 2, None) => entities
                 .last()
                 .map_or(1, |resident| resident.id.saturating_add(1)),
-            (3 | SNAPSHOT_VERSION, Some(next)) => next,
+            (3 | 4 | SNAPSHOT_VERSION, Some(next)) => next,
             _ => return Err("resident allocator does not match snapshot schema"),
         };
         let tribes = match (wire.version, wire.tribes) {
             (1..=3, None) => Vec::new(),
-            (SNAPSHOT_VERSION, Some(tribes)) => tribes,
+            (4 | SNAPSHOT_VERSION, Some(tribes)) => tribes,
             _ => return Err("tribe state does not match snapshot schema"),
         };
         Ok(Self {
@@ -299,6 +331,18 @@ impl Simulation {
         }
         self.pending.push(command);
         Ok(())
+    }
+
+    /// A fresh scheduler must not reuse a receipt still in the saved command queue.
+    pub fn highest_pending_model_serial(&self) -> u64 {
+        self.pending
+            .iter()
+            .filter_map(|command| match command {
+                Command::ModelProposal { serial, .. } => Some(*serial),
+                _ => None,
+            })
+            .max()
+            .unwrap_or_default()
     }
 
     pub fn tick(&self) -> u64 {
@@ -487,8 +531,48 @@ impl Simulation {
         let commands = std::mem::take(&mut self.pending);
         let first_new_id = self.next_resident_id;
         let mut events = Vec::with_capacity(commands.len());
+        let mut rest_requests = std::collections::BTreeMap::new();
         for command in commands {
             let kind = match command {
+                Command::ModelProposal { serial, action } => {
+                    if serial == 0 {
+                        EventKind::ModelResolved {
+                            serial,
+                            applied: false,
+                        }
+                    } else if let ModelAction::Rest { resident_id } = action {
+                        if self.world.query::<&Resident>().iter().any(|(_, resident)| {
+                            resident.id == resident_id
+                                && behavior::can_request_rest(resident, self.tick)
+                        }) {
+                            if let std::collections::btree_map::Entry::Vacant(entry) =
+                                rest_requests.entry(resident_id)
+                            {
+                                entry.insert(serial);
+                                continue;
+                            }
+                        }
+                        EventKind::ModelResolved {
+                            serial,
+                            applied: false,
+                        }
+                    } else if let Some(action) = action.tribe_action() {
+                        let residents = self.residents();
+                        let event =
+                            economy::apply(&mut self.map, &mut self.tribes, &residents, action);
+                        let applied = !matches!(event, EconomyEvent::Rejected { .. });
+                        events.push(Event {
+                            tick: self.tick,
+                            kind: EventKind::Economy { event },
+                        });
+                        EventKind::ModelResolved { serial, applied }
+                    } else {
+                        EventKind::ModelResolved {
+                            serial,
+                            applied: false,
+                        }
+                    }
+                }
                 Command::Spawn { species } => self.spawn(species, None),
                 Command::SpawnAt { species, x, y } => self.spawn(species, Some((x, y))),
                 Command::FoundTribe {
@@ -529,11 +613,16 @@ impl Simulation {
                 kind,
             });
         }
-        self.life_step(first_new_id, &mut events);
+        self.life_step(first_new_id, &rest_requests, &mut events);
         events
     }
 
-    fn life_step(&mut self, first_new_id: u64, events: &mut Vec<Event>) {
+    fn life_step(
+        &mut self,
+        first_new_id: u64,
+        rest_requests: &std::collections::BTreeMap<u64, u64>,
+        events: &mut Vec<Event>,
+    ) {
         let mut residents: Vec<_> = self
             .world
             .query::<&Resident>()
@@ -557,7 +646,29 @@ impl Simulation {
                 survivors.push(resident);
             }
         }
-        behavior::run(&mut self.map, &mut survivors, self.tick, &mut kinds);
+        let before = kinds.len();
+        behavior::run(
+            &mut self.map,
+            &mut survivors,
+            self.tick,
+            rest_requests,
+            &mut kinds,
+        );
+        let completed: std::collections::BTreeSet<_> = kinds[before..]
+            .iter()
+            .filter_map(|kind| match kind {
+                EventKind::Rested { id } if rest_requests.contains_key(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        kinds.extend(
+            rest_requests
+                .iter()
+                .map(|(id, serial)| EventKind::ModelResolved {
+                    serial: *serial,
+                    applied: completed.contains(id),
+                }),
+        );
         economy::run(
             &mut self.map,
             &mut survivors,
@@ -642,7 +753,7 @@ impl Simulation {
             last = Some(key);
         }
         let tribes = snapshot.tribes;
-        if snapshot.version < SNAPSHOT_VERSION
+        if snapshot.version < 4
             && (!tribes.is_empty()
                 || snapshot.pending.iter().any(|command| {
                     matches!(
@@ -652,6 +763,14 @@ impl Simulation {
                 }))
         {
             return Err("legacy snapshot contains tribe data".into());
+        }
+        if snapshot.version < 5
+            && snapshot
+                .pending
+                .iter()
+                .any(|command| matches!(command, Command::ModelProposal { .. }))
+        {
+            return Err("legacy snapshot contains P05 action".into());
         }
         tribe::validate_all(&tribes, &map)?;
         let mut world = World::new();
@@ -666,7 +785,7 @@ impl Simulation {
                 return Err("invalid resident id/order/position/physiology".into());
             }
             if let Some(tribe_id) = resident.tribe_id {
-                if snapshot.version < SNAPSHOT_VERSION
+                if snapshot.version < 4
                     || tribe_id == 0
                     || !usize::try_from(tribe_id - 1)
                         .ok()
