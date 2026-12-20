@@ -35,6 +35,9 @@ const DisplaySettings = preload("res://display_settings.gd")
 const DisplayDensity = preload("res://display_density.gd")
 const DisplayDensitySmoke = preload("res://display_density_smoke.gd")
 const ResidentIndoorSmoke = preload("res://resident_indoor_smoke.gd")
+const ResidentAIPresenter = preload("res://resident_ai_presenter.gd")
+const ResidentAIStatus = preload("res://resident_ai_status.gd")
+const ResidentAIPresentationSmoke = preload("res://resident_ai_presentation_smoke.gd")
 const LlamaCppProfileSmoke = preload("res://llama_cpp_profile_smoke.gd")
 const DisplaySceneSmoke = preload("res://display_scene_smoke.gd")
 const FullscreenTypographySmoke = preload("res://fullscreen_typography_smoke.gd")
@@ -142,6 +145,9 @@ var mode_select: OptionButton
 var speed_select: OptionButton
 var resident_select: OptionButton
 var resident_details: Label
+var _resident_ai := ResidentAIPresenter.new()
+var _resident_ai_details := {}
+var _resident_ai_badges := {}
 var run_button: Button
 var step_button: Button
 var timeline: Timer
@@ -212,9 +218,7 @@ func _ready() -> void:
 	var ai_poll := Timer.new()
 	ai_poll.wait_time = 0.4
 	ai_poll.autostart = true
-	ai_poll.timeout.connect(func() -> void:
-		if ai_panel != null:
-			ai_panel.refresh())
+	ai_poll.timeout.connect(_poll_ai_status)
 	add_child(ai_poll)
 	_read_hud_preferences()
 	_hud_text_settle = Timer.new()
@@ -1218,6 +1222,7 @@ func _sync_resident_animation() -> void:
 		atlas.resident_layer.set_animation_clock(false, 1.0)
 
 func _set_paused(value: bool) -> void:
+	var changed := paused != value
 	paused = value
 	if paused:
 		timeline.stop()
@@ -1225,6 +1230,8 @@ func _set_paused(value: bool) -> void:
 		timeline.start()
 	_sync_resident_animation()
 	_update_mode_controls()
+	if changed and is_instance_valid(world_atlas):
+		_poll_ai_status(false)
 
 func _toggle_run() -> void:
 	if not tutorial_active and mode != Mode.EDITOR:
@@ -1464,6 +1471,7 @@ func _demo_playback_message(zh: String, en: String) -> String:
 
 func _after_world_change() -> void:
 	_close_tile_context()
+	world_atlas.set_resident_ai_activity({}, false)
 	# Replacing/loading simulation data retains the native session role. Only
 	# an explicit mode choice (or the independent practice world) changes it.
 	mode_select.select(mode)
@@ -1623,13 +1631,56 @@ func _refresh_people() -> void:
 	atlas.focused_id = follow_id
 	world_atlas.focused_id = follow_id
 
-func _resident_readout(person: Dictionary) -> String:
+func _resident_readout(person: Dictionary, include_ai := true) -> String:
 	var format := _tr("#%d %s · %d,%d · %s\n年齡 %d Tick｜飢餓 %d／100\n體力 %d／100｜生命 %d／100",
 		"#%d %s · %d,%d · %s\nAge %d ticks | Hunger %d/100\nEnergy %d/100 | Health %d/100")
 	var body := format % [int(person.id), _species_name(str(person.species)), int(person.x), int(person.y),
 		_activity_name(str(person.get("activity", "idle"))), int(person.age_ticks), int(person.hunger),
 		int(person.energy), int(person.health)]
-	return body + "\n" + (_tr("職責：守衛", "Duty: guard") if person.get("combat_duty") == "guard" else _tr("職責：平民", "Duty: civilian"))
+	var line := _resident_ai_text(int(person.id)) if include_ai else ""
+	body += "\n" + (_tr("職責：守衛", "Duty: guard") if person.get("combat_duty") == "guard" else _tr("職責：平民", "Duty: civilian"))
+	if not line.is_empty():
+		body += "\n" + line
+	return body
+
+func _resident_ai_text(id: int) -> String:
+	return ResidentAIStatus.text(_resident_ai_details.get(id, {}), chinese)
+
+func _read_ai_status() -> Dictionary:
+	var raw: Variant = JSON.parse_string(world.ai_status_json())
+	return raw if raw is Dictionary else {}
+
+func _project_resident_ai(state: Dictionary, draw_badges := true) -> bool:
+	var running := not paused and not tutorial_active and mode != Mode.EDITOR
+	var view := {"details": {}, "badges": {}}
+	if not tutorial_active:
+		view = _resident_ai.project(world.get_instance_id(), state, running, Time.get_ticks_msec())
+	var changed: bool = _resident_ai_details != view.details
+	_resident_ai_details = view.details
+	_resident_ai_badges = view.badges
+	if draw_badges:
+		_draw_resident_ai_badges()
+	return changed
+
+func _draw_resident_ai_badges() -> void:
+	var map_shows_activity := not paused and not tutorial_active and mode != Mode.EDITOR and not full_map
+	world_atlas.set_resident_ai_activity(_resident_ai_badges, map_shows_activity)
+
+# Refresh wall-clock worker state even on a paused world, without consuming
+# a completion, changing position, or stepping simulation time.
+func _poll_ai_status(refresh_panel := true) -> void:
+	if not is_instance_valid(world_atlas) or not is_instance_valid(world):
+		return
+	var state := _read_ai_status()
+	if _project_resident_ai(state):
+		if follow_id > 0 and not tutorial_active and is_instance_valid(resident_details):
+			for person: Dictionary in ui_snapshot.get("residents", []):
+				if int(person.id) == follow_id:
+					resident_details.text = _resident_readout(person)
+					break
+		_update_readout()
+	if refresh_panel and ai_panel != null:
+		ai_panel.refresh(state)
 
 func _selected_resident() -> Dictionary:
 	if mode == Mode.EDITOR or tribes_panel.is_choosing_footprint():
@@ -1652,6 +1703,10 @@ func _species_name(raw: String) -> String:
 
 func _refresh() -> void:
 	ui_snapshot = JSON.parse_string(world.view_json())
+	var ai_state := _read_ai_status()
+	# Update inspection first and apply badges after redraw, since the atlas
+	# may still be holding nodes from a different world at this point.
+	_project_resident_ai(ai_state, false)
 	_refresh_people()
 	region = region.clamp(Vector2i.ZERO, _region_limit())
 	var tribes: Array = ui_snapshot.get("tribes", [])
@@ -1671,8 +1726,9 @@ func _refresh() -> void:
 		if follow_camera_enabled and follow_id != 0 and selected != INVALID \
 				and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
 			world_atlas.focus_tile(selected, false)
+	_draw_resident_ai_badges()
 	tribes_panel.redraw(tribes)
-	ai_panel.refresh()
+	ai_panel.refresh(ai_state)
 	campaign_panel.refresh()
 	_update_readout()
 	_tutorial_sync()
@@ -1756,7 +1812,8 @@ func _update_selection_card(tile: PackedInt32Array, site: String, natural: Strin
 	var extra := PackedStringArray()
 	var footprint: Dictionary = occupied_buildings.get(selected, {})
 	var focusable := tile[2] > 0 or not site.is_empty() or not natural.is_empty()
-	var person := _selected_resident() if footprint.is_empty() and site.is_empty() else {}
+	var actor := _selected_resident()
+	var person := actor if footprint.is_empty() and site.is_empty() else {}
 	if not footprint.is_empty():
 		var building_index := Footprints.KINDS.find(str(footprint.kind))
 		var rect: Rect2i = footprint.rect
@@ -1793,7 +1850,7 @@ func _update_selection_card(tile: PackedInt32Array, site: String, natural: Strin
 	elif not person.is_empty():
 		kind = "resident"
 		title = _tr("%s居民 #%d", "%s resident #%d") % [_species_name(str(person.species)), int(person.id)]
-		lines = _resident_readout(person).split("\n")
+		lines = _resident_readout(person, false).split("\n")
 		if not lines.is_empty():
 			lines.remove_at(0)
 		var location := Vector2i(int(person.x), int(person.y))
@@ -1807,6 +1864,24 @@ func _update_selection_card(tile: PackedInt32Array, site: String, natural: Strin
 	elif tile[2] > 0:
 		kind = "resource"
 		title = (RESOURCE_ZH if chinese else RESOURCES)[tile[2]]
+	var card_ai_line := _resident_ai_text(int(person.id)) if not person.is_empty() else ""
+	# Keep structure information when a followed resident is inside it.
+	if person.is_empty() and not actor.is_empty() and int(actor.id) == follow_id:
+		var actor_tile := Vector2i(int(actor.x), int(actor.y))
+		var actor_here := actor_tile == selected
+		if not footprint.is_empty():
+			var structure_rect: Rect2i = footprint.rect
+			actor_here = structure_rect.has_point(actor_tile)
+		var ai_line := _resident_ai_text(follow_id)
+		if actor_here and not ai_line.is_empty():
+			card_ai_line = _tr("追蹤居民 #%d · %s", "Resident #%d · %s") % [follow_id, ai_line]
+	if not card_ai_line.is_empty():
+		# The compact card has four visible lines. Keep the AI status near
+		# the location/structure and preserve later information in details.
+		lines.insert(1, card_ai_line)
+		while lines.size() > 4:
+			extra.insert(0, lines[lines.size() - 1])
+			lines.remove_at(lines.size() - 1)
 	if tile[2] > 0:
 		var quantity := _tr("%s存量 %d", "%s stock %d") % [(RESOURCE_ZH if chinese else RESOURCES)[tile[2]], tile[3]]
 		if kind == "building" or kind == "camp" or kind == "resident":
@@ -2298,6 +2373,8 @@ func _smoke() -> void:
 		failure = await DisplayDensitySmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ResidentIndoorSmoke.exercise(self)
+	if failure.is_empty():
+		failure = ResidentAIPresentationSmoke.exercise()
 	if failure.is_empty():
 		failure = await LlamaCppProfileSmoke.exercise(self)
 	if failure.is_empty():

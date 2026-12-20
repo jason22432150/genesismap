@@ -10,6 +10,7 @@ signal camera_changed()
 signal context_requested(tile: Vector2i, viewport_position: Vector2)
 
 const ResidentLayer = preload("res://resident_layer.gd")
+const ResidentAIStatus = preload("res://resident_ai_status.gd")
 const ObjectLayer = preload("res://object_layer.gd")
 const EcologyView = preload("res://ecology_view.gd")
 const Footprints = preload("res://building_footprints.gd")
@@ -28,6 +29,10 @@ const WHEEL_FACTOR := 1.12
 const WHEEL_SECONDS := 0.22
 const FIT_SECONDS := 0.40
 const PIECE_REFRESH_SECONDS := 0.05
+const AI_BADGE_LIMIT := 6
+const AI_BADGE_INPUT_LIMIT := 32
+const AI_BADGE_FONT_PX := 13
+const AI_BADGE_REFRESH_SECONDS := 0.08
 enum CameraMotion { NONE, ZOOM, FIT }
 const TERRAIN_TINT := [
 	Color("#86aa70"), Color("#48765d"), Color("#969d97"),
@@ -102,6 +107,12 @@ var _selection_material: StandardMaterial3D
 var _screen_selection: Control
 var _indoor_focus_id := 0
 var _indoor_roof := Vector3.ZERO
+var _resident_ai_rows: Dictionary = {}
+var _resident_ai_timer: Timer
+var _resident_ai_font: Font
+var _resident_ai_widths: Dictionary = {}
+var _resident_ai_live_style: StyleBoxFlat
+var _resident_ai_result_style: StyleBoxFlat
 var _overlay_batch := false
 var _grid_key: Array = []
 var _selection_key: Array = []
@@ -228,6 +239,13 @@ void fragment() {
 	add_child(_screen_selection)
 	_screen_selection.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_screen_selection.draw.connect(_draw_screen_selection)
+	_resident_ai_live_style = _resident_ai_style(Color("#16322c"), Color("#78c6ad"))
+	_resident_ai_result_style = _resident_ai_style(Color("#25332d"), Color("#91a992"))
+	_resident_ai_timer = Timer.new()
+	_resident_ai_timer.name = "ResidentAIOverlayTimer"
+	_resident_ai_timer.wait_time = AI_BADGE_REFRESH_SECONDS
+	_resident_ai_timer.timeout.connect(_screen_selection.queue_redraw)
+	add_child(_resident_ai_timer)
 	resized.connect(_handle_resize)
 	scene_buffer_changed.connect(_handle_resize)
 	visibility_changed.connect(_cancel_when_hidden)
@@ -262,6 +280,7 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 	var new_world := id != _world_id or dims != world_size or not _ready_for_world
 	if new_world:
 		_detail_revision = -1
+		set_resident_ai_activity({}, false)
 		resident_layer.reset_residents()
 	_world = world
 	_source_tick = simulation_tick
@@ -791,6 +810,7 @@ func _refresh_residents() -> void:
 					entry.focus_marker_floor = _surface(at) + shared_roof + 0.08
 		residents.append(entry)
 	resident_layer.update_residents(residents, zoom, _source_tick)
+	_sync_resident_ai_timer()
 	_screen_selection.queue_redraw()
 
 func _shared_camp_roof(tile: Vector2i) -> float:
@@ -966,6 +986,141 @@ func _draw_screen_selection() -> void:
 	if preview_footprint.has_area() and size.y / maxf(zoom, 1.0) < 13.0:
 		_screen_border(_screen_footprint(preview_footprint), Color("#9ef2c6") if preview_allowed else Color("#ff9590"))
 	_draw_indoor_badge()
+	_draw_resident_ai_badges()
+
+# Only a single CanvasItem draws the labels. The controller supplies bounded,
+# verified resident activity, never model text nor transport metadata.
+func set_resident_ai_activity(rows: Dictionary, enabled: bool) -> void:
+	var next := {}
+	if enabled:
+		var inspected := 0
+		for key: Variant in rows:
+			inspected += 1
+			if inspected > AI_BADGE_INPUT_LIMIT:
+				break
+			if typeof(key) != TYPE_INT or int(key) <= 0 or not rows[key] is Dictionary:
+				continue
+			var safe := ResidentAIStatus.sanitize(rows[key])
+			if not safe.is_empty():
+				next[key] = safe
+	if next == _resident_ai_rows:
+		return
+	_resident_ai_rows = next
+	_sync_resident_ai_timer()
+	if is_instance_valid(_screen_selection):
+		_screen_selection.queue_redraw()
+
+func _sync_resident_ai_timer() -> void:
+	if not is_instance_valid(_resident_ai_timer):
+		return
+	var active := is_visible_in_tree() and detail_region.has_area() and not _resident_ai_rows.is_empty()
+	if active and _resident_ai_timer.is_stopped():
+		_resident_ai_timer.start()
+	elif not active and not _resident_ai_timer.is_stopped():
+		_resident_ai_timer.stop()
+
+func resident_ai_badges() -> Array[Dictionary]:
+	var visible: Array[Dictionary] = []
+	for badge: Dictionary in _resident_ai_layout():
+		visible.append({"id": badge.id, "text": badge.text, "rect": badge.rect})
+	return visible
+
+func _resident_ai_layout() -> Array[Dictionary]:
+	var visible: Array[Dictionary] = []
+	if _resident_ai_rows.is_empty() or not _ready_for_world or not is_visible_in_tree() \
+			or not detail_region.has_area() or not is_instance_valid(camera) or not is_instance_valid(resident_layer):
+		return visible
+	var view := Rect2(Vector2.ZERO, size)
+	if view.size.x < 56.0 or view.size.y < 54.0:
+		return visible
+	var occupied: Array[Rect2] = []
+	var roof := indoor_badge_rect()
+	if roof.has_area():
+		# Do not also cover the roof badge's leader or pin.
+		var roof_pin := from_frame(camera.unproject_position(_indoor_roof))
+		occupied.append(roof.expand(roof_pin).grow(6.0))
+	var candidates: Array[Dictionary] = []
+	for key: int in _resident_ai_rows:
+		var actor := resident_layer.state_for(key)
+		if actor.is_empty() or not bool(actor.get("detail", false)) or bool(actor.get("indoors", false)):
+			continue
+		var feet: Vector3 = actor.display_position + actor.visual_offset
+		if not feet.is_finite() or camera.is_position_behind(feet):
+			continue
+		var foot_point := from_frame(camera.unproject_position(feet))
+		var head_point := from_frame(camera.unproject_position(feet + Vector3.UP * 1.94))
+		if not view.has_point(foot_point) or not view.has_point(head_point):
+			continue
+		var activity: Dictionary = _resident_ai_rows[key]
+		candidates.append({"id": key, "head": head_point, "thinking": activity.kind == "thinking",
+			"focused": key == focused_id, "distance": head_point.distance_squared_to(view.get_center())})
+	candidates.sort_custom(_resident_ai_badge_before)
+	for candidate: Dictionary in candidates:
+		var label := ResidentAIStatus.text(_resident_ai_rows[candidate.id], chinese)
+		var glyph_width := _resident_ai_width(label)
+		var extent := Vector2(glyph_width + 22.0, 22.0)
+		if label.is_empty() or extent.x > view.size.x - 12.0:
+			continue
+		var head: Vector2 = candidate.head
+		var left := clampf(head.x - extent.x * 0.5, 6.0, view.size.x - extent.x - 6.0)
+		var top := head.y - extent.y - 5.0
+		for offset: float in [0.0, extent.y + 4.0]:
+			var rect := Rect2(Vector2(left, top - offset), extent)
+			if rect.position.y < 4.0 or _resident_ai_collision(rect, occupied):
+				continue
+			visible.append({"id": candidate.id, "text": label, "rect": rect, "thinking": candidate.thinking})
+			occupied.append(rect.grow(4.0))
+			break
+		if visible.size() >= AI_BADGE_LIMIT:
+			break
+	return visible
+
+func _resident_ai_badge_before(a: Dictionary, b: Dictionary) -> bool:
+	if a.focused != b.focused:
+		return a.focused
+	if a.thinking != b.thinking:
+		return a.thinking
+	if a.distance != b.distance:
+		return a.distance < b.distance
+	return a.id < b.id
+
+func _resident_ai_collision(rect: Rect2, occupied: Array[Rect2]) -> bool:
+	for other: Rect2 in occupied:
+		if rect.intersects(other):
+			return true
+	return false
+
+func _resident_ai_width(text: String) -> float:
+	var font := get_theme_default_font()
+	if font != _resident_ai_font:
+		_resident_ai_font = font
+		_resident_ai_widths.clear()
+	if not _resident_ai_widths.has(text):
+		_resident_ai_widths[text] = ceilf(font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, AI_BADGE_FONT_PX).x)
+	return float(_resident_ai_widths[text])
+
+func _resident_ai_style(fill: Color, border: Color) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = fill
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(4)
+	return style
+
+func _draw_resident_ai_badges() -> void:
+	if _resident_ai_rows.is_empty():
+		return
+	var font := get_theme_default_font()
+	var baseline_offset := (font.get_ascent(AI_BADGE_FONT_PX) - font.get_descent(AI_BADGE_FONT_PX)) * 0.5
+	for badge: Dictionary in _resident_ai_layout():
+		var rect: Rect2 = badge.rect
+		var live: bool = badge.thinking
+		var accent := Color("#c1fae8") if live else Color("#e4f0df")
+		_screen_selection.draw_style_box(_resident_ai_live_style if live else _resident_ai_result_style, rect)
+		_screen_selection.draw_circle(Vector2(rect.position.x + 8.0, rect.get_center().y), 2.2,
+			Color("#88ebc5") if live else Color("#bdcbac"), true, -1.0, true)
+		_screen_selection.draw_string(font, Vector2(rect.position.x + 15.0, rect.get_center().y + baseline_offset),
+			badge.text, HORIZONTAL_ALIGNMENT_LEFT, -1, AI_BADGE_FONT_PX, accent)
 
 func indoor_badge_rect() -> Rect2:
 	if _indoor_focus_id == 0 or not is_instance_valid(camera) or camera.is_position_behind(_indoor_roof):
@@ -1097,6 +1252,7 @@ func _cancel_when_hidden() -> void:
 	if not is_visible_in_tree():
 		_cancel_gesture()
 		cancel_camera_motion()
+	_sync_resident_ai_timer()
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
