@@ -225,7 +225,7 @@ def main():
             "- 時間、模式、設定在上方；載入世界或進入示範不會自動切換目前模式。地圖編輯時，請自行切到觀察者或上帝模式再執行。\n"
             "- 左側六個入口只展開當前分類；世界、存檔、AI 和教學在「更多」。\n"
             "- 右側卡片只在選中項目時出現，可按 × 或 Esc 關閉。需要大字可用上方「設定」。\n"
-            "- 「設定 → 畫面解析度」可選螢幕支援的 1080p、1440p、4K 或原生全螢幕；字級獨立。"
+            "- 「設定 → 畫面解析度」可選支援的 1080p、1440p、4K 或原生全螢幕。最大化／全螢幕保留更多介面空間；字級仍可另調。"
             "選「恢復自動畫面」可退回一般視窗，不影響存檔。\n"
             "- 想新增角色：切「上帝模式」，在陸地按一下右鍵，選「新增角色」再選種族。"
             "3D 按住右鍵拖曳仍是平移。\n\n"
@@ -277,7 +277,7 @@ def main():
         start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
               ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK",
                "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
-               "GENESIS_CAMERA_MOTION_UI_OK",
+               "GENESIS_CAMERA_MOTION_UI_OK", "GENESIS_DISPLAY_DENSITY_UI_OK",
                "GENESIS_RESIDENT_MODELS_UI_OK", "GENESIS_TILE_SELECTION_UI_OK",
                "GENESIS_CONTEXT_SPAWN_UI_OK", "GENESIS_BIOME_GENERATION_UI_OK",
                "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK",

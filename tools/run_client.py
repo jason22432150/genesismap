@@ -151,7 +151,7 @@ def main():
                                            "GENESIS_NATIVE_DISPLAY_UI_OK", "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK",
                                            "GENESIS_RESIDENTIAL_EXPANSION_UI_OK", "GENESIS_MODE_CONTINUITY_UI_OK",
                                            "GENESIS_BUILDING_SCALE_UI_OK", "GENESIS_TAILNET_PROFILE_UI_OK",
-                                           "GENESIS_CAMERA_MOTION_UI_OK"))
+                                           "GENESIS_CAMERA_MOTION_UI_OK", "GENESIS_DISPLAY_DENSITY_UI_OK"))
         probe = ["--headless", "--script", str(ROOT / "tools" / "roundtrip_probe.gd"), "--"]
         database = str(tmp / "two-process-test.sqlite")
         assert_process(probe + ["write", database], "GENESIS_EDIT_WRITE_OK")
