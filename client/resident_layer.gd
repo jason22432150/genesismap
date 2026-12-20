@@ -219,6 +219,8 @@ func update_residents(entries: Array[Dictionary], zoom: float, tick := -1) -> vo
 			"visual_offset": entry.get("visual_offset", Vector3.ZERO),
 			"visual_scale": float(entry.get("visual_scale", 1.0)),
 			"focus_marker_floor": float(entry.get("focus_marker_floor", -INF)),
+			"indoors": bool(entry.get("indoors", false)),
+			"indoor_marker": entry.get("indoor_marker", Vector3.ZERO),
 		}
 		active_ids.append(id)
 		if left > 0.0:
@@ -282,7 +284,7 @@ func _group() -> void:
 			if state.guard:
 				state.badge_index = _groups.badges.size()
 				_groups.badges.append(id)
-		else:
+		elif not state.indoors:
 			_groups.marks.append(id)
 		if state.focused:
 			state.ring_index = _groups.rings.size()
@@ -350,6 +352,10 @@ func _render_ring(state: Dictionary) -> void:
 	var scale := float(state.visual_scale) if state.detail else clampf(_zoom / 48.0, 1.0, 11.0)
 	var pos: Vector3 = state.display_position + (state.visual_offset if state.detail else Vector3.ZERO)
 	pos.y = maxf(pos.y, float(state.focus_marker_floor))
+	if state.indoors:
+		pos = state.indoor_marker
+		# Keep a small physical roof ring; the badge carries far-zoom legibility.
+		scale = 1.0
 	var i := int(state.ring_index)
 	var raised := pos + Vector3.UP * (scale * 0.05)
 	state.focus_ring_position = raised

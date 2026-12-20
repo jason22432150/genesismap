@@ -34,6 +34,7 @@ const SelectionCard = preload("res://selection_card.gd")
 const DisplaySettings = preload("res://display_settings.gd")
 const DisplayDensity = preload("res://display_density.gd")
 const DisplayDensitySmoke = preload("res://display_density_smoke.gd")
+const ResidentIndoorSmoke = preload("res://resident_indoor_smoke.gd")
 const DisplaySceneSmoke = preload("res://display_scene_smoke.gd")
 const FullscreenTypographySmoke = preload("res://fullscreen_typography_smoke.gd")
 const HudSmoke = preload("res://hud_smoke.gd")
@@ -1663,6 +1664,7 @@ func _refresh() -> void:
 		overview.chinese = chinese
 		overview.redraw(world, selected, tribes, ui_snapshot.residents)
 	else:
+		world_atlas.chinese = chinese
 		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings, int(ui_snapshot.tick))
 		world_atlas.set_selection_overlay(selected, selection)
 		if follow_camera_enabled and follow_id != 0 and selected != INVALID \
@@ -2293,6 +2295,8 @@ func _smoke() -> void:
 		failure = await FullscreenTypographySmoke.exercise(self)
 	if failure.is_empty():
 		failure = await DisplayDensitySmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ResidentIndoorSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ResidentMotionSmoke.exercise(self)
 	if failure.is_empty():

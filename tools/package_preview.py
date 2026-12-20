@@ -234,6 +234,7 @@ def main():
             "- 上帝模式 → 左側「建造」，點選建築左上角（地圖座標往東與往南增長），再送出。"
             "聚落、住宅、工坊 2×2，倉庫 2×1，營地與資源仍是 1×1。可點占地內任一格，按「近看物件」。\n"
             "- 舊共用據點只顯示一棟主要建築，選取後仍可查看同格內的全部設施；舊位置不會搬動。\n"
+            "- 3D 營地的戶外居民保持正常大小；「居民 → 居民追蹤」的對象進入有占地的建築時，屋頂會標「屋內」。\n"
             "- 多格占地自 v8 起記錄；若要回舊預覽，請先備份 Windows 的 `%APPDATA%\\GenesisMap`，"
             "以免舊版無法讀取新寫入的手動存檔或自動存檔。\n\n"
             "## 有限生態與居民自治\n\n"
@@ -278,6 +279,7 @@ def main():
               ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK",
                "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
                "GENESIS_CAMERA_MOTION_UI_OK", "GENESIS_DISPLAY_DENSITY_UI_OK",
+               "GENESIS_RESIDENT_INDOOR_UI_OK",
                "GENESIS_RESIDENT_MODELS_UI_OK", "GENESIS_TILE_SELECTION_UI_OK",
                "GENESIS_CONTEXT_SPAWN_UI_OK", "GENESIS_BIOME_GENERATION_UI_OK",
                "GENESIS_OBJECT_MODELS_UI_OK", "GENESIS_BUILDING_FOOTPRINTS_UI_OK",
