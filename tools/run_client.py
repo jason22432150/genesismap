@@ -14,6 +14,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from resident_ai_activity_probe import run_resident_ai_activity_probe
+
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "client"
 RELEASE = "4.4.1-stable"
@@ -198,7 +200,8 @@ def main():
                                            "GENESIS_RESIDENTIAL_EXPANSION_UI_OK", "GENESIS_MODE_CONTINUITY_UI_OK",
                                            "GENESIS_BUILDING_SCALE_UI_OK", "GENESIS_TAILNET_PROFILE_UI_OK",
                                            "GENESIS_CAMERA_MOTION_UI_OK", "GENESIS_DISPLAY_DENSITY_UI_OK",
-                                           "GENESIS_RESIDENT_INDOOR_UI_OK", "GENESIS_LLAMA_CPP_PROFILE_UI_OK"))
+                                           "GENESIS_RESIDENT_INDOOR_UI_OK", "GENESIS_LLAMA_CPP_PROFILE_UI_OK",
+                                           "GENESIS_RESIDENT_AI_STATUS_UI_OK"))
         probe = ["--headless", "--script", str(ROOT / "tools" / "roundtrip_probe.gd"), "--"]
         database = str(tmp / "two-process-test.sqlite")
         assert_process(probe + ["write", database], "GENESIS_EDIT_WRITE_OK")
@@ -214,6 +217,7 @@ def main():
             ["--headless", "--script", str(ROOT / "tools" / "llama_compat_probe.gd"), "--", str(port)],
             "GENESIS_LLAMA_CPP_RUNTIME_OK",
         ), llama_cpp=True)
+        run_resident_ai_activity_probe(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",
                         str(tmp / "playable-test.sqlite")], "GENESIS_PLAYABLE_NATIVE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "tutorial_isolation_probe.gd"), "--",

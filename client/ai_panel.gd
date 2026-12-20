@@ -181,7 +181,7 @@ func refresh_controls() -> void:
 	config_toggle.visible = _is_god()
 	_show_config(config_toggle.button_pressed)
 
-func refresh() -> void:
+func refresh(public_state: Variant = null) -> void:
 	refresh_controls()
 	if active_world != app.world:
 		active_world = app.world
@@ -192,7 +192,7 @@ func refresh() -> void:
 		_reset_tailnet_draft()
 		_reset_llama_cpp_draft()
 		_saved_tailnet_profiles.clear()
-	var state: Variant = JSON.parse_string(app.world.ai_status_json())
+	var state: Variant = public_state if public_state is Dictionary else JSON.parse_string(app.world.ai_status_json())
 	if not state is Dictionary:
 		status.text = app._tr("暫無 AI 狀態。", "No AI status available.")
 		return

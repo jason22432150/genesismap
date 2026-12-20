@@ -230,16 +230,35 @@ pub enum PublicOutcome {
     Fallback,
     Paused,
 }
+/// An opaque native sequence, encoded as decimal text so JSON consumers that
+/// use floating-point numbers cannot round or conflate adjacent IDs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PublicSequence(u64);
+
+impl Serialize for PublicSequence {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct PublicReport {
     pub agent: AgentId,
     pub tick: u64,
     pub outcome: PublicOutcome,
     pub reason: Option<ScheduleError>,
+    pub assignment_id: PublicSequence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<PublicSequence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<Proposal>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct PublicAgent {
     pub id: AgentId,
+    pub assignment_id: PublicSequence,
+    /// An authorized current external request whose worker has not returned.
+    pub thinking: bool,
     pub external: bool,
     pub paused: bool,
     pub pending: bool,
@@ -283,6 +302,7 @@ enum Work {
 }
 struct Slot {
     config: AgentConfig,
+    assignment_id: PublicSequence,
     timing: DecisionTiming,
     next_tick: u64,
     next_manual_ms: u64,
@@ -292,18 +312,38 @@ struct Slot {
     paused: bool,
     work: Work,
 }
+struct PendingReceipt {
+    agent: AgentId,
+    assignment_id: PublicSequence,
+    action: Proposal,
+}
+impl PendingReceipt {
+    fn report(&self, serial: u64, tick: u64, outcome: PublicOutcome) -> PublicReport {
+        PublicReport {
+            agent: self.agent,
+            tick,
+            outcome,
+            reason: None,
+            assignment_id: self.assignment_id,
+            decision_id: Some(PublicSequence(serial)),
+            action: Some(self.action),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Scheduler {
     agents: BTreeMap<AgentId, Slot>,
     used_by_agent: BTreeMap<AgentId, u32>,
     reports: VecDeque<PublicReport>,
-    awaiting: BTreeMap<u64, AgentId>,
+    awaiting: BTreeMap<u64, PendingReceipt>,
     // Physical reservations are independent of logical tickets and survive
     // reassignment/reset until acknowledged by the host. At most MAX_IN_FLIGHT.
     flights: BTreeMap<AgentId, Flight>,
     profile_attempts: BTreeMap<String, u32>,
     total_attempts: u32,
     serial: u64,
+    assignment_serial: u64,
     last_ms: u64,
     cursor: Option<AgentId>,
 }
@@ -341,11 +381,17 @@ impl Scheduler {
             .copied()
             .unwrap_or_default();
         let revision = self.agents.get(&config.id).map_or(0, |slot| slot.revision);
+        let assignment = self
+            .assignment_serial
+            .checked_add(1)
+            .ok_or(ScheduleError::Exhausted)?;
+        self.assignment_serial = assignment;
         self.revoke_flight(config.id);
         self.agents.insert(
             config.id,
             Slot {
                 config,
+                assignment_id: PublicSequence(assignment),
                 timing,
                 next_tick: 0,
                 next_manual_ms: 0,
@@ -391,7 +437,7 @@ impl Scheduler {
         for flight in self.flights.values_mut() {
             flight.revoked = true;
         }
-        // Keep physical reservations, global/profile billing and the serial.
+        // Keep physical reservations, global/profile billing and both sequences.
     }
     pub fn reset_world(&mut self) {
         self.clear_world();
@@ -403,22 +449,54 @@ impl Scheduler {
         self.reports.iter().copied().collect()
     }
     pub fn public_agents(&self) -> Vec<PublicAgent> {
+        self.public_agents_at(self.last_ms)
+    }
+
+    /// Project deadlines without polling, charging budgets or mutating state.
+    /// Hosts with separate workers should use the exact worker-aware variant.
+    pub fn public_agents_at(&self, now_ms: u64) -> Vec<PublicAgent> {
+        self.public_agents_with_active_workers(now_ms, |_| true)
+    }
+
+    /// A read-only UI view. A completed worker awaiting the game's next tick
+    /// can remain physically reserved but must not be displayed as thinking.
+    pub fn public_agents_with_active_workers(
+        &self,
+        now_ms: u64,
+        worker_is_running: impl Fn(Ticket) -> bool,
+    ) -> Vec<PublicAgent> {
+        let now = self.last_ms.max(now_ms);
         self.agents
             .iter()
-            .map(|(&id, slot)| PublicAgent {
-                id,
-                external: slot.config.profile != LOCAL_PROFILE,
-                paused: slot.paused,
-                pending: self.awaiting.values().any(|&awaiting| awaiting == id)
-                    || slot.followup
-                    || matches!(slot.work, Work::Queued | Work::Retry { .. }),
-                in_flight: self.flights.contains_key(&id),
-                waiting_for_worker: self
-                    .flights
-                    .get(&id)
-                    .is_some_and(|flight| flight.timed_out || flight.revoked),
-                used_attempts: slot.used,
-                attempt_budget: slot.config.budget,
+            .map(|(&id, slot)| {
+                let external = slot.config.profile != LOCAL_PROFILE;
+                let flight = self.flights.get(&id);
+                let thinking = external
+                    && !slot.paused
+                    && matches!(
+                        (&slot.work, flight),
+                        (Work::Active(live), Some(active))
+                            if active.ticket == live.request.ticket
+                                && !active.timed_out
+                                && !active.revoked
+                                && now < live.request.deadline_ms
+                                && worker_is_running(active.ticket)
+                    );
+                PublicAgent {
+                    id,
+                    assignment_id: slot.assignment_id,
+                    external,
+                    thinking,
+                    paused: slot.paused,
+                    pending: self.awaiting.values().any(|receipt| receipt.agent == id)
+                        || slot.followup
+                        || matches!(slot.work, Work::Queued | Work::Retry { .. }),
+                    in_flight: flight.is_some(),
+                    waiting_for_worker: flight
+                        .is_some_and(|flight| flight.timed_out || flight.revoked),
+                    used_attempts: slot.used,
+                    attempt_budget: slot.config.budget,
+                }
             })
             .collect()
     }
@@ -430,17 +508,13 @@ impl Scheduler {
         // Authoritative tick events are bounded by the core's command and population limits.
         for event in events {
             if let EventKind::ModelResolved { serial, applied } = event.kind {
-                if let Some(agent) = self.awaiting.remove(&serial) {
-                    self.report(
-                        agent,
-                        event.tick,
-                        if applied {
-                            PublicOutcome::Executed
-                        } else {
-                            PublicOutcome::Rejected
-                        },
-                        None,
-                    );
+                if let Some(receipt) = self.awaiting.remove(&serial) {
+                    let outcome = if applied {
+                        PublicOutcome::Executed
+                    } else {
+                        PublicOutcome::Rejected
+                    };
+                    self.publish(receipt.report(serial, event.tick, outcome));
                 }
                 continue;
             }
@@ -466,15 +540,21 @@ impl Scheduler {
         outcome: PublicOutcome,
         reason: Option<ScheduleError>,
     ) {
-        if self.reports.len() == REPORT_CAP {
-            self.reports.pop_front();
-        }
-        self.reports.push_back(PublicReport {
+        self.publish(PublicReport {
             agent,
             tick,
             outcome,
             reason,
+            assignment_id: self.agents[&agent].assignment_id,
+            decision_id: None,
+            action: None,
         });
+    }
+    fn publish(&mut self, report: PublicReport) {
+        if self.reports.len() == REPORT_CAP {
+            self.reports.pop_front();
+        }
+        self.reports.push_back(report);
     }
     fn fallback(&mut self, agent: AgentId, tick: u64, reason: ScheduleError) {
         let slot = self.agents.get_mut(&agent).expect("known agent");
@@ -617,7 +697,7 @@ impl Scheduler {
         }
         let mut requests = Vec::new();
         for id in order {
-            if self.awaiting.values().any(|&awaiting| awaiting == id) {
+            if self.awaiting.values().any(|receipt| receipt.agent == id) {
                 continue;
             }
             let slot = self.agents.get_mut(&id).expect("known agent");
@@ -773,12 +853,18 @@ impl Scheduler {
             self.retry_or_fallback(world, ticket.agent, live, now, ScheduleError::Timeout, true);
             return Err(ScheduleError::Timeout);
         }
-        let action = (|| {
+        let verified = (|| {
             if !Self::fresh(world, &live.decision, ticket.agent, now) {
                 return Err(ScheduleError::Stale);
             }
-            let Some(action) = Proposal::parse(json)?.command(ticket.agent)? else {
-                return Ok(PublicOutcome::Wait);
+            let proposal = Proposal::parse(json)?;
+            let receipt = PendingReceipt {
+                agent: ticket.agent,
+                assignment_id: self.agents[&ticket.agent].assignment_id,
+                action: proposal,
+            };
+            let Some(action) = proposal.command(ticket.agent)? else {
+                return Ok(receipt.report(ticket.serial, world.tick(), PublicOutcome::Wait));
             };
             world
                 .queue(Command::ModelProposal {
@@ -786,12 +872,13 @@ impl Scheduler {
                     action,
                 })
                 .map_err(|_| ScheduleError::WorldQueueFull)?;
-            self.awaiting.insert(ticket.serial, ticket.agent);
-            Ok(PublicOutcome::Queued)
+            let report = receipt.report(ticket.serial, world.tick(), PublicOutcome::Queued);
+            self.awaiting.insert(ticket.serial, receipt);
+            Ok(report)
         })();
-        match action {
-            Ok(outcome) => {
-                self.report(ticket.agent, world.tick(), outcome, None);
+        match verified {
+            Ok(report) => {
+                self.publish(report);
                 Ok(())
             }
             Err(error) => {

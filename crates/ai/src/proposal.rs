@@ -1,10 +1,11 @@
 use crate::{AgentId, ScheduleError};
 use genesis_core::{Building, ModelAction, NationPolicy};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const MAX_RESPONSE_BYTES: usize = 1_024;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Proposal {
     Wait,
     Rest {},

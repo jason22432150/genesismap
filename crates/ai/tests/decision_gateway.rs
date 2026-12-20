@@ -584,3 +584,218 @@ fn completion_at_deadline_is_rejected_even_without_poll_and_still_releases_fligh
         PublicOutcome::Wait
     );
 }
+
+#[test]
+fn live_indicator_requires_an_exact_running_and_unexpired_nonlocal_worker() {
+    let mut world = setup();
+    let actor = AgentId::Resident(1);
+    let mut scheduler = Scheduler::new();
+    scheduler.configure(config(actor, "provider", 8)).unwrap();
+    scheduler.trigger(actor).unwrap();
+    let queued = scheduler.public_agents_at(0)[0];
+    assert!(queued.pending && !queued.thinking && !queued.in_flight);
+    let current = scheduler.poll(&world, 0).pop().unwrap();
+
+    assert!(scheduler.public_agents_at(1)[0].thinking);
+    assert!(
+        scheduler.public_agents_with_active_workers(1, |ticket| ticket == current.ticket)[0]
+            .thinking
+    );
+    let finished = scheduler.public_agents_with_active_workers(1, |_| false)[0];
+    assert!(!finished.thinking && finished.in_flight);
+    assert!(!scheduler.public_agents_at(current.deadline_ms)[0].thinking);
+    // UI read-only projection does not retire the ticket, progress time,
+    // or advance the attempt counter while the game's world is paused.
+    assert!(scheduler.public_agents()[0].thinking);
+    assert!(scheduler.public_reports().is_empty());
+    assert_eq!(scheduler.total_attempts(), 1);
+
+    assert!(scheduler.poll(&world, current.deadline_ms).is_empty());
+    let awaiting_physical_return = scheduler.public_agents_at(current.deadline_ms)[0];
+    assert!(
+        awaiting_physical_return.pending
+            && awaiting_physical_return.waiting_for_worker
+            && !awaiting_physical_return.thinking
+    );
+    scheduler.configure(AgentConfig::local(actor)).unwrap();
+    let offline = scheduler.public_agents_at(current.deadline_ms + 1)[0];
+    assert!(offline.in_flight && !offline.thinking && !offline.external);
+    assert_eq!(
+        scheduler.complete(
+            &mut world,
+            current.ticket,
+            current.deadline_ms + 1,
+            r#"{"action":"rest"}"#,
+        ),
+        Err(ScheduleError::UnknownTicket)
+    );
+    assert!(scheduler.poll(&world, 20_000).is_empty());
+    let report = scheduler.public_reports().pop().unwrap();
+    assert_eq!(report.outcome, PublicOutcome::LocalRules);
+    assert!(report.action.is_none() && report.decision_id.is_none());
+}
+
+#[test]
+fn queued_and_native_resolution_share_the_same_valid_action_and_original_assignment() {
+    let mut world = setup();
+    let mut scheduler = Scheduler::new();
+    let actor = AgentId::Tribe(1);
+    scheduler.configure(config(actor, "before", 8)).unwrap();
+    let assignment = scheduler.public_agents()[0].assignment_id;
+    let request = scheduler.poll(&world, 0).pop().unwrap();
+    scheduler
+        .complete(
+            &mut world,
+            request.ticket,
+            1,
+            r#"{"action":"build","building":"warehouse"}"#,
+        )
+        .unwrap();
+
+    let queued = scheduler.public_reports()[0];
+    assert_eq!(queued.outcome, PublicOutcome::Queued);
+    assert_eq!(queued.assignment_id, assignment);
+    let serialized = serde_json::to_value(queued).unwrap();
+    assert_eq!(serialized["decision_id"], request.ticket.serial.to_string());
+    assert_eq!(
+        serialized["action"],
+        serde_json::json!({"kind": "build", "building": "warehouse"})
+    );
+    let actor_state = scheduler.public_agents()[0];
+    assert!(actor_state.pending && !actor_state.thinking && !actor_state.in_flight);
+
+    scheduler.configure(config(actor, "after", 8)).unwrap();
+    let new_assignment = scheduler.public_agents()[0].assignment_id;
+    assert_ne!(new_assignment, assignment);
+    let results = world.step();
+    scheduler.notify_events(&world, &results);
+    let rejected = scheduler.public_reports()[1];
+    assert_eq!(rejected.outcome, PublicOutcome::Rejected);
+    assert_eq!(rejected.action, queued.action);
+    assert_eq!(rejected.decision_id, queued.decision_id);
+    assert_eq!(rejected.assignment_id, assignment);
+    assert_ne!(rejected.assignment_id, new_assignment);
+    scheduler.notify_events(&world, &results);
+    assert_eq!(scheduler.public_reports().len(), 2);
+    assert_eq!(scheduler.public_agents()[0].assignment_id, new_assignment);
+
+    let newer = scheduler.poll(&world, 500).pop().unwrap();
+    scheduler
+        .complete(&mut world, newer.ticket, 501, r#"{"action":"wait"}"#)
+        .unwrap();
+    let wait = scheduler.public_reports()[2];
+    assert_eq!(wait.outcome, PublicOutcome::Wait);
+    assert_eq!(wait.assignment_id, new_assignment);
+    assert_ne!(wait.decision_id, queued.decision_id);
+    let wire = serde_json::to_value(wait).unwrap();
+    assert_eq!(wire["action"], serde_json::json!({"kind": "wait"}));
+    assert!(wire["assignment_id"].is_string());
+}
+
+#[test]
+fn safe_action_fields_are_disjoint_and_only_native_success_marks_execution() {
+    for (actor, proposal, expected) in [
+        (
+            AgentId::Resident(1),
+            r#"{"action":"rest"}"#,
+            serde_json::json!({"kind":"rest"}),
+        ),
+        (
+            AgentId::Tribe(1),
+            r#"{"action":"craft","batches":4}"#,
+            serde_json::json!({"kind":"craft","batches":4}),
+        ),
+        (
+            AgentId::Tribe(1),
+            r#"{"action":"set_policy","policy":"craft"}"#,
+            serde_json::json!({"kind":"set_policy","policy":"craft"}),
+        ),
+    ] {
+        let mut world = setup();
+        if matches!(actor, AgentId::Resident(_)) {
+            world.step();
+            let mut tired = world.snapshot();
+            tired.entities[0].energy = 60;
+            world = Simulation::restore(tired).unwrap();
+        }
+        let mut scheduler = Scheduler::new();
+        scheduler.configure(config(actor, "profile", 7)).unwrap();
+        let next = scheduler.poll(&world, 0).pop().unwrap();
+        scheduler
+            .complete(&mut world, next.ticket, 1, proposal)
+            .unwrap();
+        let queued = scheduler.public_reports()[0];
+        assert_eq!(queued.outcome, PublicOutcome::Queued);
+        assert_eq!(serde_json::to_value(queued).unwrap()["action"], expected);
+        let events = world.step();
+        scheduler.notify_events(&world, &events);
+        let receipt = scheduler.public_reports()[1];
+        assert_eq!(receipt.action, queued.action);
+        assert_eq!(receipt.decision_id, queued.decision_id);
+        assert_eq!(
+            receipt.outcome,
+            match actor {
+                AgentId::Resident(_) => PublicOutcome::Executed,
+                AgentId::Tribe(_) => PublicOutcome::Rejected,
+            }
+        );
+    }
+}
+
+#[test]
+fn untrusted_failed_timed_out_or_stale_models_have_no_displayable_action() {
+    let actor = AgentId::Resident(1);
+    for (proposal, expected) in [
+        (
+            r#"{"action":"rest","reasoning":"secret prose"}"#,
+            ScheduleError::InvalidProposal,
+        ),
+        (r#"{"action":"rest""#, ScheduleError::InvalidProposal),
+        (
+            r#"{"action":"craft","batches":1}"#,
+            ScheduleError::Unauthorized,
+        ),
+        (r#"{"action":"wait"}"#, ScheduleError::Stale),
+        (r#"{"action":"wait"}"#, ScheduleError::Timeout),
+        ("", ScheduleError::ProviderFailure),
+    ] {
+        let mut world = setup();
+        let mut scheduler = Scheduler::new();
+        let mut settings = config(actor, "provider", 7);
+        settings.fallback = Fallback::PauseAgent;
+        scheduler.configure(settings).unwrap();
+        let next = scheduler.poll(&world, 0).pop().unwrap();
+        match expected {
+            ScheduleError::ProviderFailure => {
+                // Transport rejects the response before proposal parsing.
+                scheduler.fail(&world, next.ticket, 1, false).unwrap();
+            }
+            ScheduleError::Timeout => {
+                assert_eq!(
+                    scheduler.complete(&mut world, next.ticket, 15_001, proposal),
+                    Err(expected)
+                );
+            }
+            _ => {
+                if expected == ScheduleError::Stale {
+                    for _ in 0..101 {
+                        world.step();
+                    }
+                }
+                assert_eq!(
+                    scheduler.complete(&mut world, next.ticket, 1, proposal),
+                    Err(expected)
+                );
+            }
+        }
+        let report = scheduler.public_reports()[0];
+        assert_eq!(report.reason, Some(expected));
+        assert!(report.action.is_none() && report.decision_id.is_none());
+        assert_eq!(report.outcome, PublicOutcome::Paused);
+        let json = serde_json::to_value(report).unwrap();
+        assert!(json.get("action").is_none() && json.get("decision_id").is_none());
+        assert!(!json.to_string().contains("secret prose"));
+        assert!(world.snapshot().pending.is_empty());
+        assert!(!scheduler.public_agents()[0].thinking);
+    }
+}

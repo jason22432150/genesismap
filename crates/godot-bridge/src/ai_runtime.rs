@@ -12,7 +12,11 @@ use godot::prelude::GString;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
-    sync::mpsc::{channel, Receiver, Sender},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{channel, Receiver, Sender},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -52,6 +56,8 @@ pub struct AiRuntime {
     profiles: BTreeMap<String, Connection>,
     usage: BTreeMap<String, Usage>,
     profile_revision: u64,
+    // Four physical workers at most, keyed separately from reused actor IDs.
+    workers: BTreeMap<AgentId, (Ticket, Arc<AtomicBool>)>,
     clock: Instant,
     tx: Sender<Finished>,
     rx: Receiver<Finished>,
@@ -90,6 +96,7 @@ impl AiRuntime {
             profiles: BTreeMap::new(),
             usage: BTreeMap::new(),
             profile_revision: 0,
+            workers: BTreeMap::new(),
             clock: Instant::now(),
             tx,
             rx,
@@ -261,6 +268,13 @@ impl AiRuntime {
         // Completion also acknowledges the physical worker to the scheduler.
         // This is required even for expired or replaced world/profile tickets.
         while let Ok(finished) = self.rx.try_recv() {
+            if self
+                .workers
+                .get(&finished.ticket.agent)
+                .is_some_and(|(current, _)| *current == finished.ticket)
+            {
+                self.workers.remove(&finished.ticket.agent);
+            }
             let current = self
                 .profiles
                 .get(&finished.profile)
@@ -363,6 +377,8 @@ impl AiRuntime {
                 AgentId::Resident(_) => ProposalScope::Resident,
             };
             let runtime_clock = self.clock;
+            let worker_running = Arc::new(AtomicBool::new(true));
+            let worker_latch = Arc::clone(&worker_running);
             let spawn = std::thread::Builder::new()
                 .name("genesismap-model".into())
                 .spawn(move || {
@@ -381,6 +397,9 @@ impl AiRuntime {
                     }))
                     .unwrap_or(Err(ProviderError::Unavailable));
                     let done = Instant::now();
+                    // The UI can read this without draining a completion or
+                    // applying an action while simulation is paused.
+                    worker_latch.store(false, Ordering::Release);
                     let _ = tx.send(Finished {
                         ticket,
                         profile: alias,
@@ -391,6 +410,7 @@ impl AiRuntime {
                     });
                 });
             if spawn.is_ok() {
+                self.workers.insert(ticket.agent, (ticket, worker_running));
                 self.usage.entry(request.profile).or_default().requests += 1;
             } else {
                 let _ = self.scheduler.fail(sim, request.ticket, now, false);
@@ -410,6 +430,17 @@ impl AiRuntime {
                 "total_tokens":usage.map_or(0,|u|u.provider_total_tokens), "transport_errors":usage.map_or(0,|u|u.transport_errors), "last_latency_ms":usage.map_or(0,|u|u.last_latency_ms)})
         }).collect();
         // No endpoint paths, credentials, request body, response text, or access to unscoped world data.
-        json!({"profiles":profiles, "agents":self.scheduler.public_agents(), "reports":self.scheduler.public_reports()}).to_string()
+        let now = elapsed_ms(self.clock, Instant::now());
+        let agents = self
+            .scheduler
+            .public_agents_with_active_workers(now, |ticket| {
+                self.workers
+                    .get(&ticket.agent)
+                    .is_some_and(|(current, running)| {
+                        *current == ticket && running.load(Ordering::Acquire)
+                    })
+            });
+        json!({"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports()})
+            .to_string()
     }
 }
