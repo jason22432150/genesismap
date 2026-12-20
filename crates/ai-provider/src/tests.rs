@@ -123,6 +123,8 @@ fn sends_expected_http_json_without_placing_key_in_messages() {
         r#"{"food":1}"#,
         32,
         Some(SECRET),
+        None,
+        attempt_deadline(&profile, None),
     )
     .unwrap();
     worker.join().unwrap();
@@ -156,7 +158,15 @@ fn remote_redirect_does_not_forward_authentication() {
     });
     let profile = Profile::new("trader", &url, "fixture", true, 2_000).unwrap();
     assert!(matches!(
-        complete_inner(&profile, "Choose action", "{}", 32, Some(SECRET)),
+        complete_inner(
+            &profile,
+            "Choose action",
+            "{}",
+            32,
+            Some(SECRET),
+            None,
+            attempt_deadline(&profile, None)
+        ),
         Err(ProviderError::Redirect)
     ));
     worker.join().unwrap();
@@ -176,17 +186,34 @@ fn status_echo_tools_oversize_and_timeout_fail_closed() {
     });
     let profile = Profile::new("trader", &url, "fixture", true, 2_000).unwrap();
     assert!(matches!(
-        complete_inner(&profile, "Choose action", "{}", 32, Some(SECRET)),
+        complete_inner(
+            &profile,
+            "Choose action",
+            "{}",
+            32,
+            Some(SECRET),
+            None,
+            attempt_deadline(&profile, None)
+        ),
         Err(ProviderError::HttpStatus(401))
     ));
     worker.join().unwrap();
 
-    for response in [
-        format!(r#"{{"choices":[{{"message":{{"content":"{SECRET}"}}}}]}}"#),
-        r#"{"choices":[{"message":{"content":"yes","tool_calls":[{"name":"ignored"}]}}]}"#
-            .to_string(),
-        r#"{"choices":[{"message":{"content":"unfinished"},"finish_reason":"length"}]}"#
-            .to_string(),
+    for (response, rejected) in [
+        (
+            format!(r#"{{"choices":[{{"message":{{"content":"{SECRET}"}}}}]}}"#),
+            ProviderError::InvalidResponse,
+        ),
+        (
+            r#"{"choices":[{"message":{"content":"yes","tool_calls":[{"name":"ignored"}]}}]}"#
+                .to_string(),
+            ProviderError::InvalidResponse,
+        ),
+        (
+            r#"{"choices":[{"message":{"content":"unfinished"},"finish_reason":"length"}]}"#
+                .to_string(),
+            ProviderError::ResponseTruncated,
+        ),
     ] {
         let (url, worker) = server(move |mut stream| {
             request(&mut stream);
@@ -194,8 +221,8 @@ fn status_echo_tools_oversize_and_timeout_fail_closed() {
         });
         let profile = Profile::new("trader", &url, "fixture", true, 2_000).unwrap();
         assert!(matches!(
-            complete_inner(&profile, "Choose action", "{}", 32, Some(SECRET)),
-            Err(ProviderError::InvalidResponse)
+            complete_inner(&profile, "Choose action", "{}", 32, Some(SECRET), None, attempt_deadline(&profile, None)),
+            Err(error) if error == rejected
         ));
         worker.join().unwrap();
     }
@@ -239,5 +266,201 @@ fn a_slow_body_is_bounded() {
         complete(&profile, "Choose action", "{}", 32),
         Err(ProviderError::Timeout)
     ));
+    worker.join().unwrap();
+}
+
+#[test]
+fn standard_body_is_unchanged_even_when_the_scheduler_provides_a_scope() {
+    use serde_json::json;
+    let (url, worker) = server(|mut stream| {
+        let (_head, outbound) = request(&mut stream);
+        assert_eq!(
+            outbound,
+            json!({
+                "model":"fixture",
+                "messages":[{"role":"system","content":"Choose a game action"},
+                    {"role":"user","content":"{}"}],
+                "max_tokens":128, "n":1, "stream":false,
+            })
+        );
+        respond(&mut stream, "200 OK", REPLY);
+    });
+    let profile = Profile::new("fixture", &url, "fixture", false, 2_000).unwrap();
+    assert_eq!(profile.compatibility(), ProviderCompatibility::Standard);
+    assert!(complete_for_scope(
+        &profile,
+        ProposalScope::Tribe,
+        "Choose a game action",
+        "{}",
+        128
+    )
+    .is_ok());
+    worker.join().unwrap();
+}
+
+#[test]
+fn llama_uses_closed_full_scope_schemas_and_allows_non_wait_results() {
+    use serde_json::json;
+    fn branch(action: &str, other: serde_json::Value, required: &[&str]) -> serde_json::Value {
+        let mut fields = other.as_object().unwrap().clone();
+        fields.insert("action".into(), json!({"type":"string","enum":[action]}));
+        json!({
+            "type":"object", "properties":fields, "required":required, "additionalProperties":false,
+        })
+    }
+    for (scope, name, schema, success) in [
+        (
+            ProposalScope::Resident,
+            "genesismap_resident_action",
+            json!({"anyOf":[branch("wait", json!({}), &["action"]), branch("rest", json!({}), &["action"])]}),
+            r#"{"action":"rest"}"#,
+        ),
+        (
+            ProposalScope::Tribe,
+            "genesismap_tribe_action",
+            json!({"anyOf":[
+                branch("wait", json!({}), &["action"]),
+                branch("build", json!({"building":{"type":"string","enum":["settlement","warehouse","workshop"]}}), &["action","building"]),
+                branch("craft", json!({"batches":{"type":"integer","minimum":1,"maximum":4}}), &["action","batches"]),
+                branch("set_policy", json!({"policy":{"type":"string","enum":["subsistence","craft","territorial"]}}), &["action","policy"]),
+            ]}),
+            r#"{"action":"craft","batches":3}"#,
+        ),
+    ] {
+        let (url, worker) = server(move |mut stream| {
+            let (head, outbound) = request(&mut stream);
+            assert!(head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+            assert!(!head.to_ascii_lowercase().contains("authorization:"));
+            assert_eq!(
+                outbound,
+                json!({
+                    "model":"fixture",
+                    "messages":[{"role":"system","content":"Choose a game action"},
+                        {"role":"user","content":"{}"}],
+                    "max_tokens":128, "n":1, "stream":false, "temperature":0,
+                    "chat_template_kwargs":{"enable_thinking":false},
+                    "response_format":{"type":"json_schema","json_schema":{
+                        "name":name, "strict":true, "schema":schema
+                    }},
+                })
+            );
+            respond(&mut stream, "200 OK", &json!({
+                "choices":[{"message":{"role":"assistant","content":success},"finish_reason":"stop"}]
+            }).to_string());
+        });
+        let profile = Profile::new("fixture", &url, "fixture", false, 2_000)
+            .unwrap()
+            .with_compatibility(ProviderCompatibility::LlamaCpp);
+        assert_eq!(profile.compatibility(), ProviderCompatibility::LlamaCpp);
+        let completion =
+            complete_for_scope(&profile, scope, "Choose a game action", "{}", 128).unwrap();
+        assert_eq!(completion.content, success);
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn llama_scope_and_expired_deadline_fail_without_opening_any_socket() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let profile = Profile::new("fixture", &url, "fixture", false, 2_000)
+        .unwrap()
+        .with_compatibility(ProviderCompatibility::LlamaCpp);
+    assert!(matches!(
+        complete(&profile, "Choose a game action", "{}", 128),
+        Err(ProviderError::InvalidRequest)
+    ));
+    assert!(matches!(
+        complete_for_scope_before(
+            &profile,
+            ProposalScope::Tribe,
+            "Choose a game action",
+            "{}",
+            128,
+            Instant::now()
+        ),
+        Err(ProviderError::Timeout)
+    ));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn llama_truncation_tools_and_schema_refusal_never_become_a_completion() {
+    use serde_json::json;
+    let responses = [
+        (
+            "200 OK",
+            json!({"choices":[{"message":{"content":"","reasoning_content":"synthetic-test-only"}, "finish_reason":"length"}]}),
+            ProviderError::ResponseTruncated,
+        ),
+        (
+            "200 OK",
+            json!({"choices":[{"message":{"role":"assistant","content":"ignored","tool_calls":[{"name":"ignored"}]}, "finish_reason":"stop"}]}),
+            ProviderError::InvalidResponse,
+        ),
+        (
+            "200 OK",
+            json!({"choices":[{"message":{"content":"not accepted"}, "finish_reason":"content_filter"}]}),
+            ProviderError::InvalidResponse,
+        ),
+        (
+            "400 Bad Request",
+            json!({"error":"synthetic-test-only"}),
+            ProviderError::HttpStatus(400),
+        ),
+    ];
+    for (status, body, rejected) in responses {
+        let (url, worker) = server(move |mut stream| {
+            request(&mut stream);
+            respond(&mut stream, status, &body.to_string());
+        });
+        let profile = Profile::new("fixture", &url, "fixture", false, 2_000)
+            .unwrap()
+            .with_compatibility(ProviderCompatibility::LlamaCpp);
+        let result = complete_for_scope(
+            &profile,
+            ProposalScope::Resident,
+            "Choose a game action",
+            "{}",
+            128,
+        );
+        assert!(
+            matches!(result, Err(error) if error == rejected && !error.to_string().contains("synthetic-test-only"))
+        );
+        worker.join().unwrap();
+    }
+    assert_eq!(
+        ProviderError::ResponseTruncated.kind(),
+        "response_truncated"
+    );
+}
+
+#[test]
+fn scheduler_deadline_also_bounds_a_started_response_body() {
+    let (url, worker) = server(|mut stream| {
+        request(&mut stream);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 131\r\n\r\n{{").unwrap();
+        stream.flush().unwrap();
+        thread::sleep(Duration::from_millis(700));
+    });
+    let profile = Profile::new("fixture", &url, "fixture", false, 2_000)
+        .unwrap()
+        .with_compatibility(ProviderCompatibility::LlamaCpp);
+    let result = complete_for_scope_before(
+        &profile,
+        ProposalScope::Resident,
+        "Choose a game action",
+        "{}",
+        128,
+        Instant::now() + Duration::from_millis(350),
+    );
+    assert!(matches!(result, Err(ProviderError::Timeout)));
     worker.join().unwrap();
 }

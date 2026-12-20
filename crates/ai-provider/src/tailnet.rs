@@ -4,7 +4,7 @@ use crate::ProviderError;
 use reqwest::Url;
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
-    time::Duration,
+    time::Instant,
 };
 
 const PATH: &str = "/v1/chat/completions";
@@ -64,7 +64,7 @@ pub(super) fn verify(_: Target) -> Result<(), ProviderError> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(super) fn request(_: Target, _: Vec<u8>, _: Duration) -> Result<Vec<u8>, ProviderError> {
+pub(super) fn request(_: Target, _: Vec<u8>, _: Instant) -> Result<Vec<u8>, ProviderError> {
     Err(ProviderError::TailnetUnsupported)
 }
 
@@ -72,10 +72,8 @@ pub(super) fn request(_: Target, _: Vec<u8>, _: Duration) -> Result<Vec<u8>, Pro
 pub(super) fn request(
     target: Target,
     payload: Vec<u8>,
-    timeout: Duration,
+    deadline: Instant,
 ) -> Result<Vec<u8>, ProviderError> {
-    use std::time::Instant;
-    let deadline = Instant::now() + timeout;
     only_verified(
         || platform::verified_route(*target.0.ip()),
         |route| {

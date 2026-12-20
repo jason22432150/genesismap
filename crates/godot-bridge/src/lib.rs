@@ -1132,6 +1132,26 @@ impl GenesisWorld {
         require_key: bool,
         allow_tailscale_http: bool,
     ) -> GString {
+        self.set_ai_profile_with_options(
+            id,
+            endpoint,
+            model,
+            require_key,
+            allow_tailscale_http,
+            false,
+        )
+    }
+
+    #[func]
+    fn set_ai_profile_with_options(
+        &mut self,
+        id: GString,
+        endpoint: GString,
+        model: GString,
+        require_key: bool,
+        allow_tailscale_http: bool,
+        llama_cpp_compatibility: bool,
+    ) -> GString {
         if !self.session.allows_io() {
             return GString::from("tutorial uses local rules only");
         }
@@ -1144,6 +1164,7 @@ impl GenesisWorld {
             &model.to_string(),
             require_key,
             allow_tailscale_http,
+            llama_cpp_compatibility,
         ))
     }
 

@@ -2,10 +2,18 @@
 //! No discovery, redirects, proxies, tools, raw logs, or plaintext key fallback.
 use reqwest::{blocking::Client, header, redirect, Url};
 use serde::{Deserialize, Serialize};
-use std::{fmt, io::Read, net::SocketAddr, time::Duration};
+use std::{
+    fmt,
+    io::Read,
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 use zeroize::Zeroizing;
 
+mod llama;
 mod tailnet;
+
+pub use llama::{ProposalScope, ProviderCompatibility};
 
 const SERVICE: &str = "com.genesismap.providers";
 const MAX_ENDPOINT: usize = 384;
@@ -30,6 +38,7 @@ pub enum ProviderError {
     Redirect,
     HttpStatus(u16),
     InvalidResponse,
+    ResponseTruncated,
     ResponseTooLarge,
 }
 
@@ -49,6 +58,7 @@ impl ProviderError {
             Self::Redirect => "redirect",
             Self::HttpStatus(_) => "http_status",
             Self::InvalidResponse => "invalid_response",
+            Self::ResponseTruncated => "response_truncated",
             Self::ResponseTooLarge => "response_too_large",
         }
     }
@@ -71,6 +81,7 @@ impl fmt::Display for ProviderError {
             Self::Redirect => f.write_str("Provider redirects are not allowed"),
             Self::HttpStatus(code) => write!(f, "Provider returned HTTP {code}"),
             Self::InvalidResponse => f.write_str("Invalid provider response"),
+            Self::ResponseTruncated => f.write_str("Provider response ended at the token limit"),
             Self::ResponseTooLarge => f.write_str("Provider response exceeds limits"),
         }
     }
@@ -87,6 +98,7 @@ pub struct Profile {
     use_api_key: bool,
     timeout_ms: u64,
     tailnet: Option<tailnet::Target>,
+    compatibility: ProviderCompatibility,
 }
 
 impl Profile {
@@ -171,6 +183,7 @@ impl Profile {
             use_api_key,
             timeout_ms,
             tailnet,
+            compatibility: ProviderCompatibility::Standard,
         })
     }
 
@@ -186,6 +199,16 @@ impl Profile {
     pub fn uses_api_key(&self) -> bool {
         self.use_api_key
     }
+    /// Authorize a per-request format, without changing the endpoint or transport.
+    pub fn with_compatibility(mut self, compatibility: ProviderCompatibility) -> Self {
+        self.compatibility = compatibility;
+        self
+    }
+
+    pub fn compatibility(&self) -> ProviderCompatibility {
+        self.compatibility
+    }
+
     pub fn uses_tailscale_http(&self) -> bool {
         self.tailnet.is_some()
     }
@@ -298,6 +321,82 @@ pub fn complete(
     observation_json: &str,
     max_output_tokens: u32,
 ) -> Result<Completion, ProviderError> {
+    complete_with_optional_scope(
+        profile,
+        None,
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        None,
+    )
+}
+
+/// A request made by a native scheduler for an authoritative agent scope.
+/// Standard profiles still send exactly the legacy Chat Completions body.
+pub fn complete_for_scope(
+    profile: &Profile,
+    scope: ProposalScope,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+) -> Result<Completion, ProviderError> {
+    complete_with_optional_scope(
+        profile,
+        Some(scope),
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        None,
+    )
+}
+
+/// Use this for scheduler work; time spent waiting for the worker or the
+/// native credential/route lookup cannot extend the network attempt.
+pub fn complete_for_scope_before(
+    profile: &Profile,
+    scope: ProposalScope,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    deadline: Instant,
+) -> Result<Completion, ProviderError> {
+    complete_with_optional_scope(
+        profile,
+        Some(scope),
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        Some(deadline),
+    )
+}
+
+fn attempt_deadline(profile: &Profile, requested: Option<Instant>) -> Instant {
+    let limit = Instant::now() + Duration::from_millis(profile.timeout_ms);
+    requested.map_or(limit, |deadline| deadline.min(limit))
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, ProviderError> {
+    let time_left = deadline.saturating_duration_since(Instant::now());
+    if time_left.is_zero() {
+        Err(ProviderError::Timeout)
+    } else {
+        Ok(time_left)
+    }
+}
+
+fn complete_with_optional_scope(
+    profile: &Profile,
+    scope: Option<ProposalScope>,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    requested: Option<Instant>,
+) -> Result<Completion, ProviderError> {
+    let deadline = attempt_deadline(profile, requested);
+    remaining(deadline)?;
+    if profile.compatibility() == ProviderCompatibility::LlamaCpp && scope.is_none() {
+        return Err(ProviderError::InvalidRequest);
+    }
     let key = if profile.uses_api_key() {
         Some(credentials::get(profile)?)
     } else {
@@ -309,6 +408,8 @@ pub fn complete(
         observation_json,
         max_output_tokens,
         key.as_ref().map(|k| k.as_str()),
+        scope,
+        deadline,
     )
 }
 
@@ -319,6 +420,12 @@ struct ChatRequest<'a> {
     max_tokens: u32,
     stream: bool,
     n: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<llama::ChatTemplateKwargs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<llama::ResponseFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<u8>,
 }
 #[derive(Serialize)]
 struct Message<'a> {
@@ -355,8 +462,11 @@ fn complete_inner(
     observation_json: &str,
     max_output_tokens: u32,
     secret: Option<&str>,
+    scope: Option<ProposalScope>,
+    deadline: Instant,
 ) -> Result<Completion, ProviderError> {
     use ProviderError as E;
+    remaining(deadline)?;
     if system_prompt.trim().is_empty()
         || system_prompt.len() > MAX_SYSTEM
         || observation_json.len() > MAX_OBSERVATION
@@ -377,6 +487,10 @@ fn complete_inner(
     if profile.uses_tailscale_http() && secret.is_some() {
         return Err(E::InvalidProfile);
     }
+    let llama_scope = match profile.compatibility() {
+        ProviderCompatibility::Standard => None,
+        ProviderCompatibility::LlamaCpp => Some(scope.ok_or(E::InvalidRequest)?),
+    };
     let chat = ChatRequest {
         model: &profile.model,
         messages: [
@@ -392,23 +506,30 @@ fn complete_inner(
         max_tokens: max_output_tokens,
         stream: false,
         n: 1,
+        chat_template_kwargs: llama_scope.map(|_| llama::ChatTemplateKwargs::WITHOUT_THINKING),
+        response_format: llama_scope.map(ProposalScope::response_format),
+        temperature: llama_scope.map(|_| 0),
     };
     let body = if let Some(target) = profile.tailnet {
         let payload = serde_json::to_vec(&chat).map_err(|_| E::InvalidRequest)?;
-        tailnet::request(target, payload, Duration::from_millis(profile.timeout_ms))?
+        remaining(deadline)?;
+        tailnet::request(target, payload, deadline)?
     } else {
-        standard_request(profile, &chat, secret)?
+        standard_request(profile, &chat, secret, deadline)?
     };
-    decode_response(body, secret)
+    let completed = decode_response(body, secret)?;
+    remaining(deadline)?;
+    Ok(completed)
 }
 
 fn standard_request(
     profile: &Profile,
     chat: &ChatRequest<'_>,
     secret: Option<&str>,
+    deadline: Instant,
 ) -> Result<Vec<u8>, ProviderError> {
     use ProviderError as E;
-    let timeout = Duration::from_millis(profile.timeout_ms);
+    let timeout = remaining(deadline)?;
     let mut builder = Client::builder()
         .use_rustls_tls()
         .timeout(timeout)
@@ -430,13 +551,16 @@ fn standard_request(
         auth.set_sensitive(true);
         request = request.header(header::AUTHORIZATION, auth);
     }
-    let response = request.send().map_err(|err| {
-        if err.is_timeout() {
-            E::Timeout
-        } else {
-            E::Unavailable
-        }
-    })?;
+    let response = request
+        .timeout(remaining(deadline)?)
+        .send()
+        .map_err(|err| {
+            if err.is_timeout() {
+                E::Timeout
+            } else {
+                E::Unavailable
+            }
+        })?;
     if response.status().is_redirection() {
         return Err(E::Redirect);
     }
@@ -481,6 +605,9 @@ fn decode_response(body: Vec<u8>, secret: Option<&str>) -> Result<Completion, Pr
         return Err(E::InvalidResponse);
     }
     let choice = output.choices.pop().ok_or(E::InvalidResponse)?;
+    if choice.finish_reason.as_deref() == Some("length") {
+        return Err(E::ResponseTruncated);
+    }
     if choice
         .finish_reason
         .as_deref()

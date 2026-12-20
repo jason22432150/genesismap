@@ -1,6 +1,6 @@
 use genesis_ai::{
-    AgentConfig, AgentId, Fallback, Proposal, PublicOutcome, ScheduleError, Scheduler,
-    MAX_GLOBAL_ATTEMPTS, MAX_PROFILE_ATTEMPTS,
+    AgentConfig, AgentId, DecisionTiming, Fallback, Proposal, PublicOutcome, ScheduleError,
+    Scheduler, Ticket, MAX_GLOBAL_ATTEMPTS, MAX_IN_FLIGHT, MAX_PROFILE_ATTEMPTS,
 };
 use genesis_core::{
     Building, Command, EconomyEvent, EconomyRejection, EditArea, EditOperation, Event, EventKind,
@@ -201,7 +201,14 @@ fn retry_is_charged_and_late_duplicates_cannot_replace_retry() {
     let first = scheduler.poll(&world, 0).pop().unwrap();
     assert!(scheduler.poll(&world, 5000).is_empty());
     assert!(scheduler.poll(&world, 5249).is_empty());
-    let retry = scheduler.poll(&world, 5250).pop().unwrap();
+    assert!(scheduler.poll(&world, 5250).is_empty());
+    assert_eq!(scheduler.total_attempts(), 1);
+    assert!(scheduler.public_agents()[0].waiting_for_worker);
+    assert_eq!(
+        scheduler.complete(&mut world, first.ticket, 5251, r#"{"action":"wait"}"#),
+        Err(ScheduleError::Timeout)
+    );
+    let retry = scheduler.poll(&world, 5251).pop().unwrap();
     assert_eq!(retry.attempt, 2);
     assert_eq!(retry.ticket.revision, first.ticket.revision);
     assert_ne!(retry.ticket.serial, first.ticket.serial);
@@ -237,11 +244,13 @@ fn stale_world_and_reset_both_block_previous_requests() {
     let req = scheduler.poll(&world, 400).pop().unwrap();
     scheduler.clear_world();
     scheduler.configure(config(actor, "provider", 6)).unwrap();
-    let newer = scheduler.poll(&world, 401).pop().unwrap();
+    assert!(scheduler.poll(&world, 401).is_empty());
+    assert_eq!(scheduler.total_attempts(), 2);
     assert_eq!(
         scheduler.complete(&mut world, req.ticket, 402, r#"{"action":"wait"}"#),
         Err(ScheduleError::UnknownTicket)
     );
+    let newer = scheduler.poll(&world, 402).pop().unwrap();
     assert_ne!(newer.ticket.serial, req.ticket.serial);
     assert_eq!(scheduler.total_attempts(), 3);
 }
@@ -352,6 +361,226 @@ fn saved_pending_receipts_do_not_collide_with_fresh_scheduler_tickets() {
     new.notify_events(&world, &reply);
     assert_eq!(
         new.public_reports().last().unwrap().outcome,
+        PublicOutcome::Wait
+    );
+}
+
+#[test]
+fn slow_workers_retain_global_capacity_without_charging_while_blocked() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let mut world = setup();
+    for _ in 0..5 {
+        world
+            .queue(Command::SpawnAt {
+                species: Species::Human,
+                x: 1,
+                y: 1,
+            })
+            .unwrap();
+    }
+    world.step();
+    let mut scheduler = Scheduler::new();
+    for id in 1..=6 {
+        scheduler
+            .configure(config(AgentId::Resident(id), "shared-model", 6))
+            .unwrap();
+    }
+    let first = scheduler.poll(&world, 0);
+    assert_eq!(first.len(), MAX_IN_FLIGHT);
+    assert_eq!(first[0].deadline_ms, 5_000);
+    let (done, finished) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let late = first[0].ticket;
+    let worker = thread::spawn(move || {
+        // The underlying worker ignores the logical deadline. The handshake is
+        // deliberately explicit; none of these checks depend on OS sleep length.
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        done.send(late).unwrap();
+    });
+    assert!(scheduler.poll(&world, 5_000).is_empty());
+    assert!(scheduler.poll(&world, 6_000).is_empty());
+    for request in &first {
+        scheduler.trigger(request.agent).unwrap();
+    }
+    assert!(scheduler.poll(&world, 6_500).is_empty());
+    assert_eq!(scheduler.total_attempts(), MAX_IN_FLIGHT as u32);
+    assert_eq!(
+        scheduler
+            .public_agents()
+            .iter()
+            .filter(|agent| agent.waiting_for_worker)
+            .count(),
+        MAX_IN_FLIGHT
+    );
+    assert!(finished.try_recv().is_err());
+    // A fabricated or duplicate completion cannot release another actor's flight.
+    assert_eq!(
+        scheduler.fail(
+            &world,
+            Ticket {
+                revision: late.revision + 1,
+                ..late
+            },
+            6_500,
+            true
+        ),
+        Err(ScheduleError::UnknownTicket)
+    );
+    assert!(scheduler.poll(&world, 6_500).is_empty());
+    release.send(()).unwrap();
+    let ticket = finished.recv_timeout(Duration::from_secs(3)).unwrap();
+    worker.join().unwrap();
+    assert_eq!(
+        scheduler.complete(&mut world, ticket, 6_501, r#"{"action":"rest"}"#),
+        Err(ScheduleError::Timeout)
+    );
+    assert!(world.snapshot().pending.is_empty());
+    // The other ready actor gets this global slot first via round-robin. Its
+    // eventual acknowledgement can then make room for the timed-out retry.
+    let next = scheduler.poll(&world, 6_501);
+    assert_eq!(next.len(), 1);
+    assert!(!first.iter().any(|job| job.agent == next[0].agent));
+    assert!(scheduler.poll(&world, 7_000).is_empty());
+    assert_eq!(scheduler.total_attempts(), MAX_IN_FLIGHT as u32 + 1);
+}
+
+#[test]
+fn scoped_timing_has_hard_limits_for_attempts_and_whole_decision() {
+    let world = setup();
+    let actor = AgentId::Tribe(1);
+    let mut scheduler = Scheduler::new();
+    scheduler
+        .configure_with_timing(config(actor, "slow-model", 4), DecisionTiming::LlamaCpp)
+        .unwrap();
+    let first = scheduler.poll(&world, 100).pop().unwrap();
+    assert_eq!(first.deadline_ms, 12_100);
+    assert!(scheduler.poll(&world, 12_099).is_empty());
+    assert!(!scheduler.public_agents()[0].waiting_for_worker);
+    assert!(scheduler.poll(&world, 12_100).is_empty());
+    assert!(scheduler.public_agents()[0].waiting_for_worker);
+    assert!(scheduler.poll(&world, 24_000).is_empty());
+    assert_eq!(
+        scheduler.fail_timeout(&world, first.ticket, 24_000),
+        Err(ScheduleError::Timeout)
+    );
+    let retry = scheduler.poll(&world, 24_000).pop().unwrap();
+    assert_eq!(retry.attempt, 2);
+    assert_eq!(
+        retry.deadline_ms, 27_100,
+        "retry stays within the original decision"
+    );
+    assert!(scheduler.poll(&world, 27_100).is_empty());
+    let report = scheduler.public_reports().pop().unwrap();
+    assert_eq!(report.reason, Some(ScheduleError::Timeout));
+    assert_eq!(report.outcome, PublicOutcome::Fallback);
+    assert_eq!(scheduler.total_attempts(), 2);
+    assert_eq!(
+        scheduler.fail(&world, retry.ticket, 28_000, false),
+        Err(ScheduleError::Timeout)
+    );
+}
+
+#[test]
+fn slow_original_worker_does_not_delay_logical_pause_or_offline_rules() {
+    let world = setup();
+    let actor = AgentId::Tribe(1);
+    let mut scheduler = Scheduler::new();
+    let mut settings = config(actor, "model", 4);
+    settings.fallback = Fallback::PauseAgent;
+    scheduler.configure(settings).unwrap();
+    let first = scheduler.poll(&world, 0).pop().unwrap();
+    assert!(scheduler.poll(&world, 5_000).is_empty());
+    assert!(scheduler.poll(&world, 15_000).is_empty());
+    assert!(scheduler.public_agents()[0].paused);
+    assert!(scheduler.public_agents()[0].waiting_for_worker);
+    assert_eq!(
+        scheduler.public_reports()[0].reason,
+        Some(ScheduleError::Timeout)
+    );
+    assert_eq!(scheduler.trigger(actor), Err(ScheduleError::Paused));
+    scheduler.configure(AgentConfig::local(actor)).unwrap();
+    assert!(scheduler.poll(&world, 15_001).is_empty());
+    assert_eq!(
+        scheduler.public_reports().last().unwrap().outcome,
+        PublicOutcome::LocalRules
+    );
+    assert!(scheduler.public_agents()[0].waiting_for_worker);
+    assert_eq!(
+        scheduler.fail(&world, first.ticket, 15_002, false),
+        Err(ScheduleError::UnknownTicket)
+    );
+    assert!(!scheduler.public_agents()[0].in_flight);
+    assert_eq!(scheduler.total_attempts(), 1);
+}
+
+#[test]
+fn reassignment_waits_for_exact_old_acknowledgement_and_transport_timeout_retries() {
+    let mut world = setup();
+    let actor = AgentId::Tribe(1);
+    let mut scheduler = Scheduler::new();
+    scheduler.configure(config(actor, "before", 5)).unwrap();
+    let old = scheduler.poll(&world, 0).pop().unwrap();
+    scheduler.configure(config(actor, "after", 5)).unwrap();
+    assert!(scheduler.poll(&world, 1).is_empty());
+    assert_eq!(
+        scheduler.complete(&mut world, old.ticket, 2, r#"{"action":"wait"}"#),
+        Err(ScheduleError::UnknownTicket)
+    );
+    let current = scheduler.poll(&world, 2).pop().unwrap();
+    assert_eq!(current.profile, "after");
+    assert_eq!(current.attempt, 1);
+    assert_eq!(
+        scheduler.fail_timeout(&world, current.ticket, 4),
+        Err(ScheduleError::Timeout)
+    );
+    assert!(scheduler.poll(&world, 253).is_empty());
+    let retry = scheduler.poll(&world, 254).pop().unwrap();
+    assert_eq!(retry.attempt, 2);
+    assert_eq!(
+        scheduler.fail_timeout(&world, retry.ticket, 255),
+        Err(ScheduleError::Timeout)
+    );
+    assert_eq!(
+        scheduler.public_reports().last().unwrap().reason,
+        Some(ScheduleError::Timeout)
+    );
+    assert!(!scheduler.public_agents()[0].in_flight);
+    assert_eq!(scheduler.total_attempts(), 3);
+}
+
+#[test]
+fn completion_at_deadline_is_rejected_even_without_poll_and_still_releases_flight() {
+    let mut world = setup();
+    let actor = AgentId::Tribe(1);
+    let mut scheduler = Scheduler::new();
+    scheduler.configure(config(actor, "model", 4)).unwrap();
+    let first = scheduler.poll(&world, 70).pop().unwrap();
+    assert_eq!(
+        scheduler.complete(
+            &mut world,
+            first.ticket,
+            first.deadline_ms,
+            r#"{"action":"build","building":"settlement"}"#
+        ),
+        Err(ScheduleError::Timeout)
+    );
+    assert!(world.snapshot().pending.is_empty());
+    assert!(!scheduler.public_agents()[0].in_flight);
+    let retry = scheduler
+        .poll(&world, first.deadline_ms + 250)
+        .pop()
+        .unwrap();
+    scheduler
+        .complete(
+            &mut world,
+            retry.ticket,
+            retry.deadline_ms - 1,
+            r#"{"action":"wait"}"#,
+        )
+        .unwrap();
+    assert_eq!(
+        scheduler.public_reports().last().unwrap().outcome,
         PublicOutcome::Wait
     );
 }

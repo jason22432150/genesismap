@@ -35,6 +35,7 @@ const DisplaySettings = preload("res://display_settings.gd")
 const DisplayDensity = preload("res://display_density.gd")
 const DisplayDensitySmoke = preload("res://display_density_smoke.gd")
 const ResidentIndoorSmoke = preload("res://resident_indoor_smoke.gd")
+const LlamaCppProfileSmoke = preload("res://llama_cpp_profile_smoke.gd")
 const DisplaySceneSmoke = preload("res://display_scene_smoke.gd")
 const FullscreenTypographySmoke = preload("res://fullscreen_typography_smoke.gd")
 const HudSmoke = preload("res://hud_smoke.gd")
@@ -2297,6 +2298,8 @@ func _smoke() -> void:
 		failure = await DisplayDensitySmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ResidentIndoorSmoke.exercise(self)
+	if failure.is_empty():
+		failure = await LlamaCppProfileSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ResidentMotionSmoke.exercise(self)
 	if failure.is_empty():

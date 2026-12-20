@@ -1,5 +1,7 @@
 //! Fixed-budget decisions. This crate performs no provider/network I/O.
-//! The host dispatches each Request once; completion returns only typed actions.
+//! The host dispatches each Request once and acknowledges its worker after it
+//! stops I/O, even after a logical timeout, reassignment, or world reset.
+//! Completion returns only typed actions.
 mod proposal;
 
 use genesis_core::{Activity, Command, Economy, Event, EventKind, Simulation, Species};
@@ -16,8 +18,29 @@ pub const MIN_PERIOD_TICKS: u64 = 10;
 pub const MAX_PERIOD_TICKS: u64 = 3600;
 pub const MAX_PROFILE_LEN: usize = 32;
 pub const LOCAL_PROFILE: &str = "local";
-const ATTEMPT_MS: u64 = 5_000;
-const DECISION_MS: u64 = 15_000;
+/// Wall-clock limits are explicit policies, never values supplied by a model.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DecisionTiming {
+    #[default]
+    Standard,
+    LlamaCpp,
+}
+impl DecisionTiming {
+    pub const fn attempt_ms(self) -> u64 {
+        match self {
+            Self::Standard => 5_000,
+            Self::LlamaCpp => 12_000,
+        }
+    }
+
+    const fn decision_ms(self) -> u64 {
+        match self {
+            Self::Standard => 15_000,
+            Self::LlamaCpp => 27_000,
+        }
+    }
+}
+
 const MAX_OBSERVATION_TICKS: u64 = 100;
 const MAX_ATTEMPTS_PER_DECISION: u8 = 2;
 const REPORT_CAP: usize = 64;
@@ -191,6 +214,9 @@ pub struct Request {
     pub profile: String,
     pub observation: Observation,
     pub attempt: u8,
+    /// Absolute deadline on the scheduler host's monotonically increasing
+    /// millisecond clock. The worker must bound I/O by the allowance remaining.
+    pub deadline_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -218,6 +244,8 @@ pub struct PublicAgent {
     pub paused: bool,
     pub pending: bool,
     pub in_flight: bool,
+    /// Its result can no longer act, but its physical worker still owns a slot.
+    pub waiting_for_worker: bool,
     pub used_attempts: u32,
     pub attempt_budget: u32,
 }
@@ -228,13 +256,20 @@ struct Decision {
     tick: u64,
     seed: u64,
     started_ms: u64,
+    timing: DecisionTiming,
     revision: u64,
 }
 struct Live {
     request: Request,
     decision: Decision,
-    deadline_ms: u64,
 }
+
+struct Flight {
+    ticket: Ticket,
+    timed_out: bool,
+    revoked: bool,
+}
+
 enum Work {
     Idle,
     Queued,
@@ -242,11 +277,13 @@ enum Work {
         decision: Decision,
         attempt: u8,
         ready_ms: u64,
+        last_error: ScheduleError,
     },
     Active(Live),
 }
 struct Slot {
     config: AgentConfig,
+    timing: DecisionTiming,
     next_tick: u64,
     next_manual_ms: u64,
     followup: bool,
@@ -261,6 +298,9 @@ pub struct Scheduler {
     used_by_agent: BTreeMap<AgentId, u32>,
     reports: VecDeque<PublicReport>,
     awaiting: BTreeMap<u64, AgentId>,
+    // Physical reservations are independent of logical tickets and survive
+    // reassignment/reset until acknowledged by the host. At most MAX_IN_FLIGHT.
+    flights: BTreeMap<AgentId, Flight>,
     profile_attempts: BTreeMap<String, u32>,
     total_attempts: u32,
     serial: u64,
@@ -273,6 +313,13 @@ impl Scheduler {
         Self::default()
     }
     pub fn configure(&mut self, config: AgentConfig) -> Result<(), ScheduleError> {
+        self.configure_with_timing(config, DecisionTiming::Standard)
+    }
+    pub fn configure_with_timing(
+        &mut self,
+        config: AgentConfig,
+        timing: DecisionTiming,
+    ) -> Result<(), ScheduleError> {
         if config.id.subject() == 0
             || config.profile.is_empty()
             || config.profile.len() > MAX_PROFILE_LEN
@@ -294,10 +341,12 @@ impl Scheduler {
             .copied()
             .unwrap_or_default();
         let revision = self.agents.get(&config.id).map_or(0, |slot| slot.revision);
+        self.revoke_flight(config.id);
         self.agents.insert(
             config.id,
             Slot {
                 config,
+                timing,
                 next_tick: 0,
                 next_manual_ms: 0,
                 followup: false,
@@ -324,7 +373,13 @@ impl Scheduler {
         }
         Ok(())
     }
+    fn revoke_flight(&mut self, id: AgentId) {
+        if let Some(flight) = self.flights.get_mut(&id) {
+            flight.revoked = true;
+        }
+    }
     pub fn remove(&mut self, id: AgentId) -> bool {
+        self.revoke_flight(id);
         self.agents.remove(&id).is_some()
     }
     pub fn clear_world(&mut self) {
@@ -333,7 +388,10 @@ impl Scheduler {
         self.reports.clear();
         self.awaiting.clear();
         self.cursor = None;
-        // Keep globally billed/profile attempts and the serial; old responses can never match again.
+        for flight in self.flights.values_mut() {
+            flight.revoked = true;
+        }
+        // Keep physical reservations, global/profile billing and the serial.
     }
     pub fn reset_world(&mut self) {
         self.clear_world();
@@ -354,7 +412,11 @@ impl Scheduler {
                 pending: self.awaiting.values().any(|&awaiting| awaiting == id)
                     || slot.followup
                     || matches!(slot.work, Work::Queued | Work::Retry { .. }),
-                in_flight: matches!(slot.work, Work::Active(_)),
+                in_flight: self.flights.contains_key(&id),
+                waiting_for_worker: self
+                    .flights
+                    .get(&id)
+                    .is_some_and(|flight| flight.timed_out || flight.revoked),
                 used_attempts: slot.used,
                 attempt_budget: slot.config.budget,
             })
@@ -433,7 +495,7 @@ impl Scheduler {
         self.report(agent, tick, outcome, Some(reason));
     }
     fn fresh(world: &Simulation, decision: &Decision, id: AgentId, now: u64) -> bool {
-        now.saturating_sub(decision.started_ms) < DECISION_MS
+        now.saturating_sub(decision.started_ms) < decision.timing.decision_ms()
             && world.seed() == decision.seed
             && world.tick() >= decision.tick
             && world.tick() - decision.tick <= MAX_OBSERVATION_TICKS
@@ -455,12 +517,13 @@ impl Scheduler {
             && now
                 .saturating_add(RETRY_DELAY_MS)
                 .saturating_sub(live.decision.started_ms)
-                < DECISION_MS
+                < live.decision.timing.decision_ms()
         {
             self.agents.get_mut(&id).expect("known agent").work = Work::Retry {
                 decision: live.decision,
                 attempt: live.request.attempt + 1,
                 ready_ms: now.saturating_add(RETRY_DELAY_MS),
+                last_error: error,
             };
         } else {
             self.fallback(id, world.tick(), error);
@@ -479,6 +542,22 @@ impl Scheduler {
             _ => unreachable!("verified active"),
         }
     }
+    /// Retire the exact physical reservation before considering a logical result.
+    fn acknowledge(&mut self, ticket: Ticket) -> Result<Live, ScheduleError> {
+        let flight = match self.flights.entry(ticket.agent) {
+            std::collections::btree_map::Entry::Occupied(entry) if entry.get().ticket == ticket => {
+                entry.remove()
+            }
+            _ => return Err(ScheduleError::UnknownTicket),
+        };
+        if flight.revoked {
+            return Err(ScheduleError::UnknownTicket);
+        }
+        if flight.timed_out {
+            return Err(ScheduleError::Timeout);
+        }
+        self.take_active(ticket)
+    }
     fn now(&mut self, now_ms: u64) -> u64 {
         self.last_ms = self.last_ms.max(now_ms);
         self.last_ms
@@ -492,12 +571,15 @@ impl Scheduler {
             .agents
             .values()
             .filter_map(|slot| match &slot.work {
-                Work::Active(live) if now >= live.deadline_ms => Some(live.request.ticket),
+                Work::Active(live) if now >= live.request.deadline_ms => Some(live.request.ticket),
                 _ => None,
             })
             .collect();
         for ticket in expired {
             if let Ok(live) = self.take_active(ticket) {
+                if let Some(flight) = self.flights.get_mut(&ticket.agent) {
+                    flight.timed_out = true;
+                }
                 self.retry_or_fallback(
                     world,
                     ticket.agent,
@@ -508,11 +590,26 @@ impl Scheduler {
                 );
             }
         }
-        let mut active = self
+        // A timed-out or otherwise blocked retry must still resolve to its
+        // fallback at the overall decision deadline, even if its old worker
+        // hasn't returned. No new attempt or cap release is implied.
+        let exhausted: Vec<_> = self
             .agents
-            .values()
-            .filter(|slot| matches!(slot.work, Work::Active(_)))
-            .count();
+            .iter()
+            .filter_map(|(&id, slot)| match &slot.work {
+                Work::Retry {
+                    decision,
+                    last_error,
+                    ..
+                } if now.saturating_sub(decision.started_ms) >= decision.timing.decision_ms() => {
+                    Some((id, *last_error))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, reason) in exhausted {
+            self.fallback(id, tick, reason);
+        }
         let mut order: Vec<_> = self.agents.keys().copied().collect();
         if let Some(cursor) = self.cursor {
             let offset = order.partition_point(|&id| id <= cursor);
@@ -544,7 +641,7 @@ impl Scheduler {
                 continue;
             }
             let local = slot.config.profile == LOCAL_PROFILE;
-            if !local && active == MAX_IN_FLIGHT {
+            if !local && (self.flights.len() >= MAX_IN_FLIGHT || self.flights.contains_key(&id)) {
                 continue;
             }
             let (decision, attempt) = match std::mem::replace(&mut slot.work, Work::Idle) {
@@ -552,12 +649,14 @@ impl Scheduler {
                     decision,
                     attempt,
                     ready_ms,
+                    last_error,
                 } => {
                     if now < ready_ms {
                         slot.work = Work::Retry {
                             decision,
                             attempt,
                             ready_ms,
+                            last_error,
                         };
                         continue;
                     }
@@ -589,6 +688,7 @@ impl Scheduler {
                             tick,
                             seed: world.seed(),
                             started_ms: now,
+                            timing: slot.timing,
                             revision,
                         },
                         1,
@@ -608,6 +708,15 @@ impl Scheduler {
                 self.fallback(id, tick, ScheduleError::Budget);
                 continue;
             }
+            let deadline_ms = now.saturating_add(decision.timing.attempt_ms()).min(
+                decision
+                    .started_ms
+                    .saturating_add(decision.timing.decision_ms()),
+            );
+            if now >= deadline_ms {
+                self.fallback(id, tick, ScheduleError::Timeout);
+                continue;
+            }
             let Some(serial) = self.serial.checked_add(1) else {
                 self.fallback(id, tick, ScheduleError::Exhausted);
                 continue;
@@ -624,6 +733,7 @@ impl Scheduler {
                 profile: slot.config.profile.clone(),
                 observation: decision.observation.clone(),
                 attempt,
+                deadline_ms,
             };
             self.total_attempts += 1;
             slot.used += 1;
@@ -634,13 +744,17 @@ impl Scheduler {
                 .or_default() += 1;
             slot.work = Work::Active(Live {
                 request: request.clone(),
-                deadline_ms: now
-                    .saturating_add(ATTEMPT_MS)
-                    .min(decision.started_ms.saturating_add(DECISION_MS)),
                 decision,
             });
+            self.flights.insert(
+                id,
+                Flight {
+                    ticket,
+                    timed_out: false,
+                    revoked: false,
+                },
+            );
             self.cursor = Some(id);
-            active += 1;
             requests.push(request);
         }
         requests
@@ -654,8 +768,8 @@ impl Scheduler {
         json: &str,
     ) -> Result<(), ScheduleError> {
         let now = self.now(now_ms);
-        let live = self.take_active(ticket)?;
-        if now >= live.deadline_ms {
+        let live = self.acknowledge(ticket)?;
+        if now >= live.request.deadline_ms {
             self.retry_or_fallback(world, ticket.agent, live, now, ScheduleError::Timeout, true);
             return Err(ScheduleError::Timeout);
         }
@@ -693,14 +807,48 @@ impl Scheduler {
         now_ms: u64,
         retriable: bool,
     ) -> Result<(), ScheduleError> {
+        self.finish_failure(world, ticket, now_ms, retriable, false)
+    }
+
+    /// A physical worker stopped due to a transport timeout. Keep the timeout
+    /// classification even when it reports a little before the host deadline.
+    pub fn fail_timeout(
+        &mut self,
+        world: &Simulation,
+        ticket: Ticket,
+        now_ms: u64,
+    ) -> Result<(), ScheduleError> {
+        self.finish_failure(world, ticket, now_ms, true, true)
+    }
+
+    fn finish_failure(
+        &mut self,
+        world: &Simulation,
+        ticket: Ticket,
+        now_ms: u64,
+        retriable: bool,
+        transport_timeout: bool,
+    ) -> Result<(), ScheduleError> {
         let now = self.now(now_ms);
-        let live = self.take_active(ticket)?;
-        let error = if now >= live.deadline_ms {
+        let live = self.acknowledge(ticket)?;
+        let timed_out = transport_timeout || now >= live.request.deadline_ms;
+        let error = if timed_out {
             ScheduleError::Timeout
         } else {
             ScheduleError::ProviderFailure
         };
-        self.retry_or_fallback(world, ticket.agent, live, now, error, retriable);
-        Ok(())
+        self.retry_or_fallback(
+            world,
+            ticket.agent,
+            live,
+            now,
+            error,
+            retriable || timed_out,
+        );
+        if timed_out {
+            Err(ScheduleError::Timeout)
+        } else {
+            Ok(())
+        }
     }
 }
