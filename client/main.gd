@@ -32,6 +32,8 @@ const TutorialSmoke = preload("res://tutorial_smoke.gd")
 const HudShell = preload("res://hud_shell.gd")
 const SelectionCard = preload("res://selection_card.gd")
 const DisplaySettings = preload("res://display_settings.gd")
+const DisplayDensity = preload("res://display_density.gd")
+const DisplayDensitySmoke = preload("res://display_density_smoke.gd")
 const DisplaySceneSmoke = preload("res://display_scene_smoke.gd")
 const FullscreenTypographySmoke = preload("res://fullscreen_typography_smoke.gd")
 const HudSmoke = preload("res://hud_smoke.gd")
@@ -95,6 +97,9 @@ var hud_top: HBoxContainer
 var hud_panel: PanelContainer
 var hud_settings: Button
 var display_settings: DisplaySettings
+var display_density_applied := 1.0
+var _window_density_original := 1.0
+var _window_density_queued := false
 var display_preferences_override := "" # Isolated desktop probes only.
 var resolution_select: OptionButton
 var resolution_info: Label
@@ -215,13 +220,20 @@ func _ready() -> void:
 	_hud_text_settle.wait_time = 0.12
 	_hud_text_settle.timeout.connect(_settle_hud_text_for_window)
 	add_child(_hud_text_settle)
-	get_window().size_changed.connect(_sync_hud_text_for_window)
+	var host := get_window()
+	_window_density_original = host.content_scale_factor
+	display_density_applied = _window_density_original
+	host.size_changed.connect(_sync_hud_text_for_window)
+	host.size_changed.connect(_sync_window_density)
+	host.dpi_changed.connect(_sync_window_density)
 	display_settings = DisplaySettings.new()
 	if not display_preferences_override.is_empty():
 		display_settings.preferences_override = display_preferences_override
 	display_settings.changed.connect(_sync_resolution_ui)
+	display_settings.changed.connect(_sync_window_density)
 	add_child(display_settings)
 	_make_layout()
+	_sync_window_density()
 	message = _tr("第一次玩？到「更多 → 教學」練習，或點地圖開始探索。",
 		"First time? Try More → Tutorial, or click the map to explore.")
 	_refresh()
@@ -463,6 +475,37 @@ func _clear_children(container: Node) -> void:
 		container.remove_child(control)
 		control.queue_free()
 
+func _window_density_active() -> bool:
+	return display_density_applied < _window_density_original - 0.001
+
+func _sync_window_density() -> void:
+	# Size, maximize/fullscreen and backing DPI may arrive in one native
+	# transition. Coalesce them and never write a matching factor back.
+	if DisplayServer.get_name() == "headless" or _window_density_queued:
+		return
+	_window_density_queued = true
+	_apply_window_density.call_deferred()
+
+func _apply_window_density() -> void:
+	_window_density_queued = false
+	var host := get_window()
+	if not is_instance_valid(host) or host.mode == Window.MODE_MINIMIZED:
+		return
+	var screen_scale := 1.0
+	if host.current_screen >= 0 and host.current_screen < DisplayServer.get_screen_count():
+		screen_scale = DisplayServer.screen_get_scale(host.current_screen)
+	_set_window_density_factor(host, DisplayDensity.factor_for(host.mode, host.size, host.content_scale_size,
+		_window_density_original, screen_scale))
+
+func _set_window_density_factor(host: Window, expected: float) -> void:
+	if is_equal_approx(host.content_scale_factor, expected) and is_equal_approx(display_density_applied, expected):
+		return
+	display_density_applied = expected
+	host.content_scale_factor = expected
+	_resize_hud()
+	_sync_hud_text_for_window()
+	_sync_resolution_status()
+
 func _resize_hud() -> void:
 	if hud_navigation == null:
 		return
@@ -470,7 +513,7 @@ func _resize_hud() -> void:
 	_restyle_hud_navigation(_hud_text_scale())
 
 func _restyle_hud_navigation(font_scale: float) -> void:
-	var compact_layout := size.y < 745.0 or size.x < 1110.0
+	var compact_layout := _window_density_active() or size.y < 745.0 or size.x < 1110.0
 	hud_navigation.restyle(chinese, hud_large_text, compact_layout, font_scale)
 
 func _hud_path() -> String:
@@ -711,6 +754,9 @@ func _sync_resolution_status() -> void:
 		return
 	var scene := atlas.scene_pixels() if tutorial_active and is_instance_valid(atlas) else (world_atlas.scene_pixels() if not full_map and is_instance_valid(world_atlas) else Vector2i.ZERO)
 	resolution_info.text = display_settings.status_text(chinese)
+	if _window_density_active():
+		resolution_info.text += "\n" + _tr("已調整介面比例，保留更多地圖與面板空間；字級可另外調整。",
+			"Interface density leaves more room for the map and panels. Text size can be adjusted separately.")
 	if scene.x > 2 and scene.y > 2:
 		resolution_info.text += "\n" + (_tr("3D 畫布 %d × %d 像素", "3D buffer %d × %d px") % [scene.x, scene.y])
 		var limited: bool = atlas.scene_budget_limited if tutorial_active else world_atlas.scene_budget_limited
@@ -2245,6 +2291,8 @@ func _smoke() -> void:
 		failure = await DisplaySceneSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await FullscreenTypographySmoke.exercise(self)
+	if failure.is_empty():
+		failure = await DisplayDensitySmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ResidentMotionSmoke.exercise(self)
 	if failure.is_empty():

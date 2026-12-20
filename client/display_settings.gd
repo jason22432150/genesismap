@@ -76,10 +76,10 @@ func status_text(chinese := true) -> String:
 	var monitor := _monitor()
 	var monitor_text := _format_size(monitor.get("size", Vector2i.ZERO))
 	var whole := _is_fullscreen()
-	var label := (
-		("%s：%s｜螢幕：%s" % ["全螢幕" if whole else "視窗", size_text, monitor_text]) if chinese
-		else ("%s: %s | Display: %s" % ["Fullscreen" if whole else "Window", size_text, monitor_text])
-	)
+	var maximized := _window.mode == Window.MODE_MAXIMIZED
+	var kind := ("全螢幕" if whole else ("最大化視窗" if maximized else "視窗")) if chinese else (
+		"Fullscreen" if whole else ("Maximized window" if maximized else "Window"))
+	var label := ("%s：%s｜螢幕：%s" if chinese else "%s: %s | Display: %s") % [kind, size_text, monitor_text]
 	if not _pending.is_empty():
 		return label + ("\n正在調整，等待系統確認…" if chinese else "\nApplying; waiting for the window system…")
 	match _note:
