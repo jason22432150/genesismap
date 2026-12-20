@@ -60,6 +60,13 @@ var screen_selection_active: bool:
 	get:
 		return _use_screen_selection
 var focused_id := 0
+var chinese := true
+var indoor_focus_id: int:
+	get:
+		return _indoor_focus_id
+var indoor_badge_text: String:
+	get:
+		return "屋內" if chinese else "Indoors"
 var show_grid := true
 var viewport: SubViewport
 var camera: Camera3D
@@ -93,6 +100,8 @@ var _grid_material: StandardMaterial3D
 var _selection_lines: ImmediateMesh
 var _selection_material: StandardMaterial3D
 var _screen_selection: Control
+var _indoor_focus_id := 0
+var _indoor_roof := Vector3.ZERO
 var _overlay_batch := false
 var _grid_key: Array = []
 var _selection_key: Array = []
@@ -715,35 +724,6 @@ func _sync_ecology() -> void:
 func _refresh_pieces() -> void:
 	if not _ready_for_world:
 		return
-	var residents: Array[Dictionary] = []
-	for person: Dictionary in _people:
-		var p := Vector2i(int(person.x), int(person.y))
-		var at := Vector2(p)
-		var chosen := int(person.id) == focused_id
-		var structure: Dictionary = _building_tiles.get(p, {})
-		var indoors := not structure.is_empty()
-		# Buildings keep their roof silhouette while residents are inside the
-		# same cells. A selected resident's marker rises above the actual
-		# mesh; neither the resident position nor the follow camera changes.
-		if indoors and not chosen:
-			continue
-		var base := _surface(at)
-		if indoors:
-			base = _top(int(structure.elevation)) + ObjectLayer.building_roof_height(str(structure.kind)) + 0.08
-		var entry := {"resident": person, "position": Vector3(at.x + 0.07, base, at.y + 0.06),
-			"detail": not indoors and detail_region.has_point(p), "focused": chosen, "distance": at.distance_squared_to(center)}
-		if _site_tiles.has(p):
-			# Leave the center of an occupied campsite visible. This is a tiny
-			# display-only adjustment inside the same tile, not NPC movement.
-			var side := -0.33 if int(person.id) % 2 == 0 else 0.32
-			entry.visual_offset = Vector3(side - 0.07, 0.0, 0.26)
-			entry.visual_scale = 0.60
-			if chosen:
-				var shared_roof := _shared_camp_roof(p)
-				if shared_roof > 0.0:
-					entry.focus_marker_floor = _surface(at) + shared_roof + 0.08
-		residents.append(entry)
-	resident_layer.update_residents(residents, zoom, _source_tick)
 	var sites: Array[Dictionary] = []
 	for camp: Dictionary in _camps:
 		var p := Vector2i(int(camp.x), int(camp.y))
@@ -769,6 +749,49 @@ func _refresh_pieces() -> void:
 		placed.append({"rect": rect, "kind": str(structure.kind), "tribe_id": int(structure.tribe_id),
 			"position": Vector3(p.x, y, p.y), "detail": detail, "distance": centroid.distance_squared_to(center)})
 	object_layer.update_buildings(placed, zoom)
+	_refresh_residents()
+
+func _refresh_residents() -> void:
+	_indoor_focus_id = 0
+	var residents: Array[Dictionary] = []
+	for person: Dictionary in _people:
+		var p := Vector2i(int(person.x), int(person.y))
+		var at := Vector2(p)
+		var chosen := int(person.id) == focused_id
+		var structure: Dictionary = _building_tiles.get(p, {})
+		var indoors := not structure.is_empty()
+		# A native building covers the figure, but not the roof or tracking.
+		if indoors and not chosen:
+			continue
+		var entry := {"resident": person, "position": Vector3(at.x + 0.07, _surface(at), at.y + 0.06),
+			"detail": not indoors and detail_region.has_point(p), "focused": chosen,
+			"indoors": indoors, "distance": at.distance_squared_to(center)}
+		if indoors:
+			var rect: Rect2i = structure.rect
+			var middle := Vector2(rect.position) + Vector2(rect.size - Vector2i.ONE) * 0.5
+			var floor_y := _top(int(structure.elevation))
+			if not detail_region.intersects(rect):
+				floor_y = maxf(floor_y, _surface(middle))
+			var model := object_layer.building_state(p)
+			var roof_y := floor_y + ObjectLayer.building_roof_height(str(structure.kind))
+			if not model.is_empty():
+				var bounds: AABB = model.bounds
+				roof_y = bounds.end.y
+			_indoor_focus_id = int(person.id)
+			_indoor_roof = Vector3(middle.x, roof_y + 0.08, middle.y)
+			entry.indoor_marker = _indoor_roof
+		elif _site_tiles.has(p):
+			# Move only the outdoor drawing off the center of its tile so
+			# the tent stays readable. The figure is full size on the ground.
+			var side := -0.33 if int(person.id) % 2 == 0 else 0.32
+			entry.visual_offset = Vector3(side - 0.07, 0.0, 0.26)
+			if chosen:
+				var shared_roof := _shared_camp_roof(p)
+				if shared_roof > 0.0:
+					entry.focus_marker_floor = _surface(at) + shared_roof + 0.08
+		residents.append(entry)
+	resident_layer.update_residents(residents, zoom, _source_tick)
+	_screen_selection.queue_redraw()
 
 func _shared_camp_roof(tile: Vector2i) -> float:
 	# At most the one selected resident needs this visual offset. Other
@@ -942,6 +965,42 @@ func _draw_screen_selection() -> void:
 		_screen_border(border, Color("#fff0a6"))
 	if preview_footprint.has_area() and size.y / maxf(zoom, 1.0) < 13.0:
 		_screen_border(_screen_footprint(preview_footprint), Color("#9ef2c6") if preview_allowed else Color("#ff9590"))
+	_draw_indoor_badge()
+
+func indoor_badge_rect() -> Rect2:
+	if _indoor_focus_id == 0 or not is_instance_valid(camera) or camera.is_position_behind(_indoor_roof):
+		return Rect2()
+	var pin := from_frame(camera.unproject_position(_indoor_roof))
+	if not Rect2(Vector2.ZERO, size).has_point(pin):
+		return Rect2()
+	var content := get_theme_default_font().get_string_size(indoor_badge_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
+	var extent := Vector2(content.x + 15.0, 24.0)
+	if size.x < extent.x + 8.0 or size.y < extent.y + 8.0:
+		return Rect2()
+	var top := pin.y - extent.y - 12.0
+	if top < 4.0:
+		top = pin.y + 12.0
+	return Rect2(Vector2(clampf(pin.x - extent.x * 0.5, 4.0, size.x - extent.x - 4.0),
+		clampf(top, 4.0, size.y - extent.y - 4.0)), extent)
+
+func _draw_indoor_badge() -> void:
+	var rect := indoor_badge_rect()
+	if not rect.has_area():
+		return
+	var pin := from_frame(camera.unproject_position(_indoor_roof))
+	var gold := Color("#ffe6a1")
+	var attach := Vector2(clampf(pin.x, rect.position.x + 4.0, rect.end.x - 4.0),
+		rect.position.y if pin.y < rect.get_center().y else rect.end.y)
+	_screen_selection.draw_line(pin, attach, Color("#221b12"), 3.0, true)
+	_screen_selection.draw_line(pin, attach, gold, 1.0, true)
+	_screen_selection.draw_circle(pin, 3.2, Color("#221b12"), true, -1.0, true)
+	_screen_selection.draw_circle(pin, 1.8, gold, true, -1.0, true)
+	_screen_selection.draw_rect(rect, Color("#282317"))
+	_screen_selection.draw_rect(rect, gold, false, 1.0)
+	var font := get_theme_default_font()
+	var baseline := rect.get_center().y + (font.get_ascent(14) - font.get_descent(14)) * 0.5
+	_screen_selection.draw_string(font, Vector2(rect.position.x + 7.0, baseline),
+		indoor_badge_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, gold)
 
 func _screen_border(border: Rect2, tint: Color) -> void:
 	if border.has_area() and Rect2(Vector2.ZERO, size).intersects(border):
