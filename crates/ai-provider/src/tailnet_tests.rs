@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 fn new_profile(endpoint: &str, key: bool, opt_in: bool) -> Result<Profile, ProviderError> {
@@ -88,6 +88,8 @@ fn tailnet_metadata_never_enters_the_credential_vault() {
         "{}",
         16,
         Some("synthetic-test-not-a-key"),
+        None,
+        crate::attempt_deadline(&profile, None),
     );
     assert!(matches!(reply, Err(ProviderError::InvalidProfile)));
 }

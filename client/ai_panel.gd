@@ -13,12 +13,14 @@ var feedback: Label
 var profile_status: Label
 var profile_feedback: Label
 var tailnet_warning: Label
+var llama_cpp_help: Label
 var config_toggle: CheckButton
 var profile_id: LineEdit
 var endpoint: LineEdit
 var model: LineEdit
 var requires_key: CheckButton
 var tailnet_http: CheckButton
+var llama_cpp_compatibility: CheckButton
 var pause_on_failure: CheckButton
 var credential: LineEdit
 var key_save: Button
@@ -36,6 +38,7 @@ var active_world: Object
 var restore_actor_id := 0
 var _require_key_before_tailnet := true
 var _tailnet_draft_identity: Array[String] = []
+var _llama_cpp_draft_identity: Array[String] = []
 var _saved_tailnet_profiles: Dictionary = {}
 
 func setup(owner_app: Control) -> void:
@@ -77,6 +80,19 @@ func setup(owner_app: Control) -> void:
 	tailnet_warning.name = "AITailnetWarning"
 	tailnet_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	settings_box.add_child(tailnet_warning)
+	llama_cpp_compatibility = CheckButton.new()
+	llama_cpp_compatibility.name = "AILlamaCppCompatibility"
+	llama_cpp_compatibility.text = app._tr("llama.cpp 相容模式", "llama.cpp compatibility mode")
+	llama_cpp_compatibility.toggled.connect(_toggle_llama_cpp)
+	settings_box.add_child(llama_cpp_compatibility)
+	var llama_hint: String = app._tr(
+		"僅套用這條連線、本次有效，不寫入設定或存檔。推理模型若逾時或輸出截斷，預設改用遊戲規則（可另選暫停代理）。",
+		"Only for this connection and session. Not written to settings or saves. If a reasoning model times out or truncates its output, the default is to use game rules; you can choose to pause the agent instead.")
+	llama_cpp_compatibility.tooltip_text = llama_hint
+	llama_cpp_help = app._label(llama_hint, 12, app.MUTED)
+	llama_cpp_help.name = "AILlamaCppCompatibilityHelp"
+	llama_cpp_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	settings_box.add_child(llama_cpp_help)
 	for field: LineEdit in [profile_id, endpoint, model]:
 		field.text_changed.connect(_profile_draft_changed)
 	settings_box.add_child(app._button(app._tr("儲存連線（僅本次工作階段）", "Save profile for this session"), _save_profile, "AIProfileSave"))
@@ -153,11 +169,13 @@ func _show_config(show_settings: bool) -> void:
 	if not settings_box.visible:
 		_clear_credential()
 		_reset_tailnet_draft()
+		_reset_llama_cpp_draft()
 		if profile_status != null:
 			profile_status.text = ""
 		if profile_feedback != null:
 			profile_feedback.text = ""
 	_refresh_tailnet_controls()
+	llama_cpp_compatibility.disabled = not _is_god()
 
 func refresh_controls() -> void:
 	config_toggle.visible = _is_god()
@@ -172,6 +190,7 @@ func refresh() -> void:
 		actors.clear()
 		_clear_credential()
 		_reset_tailnet_draft()
+		_reset_llama_cpp_draft()
 		_saved_tailnet_profiles.clear()
 	var state: Variant = JSON.parse_string(app.world.ai_status_json())
 	if not state is Dictionary:
@@ -192,9 +211,14 @@ func refresh() -> void:
 				if bool(entry.get("tailscale_http", false)):
 					_saved_tailnet_profiles[id] = true
 					row += app._tr(" · Tailscale HTTP（無金鑰）", " · Tailscale HTTP (no key)")
-					var reason := _tailnet_error(str(entry.get("last_error_kind", "")))
-					if not reason.is_empty():
-						row += "\n" + reason
+				var error_code := str(entry.get("last_error_kind", ""))
+				var reason := _tailnet_error(error_code) if bool(entry.get("tailscale_http", false)) else ""
+				if bool(entry.get("llama_cpp_compatibility", false)):
+					row += app._tr(" · llama.cpp 相容模式", " · llama.cpp compatibility mode")
+					if reason.is_empty():
+						reason = _llama_cpp_error(error_code)
+				if not reason.is_empty():
+					row += "\n" + reason
 				model_rows.append(row)
 		_refresh_tailnet_controls()
 		if settings_box.visible:
@@ -261,8 +285,21 @@ func _reset_tailnet_draft() -> void:
 		requires_key.set_pressed_no_signal(_require_key_before_tailnet)
 	_tailnet_draft_identity.clear()
 
+func _reset_llama_cpp_draft() -> void:
+	llama_cpp_compatibility.set_pressed_no_signal(false)
+	_llama_cpp_draft_identity.clear()
+	llama_cpp_help.hide()
+
+func _toggle_llama_cpp(enabled: bool) -> void:
+	if not enabled or not _is_god():
+		_reset_llama_cpp_draft()
+		return
+	_llama_cpp_draft_identity = _draft_identity()
+	llama_cpp_help.show()
+
 func _profile_draft_changed(_text: String) -> void:
 	_reset_tailnet_draft()
+	_reset_llama_cpp_draft()
 	_clear_credential()
 	profile_feedback.text = ""
 	_refresh_tailnet_controls()
@@ -324,6 +361,18 @@ func _tailnet_error(code: String) -> String:
 				"This platform cannot verify a Tailscale route. Use HTTPS or loopback.")
 	return ""
 
+func _llama_cpp_error(code: String) -> String:
+	match code:
+		"timeout":
+			return app._tr("模型回覆逾時。", "The model response timed out.")
+		"invalid_response":
+			return app._tr("模型未回傳完整、有效的遊戲指令。", "The model did not return a complete, valid game instruction.")
+		"response_too_large":
+			return app._tr("模型回覆超過大小限制。", "The model response exceeded the size limit.")
+		"response_truncated":
+			return app._tr("模型用完輸出額度，未完成指令。", "The model hit its output limit before finishing the instruction.")
+	return ""
+
 func _profile_note(value: String) -> void:
 	profile_feedback.text = value
 	feedback.text = value
@@ -333,12 +382,25 @@ func _save_profile() -> void:
 		return
 	var fields := _draft_identity()
 	var tailnet := tailnet_http.button_pressed
+	var llama := llama_cpp_compatibility.button_pressed
 	if tailnet and fields != _tailnet_draft_identity:
 		_reset_tailnet_draft()
+		_reset_llama_cpp_draft()
 		_refresh_tailnet_controls()
 		_profile_note(_tailnet_error("tailnet_opt_in_required"))
 		return
-	var error: String = app.world.set_ai_profile_with_transport(fields[0], fields[1], fields[2], requires_key.button_pressed, tailnet)
+	if llama and fields != _llama_cpp_draft_identity:
+		_reset_llama_cpp_draft()
+		_profile_note(app._tr("連線資料已更改；如需相容模式，請重新勾選。",
+			"The profile changed. Select compatibility mode again if needed."))
+		return
+	var error: String
+	if llama:
+		error = app.world.set_ai_profile_with_options(fields[0], fields[1], fields[2],
+			requires_key.button_pressed, tailnet, true)
+	else:
+		error = app.world.set_ai_profile_with_transport(fields[0], fields[1], fields[2],
+			requires_key.button_pressed, tailnet)
 	var translated := _tailnet_error(error)
 	if error.is_empty():
 		if tailnet:
@@ -349,8 +411,14 @@ func _save_profile() -> void:
 			endpoint.text = ""
 			model.text = ""
 			_reset_tailnet_draft()
-		translated = app._tr("Tailscale HTTP 連線已儲存（本次工作階段、無金鑰）；未送出模型請求。",
-			"Tailscale HTTP profile saved for this session without a key. No model request was sent.") if tailnet else app._tr("連線已設定，尚未送出模型請求。", "Profile saved. No model request has been sent.")
+			_reset_llama_cpp_draft()
+			translated = app._tr("Tailscale HTTP 連線已儲存（本次工作階段、無金鑰）；未送出模型請求。",
+				"Tailscale HTTP profile saved for this session without a key. No model request was sent.")
+		elif llama:
+			translated = app._tr("llama.cpp 相容連線已設定（本次工作階段），尚未送出模型請求。",
+				"llama.cpp compatibility profile saved for this session. No model request was sent.")
+		else:
+			translated = app._tr("連線已設定，尚未送出模型請求。", "Profile saved. No model request has been sent.")
 	elif translated.is_empty():
 		translated = app._tr("Tailscale HTTP 需要字面 IPv4 和完整 /v1/chat/completions 路徑，不能附金鑰。也請檢查連線 ID、模型及數量。",
 			"Tailscale HTTP requires a literal IPv4 address and the full /v1/chat/completions path, with no key. Check the profile ID, model and limit too.") if tailnet else app._tr("無法儲存：請檢查連線 ID、端點、模型與連線數量。", "Could not save. Check the profile ID, URL, model and profile limit.")

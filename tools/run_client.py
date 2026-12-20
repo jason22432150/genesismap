@@ -47,7 +47,7 @@ def fetch_engine(tmp, host):
     return str(path)
 
 
-def mock_provider_process(check):
+def mock_provider_process(check, *, llama_cpp=False):
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -63,15 +63,33 @@ def mock_provider_process(check):
                 if (
                     self.path != "/v1/chat/completions"
                     or self.headers.get("Authorization") is not None
-                    or payload.get("model") != "fixture-model"
                     or any(k in payload for k in ("tool_calls", "tools", "functions", "function_call"))
                     or [m["role"] for m in payload["messages"]] != ["system", "user"]
                 ):
                     raise ValueError("unexpected request contract")
-                received.append("ok")
+                model = payload["model"]
+                if llama_cpp:
+                    scope = json.loads(payload["messages"][1]["content"])["scope"]
+                    validate_mock_llama(payload, scope)
+                    if model not in ("llama-resident", "llama-tribe", "llama-truncated") \
+                            or scope != ("tribe" if model == "llama-tribe" else "resident"):
+                        raise ValueError("wrong scoped integration fixture")
+                    received.append(model)
+                    action = '{"action":"rest"}' if scope == "resident" else '{"action":"wait"}'
+                    finish = "length" if model == "llama-truncated" else "stop"
+                else:
+                    if model != "fixture-model" or any(field in payload for field in (
+                        "response_format", "chat_template_kwargs", "temperature",
+                    )):
+                        raise ValueError("default model provider received compatibility fields")
+                    received.append("ok")
+                    action, finish = '{"action":"build","building":"settlement"}', "stop"
+                message = {"role": "assistant", "content": action}
+                if finish == "length":
+                    message = {"role": "assistant", "content": "", "reasoning_content": "fixture-reasoning-must-not-leak"}
                 body = json.dumps({
                     "id": "fixture-response",
-                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "{\"action\":\"build\",\"building\":\"settlement\"}"}, "finish_reason": "stop"}],
+                    "choices": [{"message": message, "finish_reason": finish}],
                     "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
                 }).encode()
                 self.send_response(200)
@@ -91,8 +109,36 @@ def mock_provider_process(check):
         finally:
             server.shutdown()
             background.join(timeout=5)
-        if received != ["ok"]:
-            raise RuntimeError("expected exactly one synthetic OpenAI-compatible request")
+        expected = ["llama-resident", "llama-tribe", "llama-truncated"] if llama_cpp else ["ok"]
+        if sorted(received) != expected:
+            raise RuntimeError("scoped loopback provider requests did not match their bounded fixtures")
+
+
+def validate_mock_llama(payload, scope):
+    if (payload.get("chat_template_kwargs") != {"enable_thinking": False}
+            or payload.get("temperature") != 0 or payload.get("max_tokens") != 128
+            or payload.get("stream") is not False or payload.get("n") != 1):
+        raise ValueError("llama.cpp options changed")
+    fmt = payload["response_format"]
+    schema = fmt["json_schema"]
+    if fmt.get("type") != "json_schema" or schema.get("strict") is not True or not schema.get("name"):
+        raise ValueError("not a strict named JSON schema")
+    cases = {}
+    for branch in schema["schema"]["anyOf"]:
+        fields = branch["properties"]
+        action, = fields["action"]["enum"]
+        if (action in cases or branch.get("type") != "object" or branch.get("additionalProperties") is not False
+                or set(branch["required"]) != set(fields)):
+            raise ValueError("schema has missing, duplicate or extra fields")
+        cases[action] = {k: v for k, v in fields.items() if k != "action"}
+    want = {"wait": {}, "rest": {}} if scope == "resident" else {
+        "wait": {},
+        "build": {"building": {"type": "string", "enum": ["settlement", "warehouse", "workshop"]}},
+        "craft": {"batches": {"type": "integer", "minimum": 1, "maximum": 4}},
+        "set_policy": {"policy": {"type": "string", "enum": ["subsistence", "craft", "territorial"]}},
+    }
+    if cases != want:
+        raise ValueError("wire schema is not the full scoped game-only allowlist")
 
 
 def main():
@@ -152,7 +198,7 @@ def main():
                                            "GENESIS_RESIDENTIAL_EXPANSION_UI_OK", "GENESIS_MODE_CONTINUITY_UI_OK",
                                            "GENESIS_BUILDING_SCALE_UI_OK", "GENESIS_TAILNET_PROFILE_UI_OK",
                                            "GENESIS_CAMERA_MOTION_UI_OK", "GENESIS_DISPLAY_DENSITY_UI_OK",
-                                           "GENESIS_RESIDENT_INDOOR_UI_OK"))
+                                           "GENESIS_RESIDENT_INDOOR_UI_OK", "GENESIS_LLAMA_CPP_PROFILE_UI_OK"))
         probe = ["--headless", "--script", str(ROOT / "tools" / "roundtrip_probe.gd"), "--"]
         database = str(tmp / "two-process-test.sqlite")
         assert_process(probe + ["write", database], "GENESIS_EDIT_WRITE_OK")
@@ -164,6 +210,10 @@ def main():
             ["--headless", "--script", str(ROOT / "tools" / "ai_probe.gd"), "--", str(port)],
             "GENESIS_AI_TRANSPORT_OK",
         ))
+        mock_provider_process(lambda port: assert_process(
+            ["--headless", "--script", str(ROOT / "tools" / "llama_compat_probe.gd"), "--", str(port)],
+            "GENESIS_LLAMA_CPP_RUNTIME_OK",
+        ), llama_cpp=True)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",
                         str(tmp / "playable-test.sqlite")], "GENESIS_PLAYABLE_NATIVE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "tutorial_isolation_probe.gd"), "--",

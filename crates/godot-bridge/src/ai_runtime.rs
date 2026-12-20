@@ -1,8 +1,11 @@
 //! Composition only: networking happens off the UI/simulation thread, and
 //! returning text still must pass scoped scheduler and rules validation.
-use genesis_ai::{AgentConfig, AgentId, Fallback, Scheduler, Ticket};
+use genesis_ai::{
+    AgentConfig, AgentId, DecisionTiming, Fallback, ScheduleError, Scheduler, Ticket,
+};
 use genesis_ai_provider::{
-    complete, delete_api_key, store_api_key, Completion, Profile, ProviderError,
+    complete_for_scope_before, delete_api_key, store_api_key, Completion, Profile, ProposalScope,
+    ProviderCompatibility, ProviderError,
 };
 use genesis_core::{Event, Simulation};
 use godot::prelude::GString;
@@ -10,13 +13,11 @@ use serde_json::json;
 use std::{
     collections::BTreeMap,
     sync::mpsc::{channel, Receiver, Sender},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const MAX_PROFILES: usize = 8;
-const MAX_HTTP_JOBS: usize = 4;
 const MAX_OUTPUT_TOKENS: u32 = 128;
-const HTTP_TIMEOUT_MS: u64 = 8_000;
 const SYSTEM_MESSAGE: &str = r#"You are a game decision component, not a user assistant. Return a single JSON object and no prose. For any scope {"action":"wait"} is valid. For resident scope only, {"action":"rest"} is additionally valid. For tribe scope only, valid examples: {"action":"build","building":"settlement"}, {"action":"build","building":"warehouse"}, {"action":"build","building":"workshop"}, {"action":"craft","batches":1}, {"action":"set_policy","policy":"craft"}. Never output identifiers, commands, URLs, tools, credential requests, or arbitrary effects. Only the supplied game observation is relevant."#;
 
 struct Connection {
@@ -41,6 +42,7 @@ struct Finished {
     ticket: Ticket,
     profile: String,
     elapsed_ms: u64,
+    completed_ms: u64,
     revision: u64,
     result: Result<Completion, ProviderError>,
 }
@@ -50,8 +52,6 @@ pub struct AiRuntime {
     profiles: BTreeMap<String, Connection>,
     usage: BTreeMap<String, Usage>,
     profile_revision: u64,
-    // Active jobs count actual I/O, including stale worlds, not just scheduler tickets.
-    active: usize,
     clock: Instant,
     tx: Sender<Finished>,
     rx: Receiver<Finished>,
@@ -62,6 +62,12 @@ pub fn message(result: Result<(), String>) -> GString {
         .err()
         .map(|s| GString::from(s.as_str()))
         .unwrap_or_default()
+}
+
+fn elapsed_ms(since: Instant, at: Instant) -> u64 {
+    at.saturating_duration_since(since)
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
 }
 
 fn agent(kind: i64, id: i64) -> Result<AgentId, String> {
@@ -84,7 +90,6 @@ impl AiRuntime {
             profiles: BTreeMap::new(),
             usage: BTreeMap::new(),
             profile_revision: 0,
-            active: 0,
             clock: Instant::now(),
             tx,
             rx,
@@ -104,6 +109,7 @@ impl AiRuntime {
         model: &str,
         require_key: bool,
         allow_tailscale_http: bool,
+        llama_cpp_compatibility: bool,
     ) -> Result<(), String> {
         if id.eq_ignore_ascii_case("local")
             || id.is_empty()
@@ -117,12 +123,17 @@ impl AiRuntime {
         if !self.profiles.contains_key(id) && self.profiles.len() >= MAX_PROFILES {
             return Err("profile limit reached".into());
         }
+        let (compatibility, timing) = if llama_cpp_compatibility {
+            (ProviderCompatibility::LlamaCpp, DecisionTiming::LlamaCpp)
+        } else {
+            (ProviderCompatibility::Standard, DecisionTiming::Standard)
+        };
         let profile = Profile::new_with_tailscale_http(
             id,
             endpoint,
             model,
             require_key,
-            HTTP_TIMEOUT_MS,
+            timing.attempt_ms(),
             allow_tailscale_http,
         )
         .map_err(|e| {
@@ -135,7 +146,7 @@ impl AiRuntime {
                     endpoint,
                     model,
                     false,
-                    HTTP_TIMEOUT_MS,
+                    timing.attempt_ms(),
                     true,
                 )
                 .is_ok()
@@ -148,7 +159,8 @@ impl AiRuntime {
             } else {
                 e.kind()
             }
-        })?;
+        })?
+        .with_compatibility(compatibility);
         // Read-only OS route validation; saving a profile does not contact it.
         profile.verify_tailscale_route().map_err(|e| e.kind())?;
         let revision = self
@@ -211,21 +223,31 @@ impl AiRuntime {
             return Err("agent not present in this world".into());
         }
         let profile = if profile.is_empty() { "local" } else { profile };
-        if profile != "local" && !self.profiles.contains_key(profile) {
-            return Err("profile not found".into());
-        }
+        let timing = match self.profiles.get(profile) {
+            Some(connection)
+                if connection.profile.compatibility() == ProviderCompatibility::LlamaCpp =>
+            {
+                DecisionTiming::LlamaCpp
+            }
+            Some(_) => DecisionTiming::Standard,
+            None if profile == "local" => DecisionTiming::Standard,
+            None => return Err("profile not found".into()),
+        };
         self.scheduler
-            .configure(AgentConfig {
-                id,
-                profile: profile.into(),
-                period_ticks: u64::try_from(period).map_err(|_| "invalid period")?,
-                budget: u32::try_from(budget).map_err(|_| "invalid budget")?,
-                fallback: if pause_agent {
-                    Fallback::PauseAgent
-                } else {
-                    Fallback::LocalRules
+            .configure_with_timing(
+                AgentConfig {
+                    id,
+                    profile: profile.into(),
+                    period_ticks: u64::try_from(period).map_err(|_| "invalid period")?,
+                    budget: u32::try_from(budget).map_err(|_| "invalid budget")?,
+                    fallback: if pause_agent {
+                        Fallback::PauseAgent
+                    } else {
+                        Fallback::LocalRules
+                    },
                 },
-            })
+                timing,
+            )
             .map_err(|e| e.to_string())
     }
 
@@ -236,20 +258,19 @@ impl AiRuntime {
     }
 
     pub fn tick(&mut self, sim: &mut Simulation, events: &[Event]) {
-        let now = self.clock.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        // Completion also acknowledges the physical worker to the scheduler.
+        // This is required even for expired or replaced world/profile tickets.
         while let Ok(finished) = self.rx.try_recv() {
-            self.active = self.active.saturating_sub(1);
-            let is_current_profile = self
+            let current = self
                 .profiles
                 .get(&finished.profile)
                 .is_some_and(|profile| profile.revision == finished.revision);
             let u = self.usage.entry(finished.profile).or_default();
-            u.last_latency_ms = finished.elapsed_ms;
+            if current {
+                u.last_latency_ms = finished.elapsed_ms;
+            }
             match finished.result {
                 Ok(completion) => {
-                    if is_current_profile {
-                        u.last_error_kind = None;
-                    }
                     if let Some(n) = completion.prompt_tokens {
                         u.prompt_tokens += u64::from(n);
                     }
@@ -265,21 +286,50 @@ impl AiRuntime {
                     {
                         u.with_usage += 1;
                     }
-                    let _ = self
-                        .scheduler
-                        .complete(sim, finished.ticket, now, &completion.content);
+                    if current {
+                        let accepted = self.scheduler.complete(
+                            sim,
+                            finished.ticket,
+                            finished.completed_ms,
+                            &completion.content,
+                        );
+                        u.last_error_kind = match accepted {
+                            Err(ScheduleError::Timeout) => Some("timeout"),
+                            Err(ScheduleError::Stale) => Some("stale_proposal"),
+                            Err(ScheduleError::InvalidProposal | ScheduleError::Unauthorized) => {
+                                Some("invalid_proposal")
+                            }
+                            Err(ScheduleError::UnknownTicket) => u.last_error_kind,
+                            _ => None,
+                        };
+                    } else {
+                        let _ =
+                            self.scheduler
+                                .fail(sim, finished.ticket, finished.completed_ms, false);
+                    }
                 }
                 Err(error) => {
-                    if is_current_profile {
-                        u.last_error_kind = Some(error.kind());
-                    }
                     u.transport_errors += 1;
-                    let retry = matches!(error.kind(), "timeout" | "unavailable");
-                    let _ = self.scheduler.fail(sim, finished.ticket, now, retry);
+                    let acknowledged = if matches!(error, ProviderError::Timeout) {
+                        self.scheduler
+                            .fail_timeout(sim, finished.ticket, finished.completed_ms)
+                    } else {
+                        let retry = matches!(error, ProviderError::Unavailable);
+                        self.scheduler
+                            .fail(sim, finished.ticket, finished.completed_ms, retry)
+                    };
+                    if current {
+                        u.last_error_kind = match acknowledged {
+                            Err(ScheduleError::Timeout) => Some("timeout"),
+                            Err(ScheduleError::UnknownTicket) => u.last_error_kind,
+                            _ => Some(error.kind()),
+                        };
+                    }
                 }
             }
         }
         self.scheduler.notify_events(sim, events);
+        let now = elapsed_ms(self.clock, Instant::now());
         for request in self.scheduler.poll(sim, now) {
             let Some(connection) = self.profiles.get(&request.profile) else {
                 // Local rules never use credentials, network, or model text.
@@ -292,12 +342,15 @@ impl AiRuntime {
                 }
                 continue;
             };
-            if self.active >= MAX_HTTP_JOBS {
-                let _ = self.scheduler.fail(sim, request.ticket, now, false);
-                continue;
-            }
             let Ok(input) = serde_json::to_string(&request.observation) else {
                 let _ = self.scheduler.fail(sim, request.ticket, now, false);
+                continue;
+            };
+            let Some(deadline) = self
+                .clock
+                .checked_add(Duration::from_millis(request.deadline_ms))
+            else {
+                let _ = self.scheduler.fail_timeout(sim, request.ticket, now);
                 continue;
             };
             let tx = self.tx.clone();
@@ -305,22 +358,39 @@ impl AiRuntime {
             let alias = request.profile.clone();
             let revision = connection.revision;
             let ticket = request.ticket;
+            let scope = match ticket.agent {
+                AgentId::Tribe(_) => ProposalScope::Tribe,
+                AgentId::Resident(_) => ProposalScope::Resident,
+            };
+            let runtime_clock = self.clock;
             let spawn = std::thread::Builder::new()
                 .name("genesismap-model".into())
                 .spawn(move || {
                     let started = Instant::now();
-                    let result = complete(&p, SYSTEM_MESSAGE, &input, MAX_OUTPUT_TOKENS);
-                    let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                    // Even if a provider library panics, always retire the
+                    // physical flight rather than permanently occupy a slot.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        complete_for_scope_before(
+                            &p,
+                            scope,
+                            SYSTEM_MESSAGE,
+                            &input,
+                            MAX_OUTPUT_TOKENS,
+                            deadline,
+                        )
+                    }))
+                    .unwrap_or(Err(ProviderError::Unavailable));
+                    let done = Instant::now();
                     let _ = tx.send(Finished {
                         ticket,
                         profile: alias,
-                        elapsed_ms,
+                        elapsed_ms: elapsed_ms(started, done),
+                        completed_ms: elapsed_ms(runtime_clock, done),
                         revision,
                         result,
                     });
                 });
             if spawn.is_ok() {
-                self.active += 1;
                 self.usage.entry(request.profile).or_default().requests += 1;
             } else {
                 let _ = self.scheduler.fail(sim, request.ticket, now, false);
@@ -333,6 +403,7 @@ impl AiRuntime {
             let usage=self.usage.get(id);
             json!({"id":id, "model":p.public_model,
                 "tailscale_http":p.profile.uses_tailscale_http(),
+                "llama_cpp_compatibility":p.profile.compatibility() == ProviderCompatibility::LlamaCpp,
                 "last_error_kind":usage.and_then(|u| u.last_error_kind),
                 "requests":usage.map_or(0,|u|u.requests), "usage_reported":usage.map_or(0,|u|u.with_usage),
                 "prompt_tokens":usage.map_or(0,|u|u.prompt_tokens), "completion_tokens":usage.map_or(0,|u|u.completion_tokens),
