@@ -2,6 +2,7 @@
 //! access in this library. One call to step advances one logical tick.
 mod authority;
 mod behavior;
+mod civilization;
 mod combat;
 mod diplomacy;
 mod economy;
@@ -10,6 +11,7 @@ mod life;
 mod map;
 mod tribe;
 mod valley;
+pub use civilization::*;
 pub use valley::{Council, GranaryChoice, Mandate, Valley, COUNCIL_PERIOD};
 
 pub use authority::{Capability, Role};
@@ -39,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 11;
+pub const SNAPSHOT_VERSION: u32 = 12;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -121,6 +123,14 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelAction {
+    Social {
+        resident_id: u64,
+        choice: SocialChoice,
+    },
+    Civilization {
+        tribe_id: u64,
+        choice: CivilizationChoice,
+    },
     Granary {
         tribe_id: u64,
         choice: GranaryChoice,
@@ -145,7 +155,10 @@ pub enum ModelAction {
 impl ModelAction {
     fn tribe_action(self) -> Option<TribeAction> {
         Some(match self {
-            Self::Granary { .. } | Self::Rest { .. } => return None,
+            Self::Granary { .. }
+            | Self::Rest { .. }
+            | Self::Social { .. }
+            | Self::Civilization { .. } => return None,
             Self::Build {
                 building: Building::Residence,
                 ..
@@ -250,6 +263,8 @@ pub struct Event {
 #[serde(try_from = "SnapshotWire")]
 pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub civilization: Option<Civilization>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub valley: Option<Valley>,
     pub version: u32,
     pub seed: u64,
@@ -273,6 +288,7 @@ pub struct Snapshot {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SnapshotWire {
+    civilization: Option<Civilization>,
     valley: Option<Valley>,
     version: u32,
     seed: u64,
@@ -356,6 +372,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
         Ok(Self {
             version: wire.version,
             valley: wire.valley,
+            civilization: wire.civilization,
             ecology,
             terrain_generation,
             seed: wire.seed,
@@ -375,6 +392,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
 }
 
 pub struct Simulation {
+    civilization: Option<Civilization>,
     valley: Option<Valley>,
     world: World,
     tribes: Vec<Tribe>,
@@ -436,6 +454,7 @@ impl Simulation {
         Ok(Self {
             world: World::new(),
             valley: None,
+            civilization: None,
             tribes: Vec::new(),
             relations: Relations::default(),
             combat_enabled: false,
@@ -770,6 +789,21 @@ impl Simulation {
                             serial,
                             applied: false,
                         }
+                    } else if let ModelAction::Social {
+                        resident_id,
+                        choice,
+                    } = action
+                    {
+                        let applied = self.social_decision(resident_id, choice, true);
+                        EventKind::ModelResolved { serial, applied }
+                    } else if let ModelAction::Civilization { tribe_id, choice } = action {
+                        let mut kinds = Vec::new();
+                        let applied = self.civic_decision(tribe_id, choice, true, &mut kinds);
+                        events.extend(kinds.into_iter().map(|kind| Event {
+                            tick: self.tick,
+                            kind,
+                        }));
+                        EventKind::ModelResolved { serial, applied }
                     } else if let ModelAction::Granary { tribe_id, choice } = action {
                         let alive = matches!(tribe_id, 1 | 2)
                             && self
@@ -925,6 +959,7 @@ impl Simulation {
             &mut self.tribes,
             self.tick,
             &mut kinds,
+            self.civilization.is_none(),
         );
         if let Some(v) = self.valley.as_mut() {
             if self.tick.is_multiple_of(COUNCIL_PERIOD) {
@@ -937,8 +972,10 @@ impl Simulation {
                 v.council(self.tick, &mut self.tribes, living);
             }
         }
-        if let Some(event) = self.relations.local(&self.tribes, &survivors, self.tick) {
-            kinds.push(EventKind::Diplomacy { event });
+        if self.civilization.is_none() {
+            if let Some(event) = self.relations.local(&self.tribes, &survivors, self.tick) {
+                kinds.push(EventKind::Diplomacy { event });
+            }
         }
         if self.combat_enabled {
             combat::run(
@@ -973,6 +1010,7 @@ impl Simulation {
             available,
             || Self::allocate_id(&mut self.next_resident_id),
             |x, y| self.map.passable(x, y),
+            |a, b| self.civilization.as_ref().is_none_or(|c| c.paired(a, b)),
             &mut kinds,
         );
         for (handle, resident) in handles.into_iter().zip(survivors) {
@@ -984,6 +1022,7 @@ impl Simulation {
         for resident in born {
             self.world.spawn((resident,));
         }
+        self.civilization_step(&mut kinds);
         events.extend(kinds.into_iter().map(|kind| Event {
             tick: self.tick,
             kind,
@@ -1005,6 +1044,7 @@ impl Simulation {
         Snapshot {
             version: SNAPSHOT_VERSION,
             valley: self.valley.clone(),
+            civilization: self.civilization.clone(),
             terrain_generation: self.map.terrain_generation(),
             seed: self.seed,
             tick: self.tick,
@@ -1058,6 +1098,28 @@ impl Simulation {
             last = Some(key);
         }
         let tribes = snapshot.tribes;
+        if snapshot.civilization.as_ref().is_some_and(|c| {
+            snapshot.version < 12
+                || snapshot.valley.is_some()
+                || !c.valid(
+                    snapshot.tick,
+                    snapshot.next_resident_id,
+                    &snapshot.entities,
+                    &tribes,
+                )
+        }) || snapshot.version < 12
+            && snapshot.pending.iter().any(|c| {
+                matches!(
+                    c,
+                    Command::ModelProposal {
+                        action: ModelAction::Social { .. } | ModelAction::Civilization { .. },
+                        ..
+                    }
+                )
+            })
+        {
+            return Err("invalid civilization state or schema".into());
+        }
         if snapshot
             .valley
             .as_ref()
@@ -1220,6 +1282,7 @@ impl Simulation {
             relations,
             combat_enabled: snapshot.combat_enabled,
             valley: snapshot.valley,
+            civilization: snapshot.civilization,
             map,
             seed: snapshot.seed,
             tick: snapshot.tick,
