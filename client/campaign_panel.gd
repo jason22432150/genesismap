@@ -224,7 +224,7 @@ func _event_text(category: String, detail: Dictionary) -> String:
 		var code := ACTIONS.find(str(order.get("kind", "")))
 		if code < 0:
 			return ""
-		var source: String = app._tr("自主", "Local AI") if detail.get("origin") == "local_rules" else app._tr("手動", "Manual")
+		var source: String = app._tr("模型", "Model") if detail.get("origin") == "model" else (app._tr("自主", "Local AI") if detail.get("origin") == "local_rules" else app._tr("手動", "Manual"))
 		var act: String = (ACTIONS_ZH if app.chinese else ACTIONS_EN)[code]
 		var prefix := "%s · #%d → #%d · %s" % [source, int(order.get("actor", 0)), int(order.get("target", 0)), act]
 		if kind == "changed":

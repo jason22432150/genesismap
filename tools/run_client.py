@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 from valley_probe import exercise_valley
+from chronicle_probe import exercise_chronicle
 from resident_ai_activity_probe import run_resident_ai_activity_probe
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -197,7 +198,7 @@ def main():
                 raise RuntimeError(f"Godot did not complete the real entry-point assertions: {missing or [marker]}")
 
         assert_process(["--headless", "--", "--genesis-smoke"], "GENESIS_SMOKE_OK",
-                       additional_markers=("GENESIS_CLEAR_HUD_UI_OK", "GENESIS_ARTICULATED_RESIDENTS_UI_OK",
+                       additional_markers=("GENESIS_CIVILIZATION_UI_OK", "GENESIS_CLEAR_HUD_UI_OK", "GENESIS_ARTICULATED_RESIDENTS_UI_OK",
                                            "GENESIS_NATIVE_DISPLAY_UI_OK", "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK",
                                            "GENESIS_RESIDENTIAL_EXPANSION_UI_OK", "GENESIS_MODE_CONTINUITY_UI_OK",
                                            "GENESIS_BUILDING_SCALE_UI_OK", "GENESIS_TAILNET_PROFILE_UI_OK",
@@ -222,6 +223,10 @@ def main():
         exercise_valley(lambda ports: assert_process(
             ["--headless", "--script", str(ROOT / "tools" / "valley_probe.gd"), "--", *ports],
             "GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK",
+        ))
+        exercise_chronicle(lambda ports: assert_process(
+            ["--headless", "--script", str(ROOT / "tools" / "chronicle_game.gd"), "--", *ports],
+            "GENESIS_CHRONICLE_REAL_MODELS_OK",
         ))
         run_resident_ai_activity_probe(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",

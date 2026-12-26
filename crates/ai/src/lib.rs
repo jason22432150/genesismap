@@ -132,6 +132,8 @@ pub enum Observation {
         economy: Economy,
         #[serde(skip_serializing_if = "Option::is_none")]
         valley: Option<Box<ValleyNews>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        civilization: Option<Box<serde_json::Value>>,
     },
     Resident {
         id: u64,
@@ -143,6 +145,8 @@ pub enum Observation {
         energy: u16,
         health: u16,
         activity: Activity,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        civilization: Option<Box<serde_json::Value>>,
     },
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -155,6 +159,45 @@ pub struct ValleyNews {
     last_council: Option<genesis_core::Council>,
 }
 impl Observation {
+    pub fn in_civilization(&self) -> bool {
+        match self {
+            Self::Tribe { civilization, .. } | Self::Resident { civilization, .. } => {
+                civilization.is_some()
+            }
+        }
+    }
+
+    fn civilization_identity(&self, current: &Self) -> bool {
+        if !self.in_civilization() || !current.in_civilization() {
+            return false;
+        }
+        match (self, current) {
+            (
+                Self::Tribe {
+                    id: a, species: b, ..
+                },
+                Self::Tribe {
+                    id: c, species: d, ..
+                },
+            ) => (a, b) == (c, d),
+            (
+                Self::Resident {
+                    id: a,
+                    species: b,
+                    tribe_id: c,
+                    ..
+                },
+                Self::Resident {
+                    id: d,
+                    species: e,
+                    tribe_id: f,
+                    ..
+                },
+            ) => (a, b, c) == (d, e, f),
+            _ => false,
+        }
+    }
+
     fn current(world: &Simulation, agent: AgentId) -> Option<Self> {
         match agent {
             AgentId::Tribe(id) => {
@@ -173,6 +216,15 @@ impl Observation {
                     x: tribe.x,
                     y: tribe.y,
                     living_members,
+                    civilization: world.civilization().map(|c| {
+                        let neighbours: Vec<_> = world.tribes().into_iter().filter(|t| t.id != id).take(8).map(|t| serde_json::json!({
+                            "id": t.id, "relation": world.relation_status(id, t.id), "food": t.economy.stock.food,
+                            "wood": t.economy.stock.wood, "stone": t.economy.stock.stone,
+                            "culture": c.cultures.get(&t.id),
+                        })).collect();
+                        let recent: Vec<_> = c.history.iter().rev().take(24).collect();
+                        Box::new(serde_json::json!({"culture": c.cultures.get(&id), "neighbours": neighbours, "recent_public_events": recent}))
+                    }),
                     economy: tribe.economy,
                     valley: world
                         .valley()
@@ -211,6 +263,14 @@ impl Observation {
                     energy: r.energy,
                     health: r.health,
                     activity: r.activity,
+                    civilization: world.civilization().map(|c| {
+                        let peers: Vec<_> = world.residents().into_iter().filter(|other| other.id != id && other.tribe_id == r.tribe_id && other.x.abs_diff(r.x).saturating_add(other.y.abs_diff(r.y)) <= 8).take(8).map(|other| serde_json::json!({
+                            "id": other.id, "hunger": other.hunger, "energy": other.energy, "health": other.health,
+                            "age_ticks": other.age_ticks, "activity": other.activity,
+                        })).collect();
+                        let bonds: Vec<_> = c.bonds.iter().filter(|b| b.a == id || b.b == id).take(12).collect();
+                        Box::new(serde_json::json!({"person": c.people.get(&id), "age_ticks": r.age_ticks, "food":r.food, "nearby_people": peers, "relationships": bonds}))
+                    }),
                 })
             }
         }
@@ -899,7 +959,22 @@ impl Scheduler {
             // Its mandate expires at the council boundary; the core rechecks
             // food and living members at settlement. Economic orders keep their
             // original stricter observation-freshness requirement.
-            if matches!(proposal, Proposal::Granary { .. }) {
+            if matches!(
+                proposal,
+                Proposal::Social { .. } | Proposal::Civilization { .. }
+            ) {
+                // Intent only; the native core selects current eligible targets.
+                // Still bind the authenticated agent, world lifetime and time window.
+                if !live.decision.observation.in_civilization() {
+                    return Err(ScheduleError::Unauthorized);
+                }
+                if !Self::same_clock(world, &live.decision, now)
+                    || !Observation::current(world, ticket.agent)
+                        .is_some_and(|o| live.decision.observation.civilization_identity(&o))
+                {
+                    return Err(ScheduleError::Stale);
+                }
+            } else if matches!(proposal, Proposal::Granary { .. }) {
                 let Observation::Tribe {
                     valley: Some(old), ..
                 } = &live.decision.observation

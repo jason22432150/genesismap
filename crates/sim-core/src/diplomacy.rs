@@ -46,6 +46,7 @@ pub struct DiplomaticAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiplomaticOrigin {
+    Model,
     Manual,
     LocalRules,
 }
@@ -188,7 +189,16 @@ impl Relations {
         action: DiplomaticAction,
         tick: u64,
     ) -> DiplomaticEvent {
-        let origin = DiplomaticOrigin::Manual;
+        self.decide(tribes, living, action, tick, DiplomaticOrigin::Manual)
+    }
+    pub(crate) fn decide(
+        &mut self,
+        tribes: &[Tribe],
+        living: impl Fn(u64) -> bool,
+        action: DiplomaticAction,
+        tick: u64,
+        origin: DiplomaticOrigin,
+    ) -> DiplomaticEvent {
         let known = |id: u64| id != 0 && id <= tribes.len() as u64;
         let rejection = if action.actor == action.target {
             Some(DiplomaticRejection::SameTribe)

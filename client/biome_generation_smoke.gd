@@ -100,7 +100,7 @@ static func _generate(app: Control, scroll: ScrollContainer, seed: String, dimen
 	var snapshot: Dictionary = JSON.parse_string(world.snapshot_json())
 	if image == null or image.get_size() != dimensions or not app.paused:
 		return PackedByteArray()
-	if int(snapshot.version) != 11 or str(snapshot.terrain_generation) != "coherent_biomes_v2":
+	if int(snapshot.version) != 12 or str(snapshot.terrain_generation) != "coherent_biomes_v2":
 		return PackedByteArray()
 	return image.get_data()
 

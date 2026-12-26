@@ -1,0 +1,347 @@
+extends PanelContainer
+## Read-only observer dock except explicit new-world setup. All events are native outcomes.
+const Shell = preload("res://hud_shell.gd")
+var app: Control
+var picks: Array[OptionButton] = []
+var aliases: Array[String] = []
+var tabs := {}
+var panes := {}
+var start: Button
+var budget: SpinBox
+var residents: OptionButton
+var selected_resident := 0
+var resident_ids: Array[int] = []
+var story: Label
+var people_story: Label
+var nation_story: Label
+var headline: Label
+var model_only: CheckButton
+var focus: Button
+var notice: Label
+var active := "history"
+var scroll: ScrollContainer
+var _view := {}
+var _ai := {}
+var _profiles := {}
+
+func setup(owner: Control) -> void:
+	app = owner
+	name = "ChronicleDock"
+	custom_minimum_size.x = 330
+	add_theme_stylebox_override("panel", Shell.panel_style())
+	var body: VBoxContainer = app._column(self)
+	var top: HBoxContainer = app._row(body)
+	var title: Label = app._label("", 23, Shell.INK)
+	title.text = _tr("文明紀事", "Living chronicle")
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(title)
+	top.add_child(app._button("×", hide, "CloseChronicle"))
+	headline = _text(body, "", 15, Shell.GOLD)
+	var bar := GridContainer.new()
+	bar.columns = 2
+	body.add_child(bar)
+	for key in ["history", "people", "nations", "setup"]:
+		var b: Button = app._button({"history":_tr("世界新聞","Chronicle"),"people":_tr("人物人生","Residents"),"nations":_tr("文明國家","Nations"),"setup":_tr("AI 開局","AI setup")}[key], show_tab.bind(key), "Chronicle" + key.capitalize())
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bar.add_child(b)
+		tabs[key] = b
+	scroll = ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(scroll)
+	var stack: VBoxContainer = app._column(scroll)
+	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for key in tabs:
+		var pane: VBoxContainer = app._column(stack)
+		pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		panes[key] = pane
+	model_only = CheckButton.new()
+	model_only.text = _tr("僅顯示 AI 模型事件","Only model outcomes")
+	model_only.toggled.connect(func(_value: bool): render())
+	panes.history.add_child(model_only)
+	story = _text(panes.history, "", 16)
+	residents = app._options(panes.people, [], "ChronicleResident")
+	residents.item_selected.connect(_select)
+	focus = app._button(_tr("定位並追蹤此居民", "Locate and follow resident"), _locate, "ChronicleFollow")
+	panes.people.add_child(focus)
+	people_story = _text(panes.people, "", 16)
+	nation_story = _text(panes.nations, "", 16)
+	_text(panes.setup, _tr("建立新的三村世界。先在「更多 → AI」新增不同模型連線。每村的議會與一名代表居民可獨立選擇 AI；其餘居民仍會自主生活。", "Create a new three-village world. Add model profiles in More → AI first. Each council and one resident may use independent AI; all others live autonomously."), 16)
+	for i in range(3):
+		_text(panes.setup, _village(i + 1), 18, Shell.GOLD)
+		for role in [_tr("議會","Council"), _tr("代表居民","Resident")]:
+			_text(panes.setup, role, 14, Shell.MUTED)
+			var pick: OptionButton = app._options(panes.setup, [], "ChronicleProfile%d" % picks.size())
+			pick.fit_to_longest_item = false
+			pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			picks.append(pick)
+	budget = SpinBox.new()
+	budget.name = "ChronicleBudget"
+	budget.min_value = 1
+	budget.max_value = 16
+	budget.value = 12
+	panes.setup.add_child(_text_unparented(_tr("每位代理最多外部請求次數", "Maximum external requests per agent"), 15))
+	panes.setup.add_child(budget)
+	_text(panes.setup, _tr("每 60 Tick 評估；每模型工作階段上限 40、總計上限 100 次。無模型／逾限時繼續使用離線規則。", "Decision cadence: 60 ticks; 40 per profile, 100 total per session. Offline rules continue when unavailable or exhausted."), 14)
+	notice = _text(panes.setup, "", 14, Shell.GOLD)
+	start = app._button(_tr("建立新世界並旁觀", "Start new world and watch"), _start, "StartCivilization")
+	start.tooltip_text = _tr("會離開目前未存檔世界。不覆寫任何存檔。", "Leaves the current unsaved world; never overwrites saves.")
+	panes.setup.add_child(start)
+	show_tab("history")
+	hide()
+
+func _text_unparented(value: String, px: int, color := Shell.INK) -> Label:
+	var label: Label = app._label(value, px, color)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return label
+
+func _text(parent: Container, value: String, px: int, color := Shell.INK) -> Label:
+	var label := _text_unparented(value, px, color)
+	parent.add_child(label)
+	return label
+
+func _tr(zh: String, en: String) -> String:
+	return app._tr(zh, en)
+
+func _village(id: int) -> String:
+	return _tr("晨曦谷","Dawn Valley") if id == 1 else (_tr("翠林城","Greenwood") if id == 2 else (_tr("石脊堡","Stone Ridge") if id == 3 else _tr("村落 %d", "Village %d") % id))
+
+func _name(id: int) -> String:
+	if id <= 0:
+		return "—"
+	# Stable display names, derived from the native identity rather than new state.
+	var names := ["阿嵐","米拉","諾亞","艾洛","西婭","洛恩","凱爾","莉芙","奧林","菲亞","塔恩","妮雅"] if app.chinese else ["Aran","Mira","Noah","Elo","Sia","Lorn","Kael","Liv","Orin","Fia","Tarn","Nia"]
+	return "%s #%d" % [names[(id-1) % names.size()],id]
+
+func show_tab(key: String) -> void:
+	if not panes.has(key):
+		return
+	active = key
+	for k in panes:
+		panes[k].visible = k == key
+		Shell.style_button(tabs[k], "selected" if k == key else "plain")
+	scroll.scroll_vertical = 0
+	render()
+
+func open_setup() -> void:
+	show()
+	show_tab("setup")
+	refresh_sim(app.ui_snapshot, app._read_ai_status())
+
+func toggle() -> void:
+	if visible:
+		hide()
+	elif _view.get("civilization") is Dictionary:
+		show()
+		show_tab("history")
+	else:
+		open_setup()
+
+func _select(index: int) -> void:
+	if index >= 0 and index < resident_ids.size():
+		selected_resident = resident_ids[index]
+	render()
+
+func _locate() -> void:
+	var idx: int = app.resident_ids.find(selected_resident)
+	if idx >= 0:
+		app._follow_choice(idx + 1)
+		app._refresh()
+		if app.selected != app.INVALID:
+			app.world_atlas.focus_tile(app.selected, true, 15.5)
+
+func _start() -> void:
+	if app.tutorial_active or app.mode != app.Mode.GOD or not app.paused:
+		return
+	var chosen: Array[String] = []
+	for pick in picks:
+		chosen.append(aliases[pick.selected] if pick.selected >= 0 and pick.selected < aliases.size() else "local")
+	if not app.world.begin_civilization_demo():
+		notice.text = _tr("建立世界失敗，原世界不變。","Cannot create the world.")
+		return
+	app._after_world_change()
+	var failed := false
+	for side in range(3):
+		var tribe_id := side + 1
+		if not app.world.configure_ai_agent(0, tribe_id, chosen[2 * side], 60, int(budget.value)).is_empty():
+			failed = true
+		for p in app.ui_snapshot.residents:
+			if p.get("tribe_id") != null and int(p.tribe_id) == tribe_id:
+				if not app.world.configure_ai_agent(1, int(p.id), chosen[2 * side + 1], 60, int(budget.value)).is_empty():
+					failed = true
+				break
+	app.world_title_code = "civilization"
+	app._sync_autosave_note()
+	app._set_mode(app.Mode.OBSERVER)
+	app._show_hud_section("")
+	app._set_paused(false)
+	app.message = _tr("文明開始自主生活。部分指派失敗，將沿用離線規則。","Civilization is running. Failed assignments use offline rules.") if failed else _tr("文明已開始自主生活。","Civilization is now living autonomously.")
+	app._refresh()
+	show_tab("history")
+	show()
+
+func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
+	_view = view
+	_ai = ai
+	var next: Array[String] = ["local"]
+	_profiles = {"local": _tr("離線規則","Offline")}
+	for p: Dictionary in ai.get("profiles", []):
+		var alias := str(p.get("id",""))
+		next.append(alias)
+		_profiles[alias] = "%s · %s" % [alias, str(p.get("model",""))]
+	for pick in picks:
+		var before := aliases[pick.selected] if pick.selected >= 0 and pick.selected < aliases.size() else "local"
+		if aliases != next or pick.item_count != next.size():
+			pick.clear()
+			for n in next:
+				pick.add_item(_profiles[n])
+			pick.select(maxi(0,next.find(before)))
+	aliases = next
+	refresh_controls()
+	if app.tutorial_active:
+		hide()
+	var ids: Array[int] = []
+	if view.get("civilization") is Dictionary:
+		for p in view.get("residents", []):
+			ids.append(int(p.id))
+	if ids != resident_ids:
+		residents.clear()
+		for id in ids:
+			residents.add_item(_name(id))
+		resident_ids = ids
+		if not ids.has(selected_resident):
+			selected_resident = ids[0] if not ids.is_empty() else 0
+		residents.select(ids.find(selected_resident))
+	if visible:
+		render()
+
+func refresh_controls() -> void:
+	if not is_instance_valid(start):
+		return
+	start.disabled = app.tutorial_active or app.mode != app.Mode.GOD or not app.paused
+	notice.text = _tr("先暫停並切換到上帝模式。", "Pause and switch to God mode first.") if start.disabled else _tr("可獨立配置各個 AI。","Choose the AI for each role.")
+
+func _model(kind: String, id: int) -> String:
+	for a in _ai.get("agents",[]):
+		if a.id.kind == kind and int(a.id.id) == id and a.external:
+			var detail := _tr("思考中","Deciding") if a.thinking else (_tr("已暫停","Paused") if a.paused else _tr("已連結","Configured"))
+			if int(a.used_attempts) >= int(a.attempt_budget):
+				detail = _tr("額度用盡","Budget used")
+			return "%s · %s (%d/%d)" % [str(_profiles.get(str(a.get("profile","")),"?")), detail, int(a.used_attempts), int(a.attempt_budget)]
+	return _profiles.get("local", "Offline")
+
+func _action(code: String) -> String:
+	if not app.chinese:
+		return code.capitalize().replace("_", " ")
+	return {"generous":"慷慨","ambitious":"雄心","loyal":"忠誠","pragmatic":"務實","survival":"活下去","companionship":"尋求陪伴","family":"建立家庭","prosperity":"追求繁榮","hearth":"爐火信仰","exchange":"商旅信仰","sovereignty":"主權信仰","subsistence":"生存優先","craft":"發展工藝","territorial":"領土優先","neutral":"中立","allied":"同盟","hostile":"敵對","succession":"領袖接任","befriend":"結交朋友","betray":"背叛","court":"追求伴侶","care":"照顧","trade":"交易","pact":"締結盟約","peace":"議和","faith":"信仰","found_nation":"建立國家","birth":"出生","death":"死亡","partnership":"成為伴侶","rejected":"未成功","friendship":"建立友誼"}.get(code, code)
+
+func _event(r: Dictionary) -> String:
+	var actor := int(r.get("actor",0))
+	var target := int(r.get("target",0))
+	var subject := _name(actor) if r.get("scope") == "resident" else _village(actor)
+	var other := _name(target) if r.get("scope") == "resident" or r.get("action") == "succession" else _village(target)
+	var origin := _tr("模型","Model") if r.get("model",false) else _tr("本地","Local")
+	var code := str(r.get("action",""))
+	var amount := int(r.get("amount",0))
+	var effect := ""
+	match code:
+		"befriend", "court":
+			effect = _tr("信任 +%d","Trust +%d") % amount
+		"betray":
+			effect = _tr("信任 %d；關係破裂","Trust %d; relationship harmed") % amount if r.get("scope") == "resident" else _tr("外交轉為敵對","Diplomacy became hostile")
+		"care":
+			effect = _tr("送出 %d 份食物","Gave %d food") % amount
+		"trade":
+			effect = _tr("交換雙方資源各 %d 份","Both sides exchanged %d goods") % amount
+		"pact": effect = _tr("雙方建立同盟","Alliance formed")
+		"peace": effect = _tr("雙方恢復中立","Neutral relations restored")
+		"faith": effect = _tr("信仰轉變；國家政策可能隨之轉變","Belief changed; national policy may shift")
+		"found_nation": effect = _tr("建立領土與政治制度","Nation and territory established")
+		"birth": effect = _tr("新生命加入家族","A new family member was born")
+		"death": effect = _tr("此人的人生結束","A life has ended")
+		"succession": effect = _tr("新領袖接任","A new leader took office")
+		_: effect = _tr("變化值 %d","Change %d") % amount
+	return "%s %d · %s\n%s · %s%s\n%s" % [_tr("時刻","Tick"),int(r.get("tick",0)),origin,subject,_action(code),(" → " + other) if target > 0 and target != actor else "",effect]
+
+func render() -> void:
+	var civ = _view.get("civilization")
+	if not civ is Dictionary:
+		headline.text = _tr("尚未開始文明世界","No civilization world yet")
+		story.text = _tr("從 AI 開局建立世界後，就可觀察居民生活。","Start an AI world to watch its residents.")
+		people_story.text = story.text
+		nation_story.text = story.text
+		return
+	headline.text = _tr("Tick %d     居民 %d     村落 %d","Tick %d    People %d    Villages %d") % [int(_view.tick),_view.residents.size(),_view.tribes.size()]
+	if active == "history":
+		var news: Array = civ.get("history",[])
+		var lines := PackedStringArray()
+		if not model_only.button_pressed:
+			for i in range(news.size()-1,-1,-1):
+				if news[i].get("model",false):
+					lines.append(_tr("最近一個模型成果","LATEST MODEL OUTCOME") + "\n" + _event(news[i]))
+					break
+			lines.append(_tr("近期世界紀事","RECENT WORLD EVENTS"))
+		var shown := 0
+		for i in range(news.size()-1,-1,-1):
+			if model_only.button_pressed and not news[i].get("model",false):
+				continue
+			lines.append(_event(news[i]))
+			shown += 1
+			if shown >= 12:
+				break
+		story.text = "\n\n".join(lines) if not lines.is_empty() else _tr("居民正在生活，等待第一則紀事…","Residents are living. Waiting for their first story…")
+	elif active == "people":
+		var person := {}
+		for p in _view.residents:
+			if int(p.id) == selected_resident:
+				person = p
+				break
+		if person.is_empty():
+			people_story.text = _tr("沒有在世居民。","No living residents.")
+			focus.disabled = true
+			return
+		focus.disabled = false
+		var life: Dictionary = civ.get("people",{}).get(str(selected_resident),{})
+		var lines := PackedStringArray([_name(selected_resident) + " · " + app._species_name(str(person.species)) + "\n" + app._activity_name(str(person.get("activity","idle"))), _model("resident",selected_resident), _tr("年齡 %d Tick｜生命 %d\n飢餓 %d｜精力 %d","Age %d ticks | HP %d\nHunger %d | Energy %d") % [int(person.age_ticks),int(person.health),int(person.hunger),int(person.energy)], _tr("個性：%s\n目標：%s","Temperament: %s\nGoal: %s") % [_action(str(life.get("temperament",""))),_action(str(life.get("goal","")))]])
+		if life.get("partner") != null:
+			lines.append(_tr("伴侶：","Partner: ") + _name(int(life.partner)))
+		if life.get("parents") is Array and life.parents.size() == 2:
+			lines.append(_tr("父母：","Parents: ") + _name(int(life.parents[0])) + " · " + _name(int(life.parents[1])))
+		var children := PackedStringArray()
+		for child_id in civ.get("people",{}):
+			var parents = civ.people[child_id].get("parents")
+			if parents is Array and (int(parents[0]) == selected_resident or int(parents[1]) == selected_resident):
+				children.append(_name(int(child_id)))
+		if not children.is_empty():
+			lines.append(_tr("在世子女：","Living children: ") + ", ".join(children))
+		lines.append(_tr("人際關係","RELATIONSHIPS"))
+		for b in civ.get("bonds",[]):
+			if int(b.a) == selected_resident or int(b.b) == selected_resident:
+				lines.append("%s · %s %d" % [_name(int(b.b) if int(b.a) == selected_resident else int(b.a)), _tr("信任","Trust"),int(b.trust)])
+		lines.append(_tr("人生記憶","PERSONAL MEMORIES"))
+		var mem: Array = life.get("memories",[])
+		for i in range(mem.size()-1,maxi(-1,mem.size()-7),-1):
+			lines.append(_event(mem[i]))
+		people_story.text = "\n\n".join(lines)
+	elif active == "nations":
+		var lines := PackedStringArray()
+		for t: Dictionary in _view.tribes:
+			var id := int(t.id)
+			var culture: Dictionary = civ.get("cultures",{}).get(str(id),{})
+			var stock: Dictionary = t.economy.stock
+			lines.append("%s  ·  %s" % [_village(id),app._species_name(str(t.species))])
+			lines.append(_model("tribe",id))
+			lines.append(_tr("人口 %d｜糧 %d｜木 %d｜石 %d","People %d | Food %d | Wood %d | Stone %d") % [int(t.members),int(stock.food),int(stock.wood),int(stock.stone)])
+			if culture.get("leader") != null:
+				lines.append(_tr("領袖：","Leader: ") + _name(int(culture.leader)))
+			lines.append(_tr("信仰 %s｜正當性 %s","Faith %s | Legitimacy %s") % [_action(str(culture.get("faith",""))),str(culture.get("legitimacy",""))])
+			if t.economy.get("nation") is Dictionary:
+				lines.append(_tr("國家政策：","Nation policy: ") + _action(str(t.economy.nation.policy)))
+			else:
+				lines.append(_tr("尚未建國","Not yet a nation"))
+			for rel in _view.get("relations",[]):
+				if int(rel.a)==id or int(rel.b)==id:
+					lines.append("%s · %s" % [_village(int(rel.b) if int(rel.a)==id else int(rel.a)),_action(str(rel.status))])
+			lines.append("")
+		nation_story.text = "\n".join(lines)
