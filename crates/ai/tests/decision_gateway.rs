@@ -799,3 +799,55 @@ fn untrusted_failed_timed_out_or_stale_models_have_no_displayable_action() {
         assert!(!scheduler.public_agents()[0].thinking);
     }
 }
+
+#[test]
+fn council_votes_are_scope_and_season_bound_even_when_the_settlement_keeps_working() {
+    let mut world = Simulation::valley_demo().unwrap();
+    let mut sched = Scheduler::new();
+    let actor = AgentId::Tribe(1);
+    sched.configure(config(actor, "fixture", 4)).unwrap();
+    let first = sched.poll(&world, 0).pop().unwrap();
+    for _ in 0..12 {
+        world.step();
+    }
+    assert_eq!(
+        sched.complete(
+            &mut world,
+            first.ticket,
+            100,
+            r#"{"action":"granary","choice":"keep"}"#
+        ),
+        Ok(())
+    );
+    let events = world.step();
+    sched.notify_events(&world, &events);
+    sched.trigger(actor).unwrap();
+    let old = sched.poll(&world, 1000).pop().unwrap();
+    while world.tick() < 60 {
+        world.step();
+    }
+    assert_eq!(
+        sched.complete(
+            &mut world,
+            old.ticket,
+            1200,
+            r#"{"action":"granary","choice":"share"}"#
+        ),
+        Err(ScheduleError::Stale)
+    );
+    assert_eq!(world.valley().unwrap().history[0].gift, 0);
+    assert!(Proposal::parse(r#"{"action":"granary","choice":"share","target":2}"#).is_err());
+    let mut ordinary = setup();
+    let mut sched = Scheduler::new();
+    sched.configure(config(actor, "fixture", 2)).unwrap();
+    let req = sched.poll(&ordinary, 0).pop().unwrap();
+    assert_eq!(
+        sched.complete(
+            &mut ordinary,
+            req.ticket,
+            1,
+            r#"{"action":"granary","choice":"share"}"#
+        ),
+        Err(ScheduleError::Unauthorized)
+    );
+}

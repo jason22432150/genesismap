@@ -130,6 +130,8 @@ pub enum Observation {
         y: u32,
         living_members: usize,
         economy: Economy,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        valley: Option<Box<ValleyNews>>,
     },
     Resident {
         id: u64,
@@ -142,6 +144,15 @@ pub enum Observation {
         health: u16,
         activity: Activity,
     },
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ValleyNews {
+    round: u64,
+    next_harvest_tribe: u64,
+    neighbour_food: u32,
+    neighbour_population: usize,
+    net_food_given: i32,
+    last_council: Option<genesis_core::Council>,
 }
 impl Observation {
     fn current(world: &Simulation, agent: AgentId) -> Option<Self> {
@@ -163,6 +174,29 @@ impl Observation {
                     y: tribe.y,
                     living_members,
                     economy: tribe.economy,
+                    valley: world
+                        .valley()
+                        .filter(|_| matches!(id, 1 | 2))
+                        .and_then(|v| {
+                            let other = world.tribes().into_iter().find(|t| t.id == 3 - id)?;
+                            let round = world.tick() / genesis_core::COUNCIL_PERIOD + 1;
+                            Some(Box::new(ValleyNews {
+                                round,
+                                next_harvest_tribe: (round - 1) % 2 + 1,
+                                neighbour_food: other.economy.stock.food,
+                                neighbour_population: world
+                                    .residents()
+                                    .iter()
+                                    .filter(|r| r.tribe_id == Some(other.id))
+                                    .count(),
+                                net_food_given: if id == 1 {
+                                    v.balance
+                                } else {
+                                    v.balance.saturating_neg()
+                                },
+                                last_council: v.history.last().copied(),
+                            }))
+                        }),
                 })
             }
             AgentId::Resident(id) => {
@@ -448,6 +482,9 @@ impl Scheduler {
     pub fn public_reports(&self) -> Vec<PublicReport> {
         self.reports.iter().copied().collect()
     }
+    pub fn assigned_profile(&self, id: AgentId) -> Option<&str> {
+        self.agents.get(&id).map(|s| s.config.profile.as_str())
+    }
     pub fn public_agents(&self) -> Vec<PublicAgent> {
         self.public_agents_at(self.last_ms)
     }
@@ -574,11 +611,14 @@ impl Scheduler {
         };
         self.report(agent, tick, outcome, Some(reason));
     }
-    fn fresh(world: &Simulation, decision: &Decision, id: AgentId, now: u64) -> bool {
+    fn same_clock(world: &Simulation, decision: &Decision, now: u64) -> bool {
         now.saturating_sub(decision.started_ms) < decision.timing.decision_ms()
             && world.seed() == decision.seed
             && world.tick() >= decision.tick
             && world.tick() - decision.tick <= MAX_OBSERVATION_TICKS
+    }
+    fn fresh(world: &Simulation, decision: &Decision, id: AgentId, now: u64) -> bool {
+        Self::same_clock(world, decision, now)
             && Observation::current(world, id)
                 .is_some_and(|o| decision.observation.still_current(&o))
     }
@@ -854,10 +894,27 @@ impl Scheduler {
             return Err(ScheduleError::Timeout);
         }
         let verified = (|| {
-            if !Self::fresh(world, &live.decision, ticket.agent, now) {
+            let proposal = Proposal::parse(json)?;
+            // A council vote is a conditional policy, not an immediate spend.
+            // Its mandate expires at the council boundary; the core rechecks
+            // food and living members at settlement. Economic orders keep their
+            // original stricter observation-freshness requirement.
+            if matches!(proposal, Proposal::Granary { .. }) {
+                let Observation::Tribe {
+                    valley: Some(old), ..
+                } = &live.decision.observation
+                else {
+                    return Err(ScheduleError::Unauthorized);
+                };
+                if !Self::same_clock(world, &live.decision, now)
+                    || world.valley().is_none()
+                    || world.tick() / genesis_core::COUNCIL_PERIOD + 1 != old.round
+                {
+                    return Err(ScheduleError::Stale);
+                }
+            } else if !Self::fresh(world, &live.decision, ticket.agent, now) {
                 return Err(ScheduleError::Stale);
             }
-            let proposal = Proposal::parse(json)?;
             let receipt = PendingReceipt {
                 agent: ticket.agent,
                 assignment_id: self.agents[&ticket.agent].assignment_id,

@@ -9,6 +9,8 @@ mod footprint;
 mod life;
 mod map;
 mod tribe;
+mod valley;
+pub use valley::{Council, GranaryChoice, Mandate, Valley, COUNCIL_PERIOD};
 
 pub use authority::{Capability, Role};
 pub use behavior::Navigation;
@@ -37,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 10;
+pub const SNAPSHOT_VERSION: u32 = 11;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -119,16 +121,31 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelAction {
-    Rest { resident_id: u64 },
-    Build { tribe_id: u64, building: Building },
-    Craft { tribe_id: u64, batches: u16 },
-    SetPolicy { tribe_id: u64, policy: NationPolicy },
+    Granary {
+        tribe_id: u64,
+        choice: GranaryChoice,
+    },
+    Rest {
+        resident_id: u64,
+    },
+    Build {
+        tribe_id: u64,
+        building: Building,
+    },
+    Craft {
+        tribe_id: u64,
+        batches: u16,
+    },
+    SetPolicy {
+        tribe_id: u64,
+        policy: NationPolicy,
+    },
 }
 
 impl ModelAction {
     fn tribe_action(self) -> Option<TribeAction> {
         Some(match self {
-            Self::Rest { .. } => return None,
+            Self::Granary { .. } | Self::Rest { .. } => return None,
             Self::Build {
                 building: Building::Residence,
                 ..
@@ -232,6 +249,8 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "SnapshotWire")]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valley: Option<Valley>,
     pub version: u32,
     pub seed: u64,
     pub tick: u64,
@@ -254,6 +273,7 @@ pub struct Snapshot {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SnapshotWire {
+    valley: Option<Valley>,
     version: u32,
     seed: u64,
     tick: u64,
@@ -335,6 +355,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
         };
         Ok(Self {
             version: wire.version,
+            valley: wire.valley,
             ecology,
             terrain_generation,
             seed: wire.seed,
@@ -354,6 +375,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
 }
 
 pub struct Simulation {
+    valley: Option<Valley>,
     world: World,
     tribes: Vec<Tribe>,
     relations: Relations,
@@ -413,6 +435,7 @@ impl Simulation {
         }
         Ok(Self {
             world: World::new(),
+            valley: None,
             tribes: Vec::new(),
             relations: Relations::default(),
             combat_enabled: false,
@@ -747,6 +770,23 @@ impl Simulation {
                             serial,
                             applied: false,
                         }
+                    } else if let ModelAction::Granary { tribe_id, choice } = action {
+                        let alive = matches!(tribe_id, 1 | 2)
+                            && self
+                                .world
+                                .query::<&Resident>()
+                                .iter()
+                                .any(|(_, r)| r.tribe_id == Some(tribe_id) && r.health > 0);
+                        let applied = if let Some(v) = self.valley.as_mut().filter(|_| alive) {
+                            v.mandates[(tribe_id - 1) as usize] = Some(Mandate {
+                                round: self.tick.div_ceil(COUNCIL_PERIOD),
+                                choice,
+                            });
+                            true
+                        } else {
+                            false
+                        };
+                        EventKind::ModelResolved { serial, applied }
                     } else if let ModelAction::Rest { resident_id } = action {
                         if self.world.query::<&Resident>().iter().any(|(_, resident)| {
                             resident.id == resident_id
@@ -886,6 +926,17 @@ impl Simulation {
             self.tick,
             &mut kinds,
         );
+        if let Some(v) = self.valley.as_mut() {
+            if self.tick.is_multiple_of(COUNCIL_PERIOD) {
+                let mut living = [0; 2];
+                for r in &survivors {
+                    if let Some(id @ (1 | 2)) = r.tribe_id {
+                        living[(id - 1) as usize] += 1;
+                    }
+                }
+                v.council(self.tick, &mut self.tribes, living);
+            }
+        }
         if let Some(event) = self.relations.local(&self.tribes, &survivors, self.tick) {
             kinds.push(EventKind::Diplomacy { event });
         }
@@ -953,6 +1004,7 @@ impl Simulation {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             version: SNAPSHOT_VERSION,
+            valley: self.valley.clone(),
             terrain_generation: self.map.terrain_generation(),
             seed: self.seed,
             tick: self.tick,
@@ -1006,6 +1058,23 @@ impl Simulation {
             last = Some(key);
         }
         let tribes = snapshot.tribes;
+        if snapshot
+            .valley
+            .as_ref()
+            .is_some_and(|v| snapshot.version < 11 || !v.valid(snapshot.tick, &tribes))
+            || (snapshot.version < 11
+                && snapshot.pending.iter().any(|c| {
+                    matches!(
+                        c,
+                        Command::ModelProposal {
+                            action: ModelAction::Granary { .. },
+                            ..
+                        }
+                    )
+                }))
+        {
+            return Err("invalid valley state or schema".into());
+        }
         if snapshot.version < 4
             && (!tribes.is_empty()
                 || snapshot.pending.iter().any(|command| {
@@ -1150,6 +1219,7 @@ impl Simulation {
             tribes,
             relations,
             combat_enabled: snapshot.combat_enabled,
+            valley: snapshot.valley,
             map,
             seed: snapshot.seed,
             tick: snapshot.tick,

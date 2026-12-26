@@ -12,6 +12,7 @@ const BiomeGenerationSmoke = preload("res://biome_generation_smoke.gd")
 const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
+const ValleyPanel = preload("res://valley_panel.gd")
 const TribePanel = preload("res://tribe_panel.gd")
 const Footprints = preload("res://building_footprints.gd")
 const ObjectLayer = preload("res://object_layer.gd")
@@ -151,6 +152,7 @@ var _resident_ai_badges := {}
 var run_button: Button
 var step_button: Button
 var timeline: Timer
+var valley_panel: ValleyPanel
 var tribes_panel: TribePanel
 var ai_panel: AIPanel
 var campaign_panel: CampaignPanel
@@ -774,6 +776,7 @@ func _update_time_title() -> void:
 	if not is_instance_valid(time_status_label):
 		return
 	var names := {
+		"valley": _tr("雙谷糧約", "Two-Valley Compact"),
 		"ecology": _tr("生態生活示範", "Ecology & village demo"),
 		"residential": _tr("住宅擴建示範", "Village growth demo"),
 		"survival": _tr("生存示範", "Survival demo"),
@@ -1009,6 +1012,9 @@ func _build_sidebar() -> void:
 	survival_demo_button.tooltip_text = _tr("建立有居民和有限資源的新世界，不覆寫存檔。", "Create a new world with residents and finite resources, without overwriting saves.")
 	world_pane.add_child(survival_demo_button)
 
+	valley_panel = ValleyPanel.new()
+	observe_pane.add_child(valley_panel)
+	valley_panel.setup(self, world_pane)
 	tribes_panel.demo.reparent(world_pane, false)
 	campaign_panel.scenario.reparent(world_pane, false)
 	var save_pane: VBoxContainer = more_tabs.save
@@ -1210,6 +1216,8 @@ func _update_mode_controls() -> void:
 		tribes_panel.demo.disabled = mode == Mode.OBSERVER or not paused
 	if ai_panel != null:
 		ai_panel.refresh_controls()
+	if is_instance_valid(valley_panel) and is_instance_valid(valley_panel.start):
+		valley_panel.start.disabled = tutorial_active or mode != Mode.GOD or not paused
 	if campaign_panel != null:
 		campaign_panel.scenario.disabled = mode == Mode.OBSERVER or not paused
 
@@ -1730,6 +1738,7 @@ func _refresh() -> void:
 	tribes_panel.redraw(tribes)
 	ai_panel.refresh(ai_state)
 	campaign_panel.refresh()
+	valley_panel.refresh_sim(ui_snapshot, ai_state)
 	_update_readout()
 	_tutorial_sync()
 
@@ -2112,6 +2121,8 @@ func _reset_autosave_clock() -> void:
 	auto_last_ms = Time.get_ticks_msec()
 
 func _autosave_status() -> String:
+	if ui_snapshot.get("valley") is Dictionary:
+		return _tr("雙谷示範暫停自動存檔；手動儲存可保留糧約紀錄。", "Valley autosave is off. Save manually to keep its field notes.")
 	if world_title_code == "residential":
 		return _tr("住宅示範已暫停自動存檔；如要保留，請自行按「儲存」。", "Autosave is paused in the housing demo. Choose Save to keep it.")
 	return auto_notice
@@ -2121,7 +2132,7 @@ func _sync_autosave_note() -> void:
 		auto_note.text = _autosave_status()
 
 func _maybe_autosave() -> void:
-	if tutorial_active or world_title_code == "residential":
+	if tutorial_active or world_title_code == "residential" or ui_snapshot.get("valley") is Dictionary:
 		return
 	var tick := int(ui_snapshot.get("tick", 0))
 	var now := Time.get_ticks_msec()
