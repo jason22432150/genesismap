@@ -26,7 +26,7 @@ func _run() -> void:
 	scene = load("res://main.tscn").instantiate()
 	root.add_child(scene)
 	await process_frame
-	scene._dismiss_tutorial_welcome()
+	scene.tutorial_panel.skip.pressed.emit() # same Skip button as on first launch
 	scene._set_mode(scene.Mode.GOD)
 	scene._set_paused(true)
 	for i in range(2):
@@ -42,8 +42,13 @@ func _run() -> void:
 	var panel: Control = scene.valley_panel
 	for i in range(2):
 		panel.picks[i].select(panel.aliases.find(["west", "east"][i]))
-	await process_frame
+	for _frame in range(4):
+		await process_frame
 	scene.hud_scroll.ensure_control_visible(panel.start)
+	if not scene.hud_scroll.is_visible_in_tree() or not panel.start.is_visible_in_tree():
+		push_error("World setup drawer is obscured")
+		quit(1)
+		return
 	await _shot("01-model-setup.png")
 	panel.start.emit_signal("pressed")
 	scene.timeline.stop() # explicit deterministic stepping of the ordinary Run timer
@@ -58,8 +63,13 @@ func _run() -> void:
 			scene._show_hud_section("observe")
 			scene.follow_id = 0
 			scene.world_atlas.focus_tile(Vector2i(28, 22), true, 22.0)
-			await process_frame
+			for _frame in range(4):
+				await process_frame
 			scene.hud_scroll.ensure_control_visible(panel.story)
+			if not panel.story.is_visible_in_tree() or not scene.hud_scroll.get_global_rect().intersects(panel.story.get_global_rect()):
+				push_error("Field notes are not visible in the observer drawer")
+				quit(1)
+				return
 			await _shot("03-first-harvest.png" if tick == 60 else "04-second-council.png")
 		if i % 4 == 0:
 			await create_timer(0.025).timeout
