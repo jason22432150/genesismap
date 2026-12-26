@@ -70,9 +70,13 @@ func setup(owner: Control) -> void:
 	for i in range(3):
 		_text(panes.setup, _village(i + 1), 18, Shell.GOLD)
 		for role in [_tr("議會","Council"), _tr("代表居民","Resident")]:
-			_text(panes.setup, role, 14, Shell.MUTED)
-			var pick: OptionButton = app._options(panes.setup, [], "ChronicleProfile%d" % picks.size())
+			var row: HBoxContainer = app._row(panes.setup)
+			var caption: Label = app._label(role, 14, Shell.MUTED)
+			caption.custom_minimum_size.x = 66
+			row.add_child(caption)
+			var pick: OptionButton = app._options(row, [], "ChronicleProfile%d" % picks.size())
 			pick.fit_to_longest_item = false
+			pick.custom_minimum_size.y = 34
 			pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			picks.append(pick)
 	budget = SpinBox.new()
