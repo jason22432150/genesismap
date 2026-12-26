@@ -65,7 +65,7 @@ func _run() -> void:
 			return
 	for _frame in range(4):
 		await process_frame
-	panel.scroll.ensure_control_visible(panel.start)
+	panel.scroll.scroll_vertical = 0
 	await _shot("01-six-model-agents.png")
 	panel.start.pressed.emit()
 	scene.timeline.stop()
@@ -100,11 +100,17 @@ func _run() -> void:
 				var person_id := int(panel.selected_resident)
 				for r: Dictionary in scene.ui_snapshot.residents:
 					if int(r.id) == person_id:
+						scene.world_atlas.fit_world()
 						scene.world_atlas.focus_tile(Vector2i(r.x,r.y), true, 22.0)
 						break
+				scene.selected = scene.INVALID
+				scene._update_readout()
 			else:
 				scene.follow_id = 0
-				scene.world_atlas.focus_tile(Vector2i(30,30), true, 34.0)
+				scene.selected = scene.INVALID
+				scene._refresh()
+				scene.world_atlas.fit_world()
+				scene.world_atlas.focus_tile(Vector2i(30,30), true, 42.0)
 			if latest_tick == 200:
 				panel.model_only.button_pressed = true
 				panel.render()
