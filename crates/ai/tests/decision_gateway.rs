@@ -799,3 +799,211 @@ fn untrusted_failed_timed_out_or_stale_models_have_no_displayable_action() {
         assert!(!scheduler.public_agents()[0].thinking);
     }
 }
+
+#[test]
+fn council_votes_are_scope_and_season_bound_even_when_the_settlement_keeps_working() {
+    let mut world = Simulation::valley_demo().unwrap();
+    let mut sched = Scheduler::new();
+    let actor = AgentId::Tribe(1);
+    sched.configure(config(actor, "fixture", 4)).unwrap();
+    let first = sched.poll(&world, 0).pop().unwrap();
+    for _ in 0..12 {
+        world.step();
+    }
+    assert_eq!(
+        sched.complete(
+            &mut world,
+            first.ticket,
+            100,
+            r#"{"action":"granary","choice":"keep"}"#
+        ),
+        Ok(())
+    );
+    let events = world.step();
+    sched.notify_events(&world, &events);
+    sched.trigger(actor).unwrap();
+    let old = sched.poll(&world, 1000).pop().unwrap();
+    while world.tick() < 60 {
+        world.step();
+    }
+    assert_eq!(
+        sched.complete(
+            &mut world,
+            old.ticket,
+            1200,
+            r#"{"action":"granary","choice":"share"}"#
+        ),
+        Err(ScheduleError::Stale)
+    );
+    assert_eq!(world.valley().unwrap().history[0].gift, 0);
+    assert!(Proposal::parse(r#"{"action":"granary","choice":"share","target":2}"#).is_err());
+    let mut ordinary = setup();
+    let mut sched = Scheduler::new();
+    sched.configure(config(actor, "fixture", 2)).unwrap();
+    let req = sched.poll(&ordinary, 0).pop().unwrap();
+    assert_eq!(
+        sched.complete(
+            &mut ordinary,
+            req.ticket,
+            1,
+            r#"{"action":"granary","choice":"share"}"#
+        ),
+        Err(ScheduleError::Unauthorized)
+    );
+}
+
+#[test]
+fn civilization_schema_is_strict_and_scope_gated() {
+    for choice in ["befriend", "betray", "court", "care"] {
+        assert!(Proposal::parse(&format!(r#"{{"action":"social","choice":"{choice}"}}"#)).is_ok());
+    }
+    for choice in ["trade", "pact", "betray", "peace", "faith", "found_nation"] {
+        assert!(Proposal::parse(&format!(
+            r#"{{"action":"civilization","choice":"{choice}"}}"#
+        ))
+        .is_ok());
+    }
+    for json in [
+        r#"{"action":"social","choice":"care","target":2}"#,
+        r#"{"action":"civilization","choice":"faith","text":"anything"}"#,
+        r#"{"action":"social","choice":"execute"}"#,
+    ] {
+        assert_eq!(Proposal::parse(json), Err(ScheduleError::InvalidProposal));
+    }
+    let mut ordinary = setup();
+    for (actor, json) in [
+        (
+            AgentId::Resident(1),
+            r#"{"action":"social","choice":"care"}"#,
+        ),
+        (
+            AgentId::Tribe(1),
+            r#"{"action":"civilization","choice":"trade"}"#,
+        ),
+    ] {
+        let mut scheduler = Scheduler::new();
+        scheduler.configure(config(actor, "fixture", 3)).unwrap();
+        let req = scheduler.poll(&ordinary, 0).pop().unwrap();
+        assert_eq!(
+            scheduler.complete(&mut ordinary, req.ticket, 1, json),
+            Err(ScheduleError::Unauthorized)
+        );
+    }
+}
+
+#[test]
+fn living_history_votes_remain_scoped_and_usable_as_the_world_moves() {
+    let mut world = Simulation::civilization_demo().unwrap();
+    let resident = world.residents().first().unwrap().id;
+    let mut scheduler = Scheduler::new();
+    scheduler
+        .configure(config(AgentId::Resident(resident), "fixture", 3))
+        .unwrap();
+    let request = scheduler.poll(&world, 0).pop().unwrap();
+    let snapshot = serde_json::to_value(&request.observation).unwrap();
+    assert!(snapshot["civilization"]["person"].is_object());
+    assert!(snapshot["civilization"]["nearby_people"].is_array());
+    for _ in 0..3 {
+        world.step();
+    }
+    assert_eq!(
+        scheduler.complete(
+            &mut world,
+            request.ticket,
+            300,
+            r#"{"action":"social","choice":"befriend"}"#
+        ),
+        Ok(())
+    );
+    let events = world.step();
+    scheduler.notify_events(&world, &events);
+    assert!(matches!(
+        scheduler.public_reports().last().unwrap().outcome,
+        PublicOutcome::Executed | PublicOutcome::Rejected
+    ));
+    let mut scheduler = Scheduler::new();
+    scheduler
+        .configure(config(AgentId::Tribe(1), "fixture", 3))
+        .unwrap();
+    let request = scheduler.poll(&world, 0).pop().unwrap();
+    let snapshot = serde_json::to_value(&request.observation).unwrap();
+    assert!(snapshot["civilization"]["culture"].is_object());
+    assert!(snapshot["civilization"]["neighbours"].is_array());
+    assert_eq!(
+        scheduler.complete(
+            &mut world,
+            request.ticket,
+            2,
+            r#"{"action":"social","choice":"care"}"#
+        ),
+        Err(ScheduleError::Unauthorized)
+    );
+}
+
+#[test]
+fn combat_intents_remain_closed_and_scenario_and_actor_bound() {
+    for choice in ["guard", "flee"] {
+        assert!(Proposal::parse(&format!(r#"{{"action":"social","choice":"{choice}"}}"#)).is_ok());
+    }
+    for choice in ["declare_war", "defend", "withdraw"] {
+        assert!(Proposal::parse(&format!(
+            r#"{{"action":"civilization","choice":"{choice}"}}"#
+        ))
+        .is_ok());
+    }
+    for json in [
+        r#"{"action":"social","choice":"guard","target":3}"#,
+        r#"{"action":"civilization","choice":"declare_war","target":2}"#,
+        r#"{"action":"civilization","choice":"withdraw","amount":9}"#,
+    ] {
+        assert_eq!(Proposal::parse(json), Err(ScheduleError::InvalidProposal));
+    }
+    let mut ordinary = setup();
+    let mut scheduler = Scheduler::new();
+    scheduler
+        .configure(config(AgentId::Resident(1), "fixture", 3))
+        .unwrap();
+    let request = scheduler.poll(&ordinary, 0).pop().unwrap();
+    let snapshot = serde_json::to_value(&request.observation).unwrap();
+    assert!(snapshot.get("civilization").is_none());
+    assert_eq!(
+        scheduler.complete(
+            &mut ordinary,
+            request.ticket,
+            1,
+            r#"{"action":"social","choice":"guard"}"#
+        ),
+        Err(ScheduleError::Unauthorized)
+    );
+    let mut world = Simulation::civilization_demo().unwrap();
+    let first = world.residents().first().unwrap().id;
+    for (actor, wire) in [
+        (
+            AgentId::Resident(first),
+            r#"{"action":"civilization","choice":"declare_war"}"#,
+        ),
+        (AgentId::Tribe(1), r#"{"action":"social","choice":"guard"}"#),
+    ] {
+        let mut scheduler = Scheduler::new();
+        scheduler.configure(config(actor, "fixture", 3)).unwrap();
+        let request = scheduler.poll(&world, 0).pop().unwrap();
+        let snapshot = serde_json::to_value(&request.observation).unwrap();
+        let battle = &snapshot["civilization"]["battle"];
+        assert!(battle["enabled"].is_boolean());
+        assert!(battle["recent_events"].is_array());
+        match actor {
+            AgentId::Resident(_) => {
+                assert!(battle["duty"].is_string());
+                assert!(battle["nearby_hostiles"].is_number());
+            }
+            AgentId::Tribe(_) => {
+                assert!(battle["hostile_tribes"].is_array());
+                assert!(battle["own_guards"].is_number());
+            }
+        }
+        assert_eq!(
+            scheduler.complete(&mut world, request.ticket, 1, wire),
+            Err(ScheduleError::Unauthorized)
+        );
+    }
+}

@@ -245,7 +245,7 @@ def main():
             "- 切地圖編輯或上帝模式，從「更多 → 世界」開啟生態生活示範，再按執行觀察自主採集、建住所和工作。"
             "裝備只是有限的遊戲庫存，可到「部落 → 經濟」查看。"
             "舊世界保持原樣，可暫停後在「更多 → 世界」手動啟用自然生態。\n"
-            "- 此版可讀 v1～v9；新寫入的快照為 v10。回舊版前備份手動與自動存檔。\n",
+            "- 此版可讀 v1～v12；新寫入的快照為 v13。回舊版前備份手動與自動存檔。\n",
             encoding="utf-8",
         )
         save_env = safe_env(tmp / "saves")
@@ -278,7 +278,7 @@ def main():
                 archive.extractall(verify,filter="data")
         unpacked = verify / slug
         start(unpacked,host,safe_env(tmp / "verify-saves"),["--headless","--","--genesis-smoke"],
-              ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK",
+              ["GENESIS_SMOKE_OK", "GENESIS_PLAYABLE_UI_OK", "GENESIS_TUTORIAL_UI_OK", "GENESIS_CIVILIZATION_UI_OK", "GENESIS_BATTLE_VISUAL_OK",
                "GENESIS_OVERVIEW_UI_OK", "GENESIS_CONTINUOUS_ATLAS_UI_OK",
                "GENESIS_CAMERA_MOTION_UI_OK", "GENESIS_DISPLAY_DENSITY_UI_OK",
                "GENESIS_RESIDENT_INDOOR_UI_OK", "GENESIS_LLAMA_CPP_PROFILE_UI_OK",

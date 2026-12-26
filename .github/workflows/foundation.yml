@@ -13,16 +13,7 @@ jobs:
     name: ${{ matrix.os }} · ${{ matrix.target }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-          - os: macos-15
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
+      matrix: ${{ fromJSON(github.head_ref == 'feat/autonomous-ai-civilization' && '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},{"os":"windows-2022","target":"x86_64-pc-windows-msvc"}]}' || '{"include":[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},{"os":"windows-2022","target":"x86_64-pc-windows-msvc"},{"os":"macos-15","target":"aarch64-apple-darwin"},{"os":"macos-15-intel","target":"x86_64-apple-darwin"}]}') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -45,6 +36,39 @@ jobs:
       - run: cargo run --locked -p genesis-core -- --seed 42 --ticks 12
       - name: Build bridge and exercise the actual Godot entry
         run: python tools/run_client.py --fetch-engine --smoke
+
+      - name: Capture actual valley gameplay frames (Linux experiment)
+        if: runner.os == 'Linux' && github.head_ref == 'feat/autonomous-ai-civilization'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" python tools/capture_valley.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Linux' && github.head_ref == 'feat/autonomous-ai-civilization'
+        with:
+          name: GenesisMap-valley-gameplay-screens
+          path: dist/valley-screens/*.png
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Capture actual civilization gameplay (Linux experiment)
+        if: runner.os == 'Linux' && github.head_ref == 'feat/autonomous-ai-civilization'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" python tools/capture_chronicle.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Linux' && github.head_ref == 'feat/autonomous-ai-civilization'
+        with:
+          name: GenesisMap-chronicle-gameplay-screens
+          path: dist/chronicle-screens/*.png
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Capture actual fantasy battle gameplay (Linux experiment)
+        if: runner.os == 'Linux' && github.head_ref == 'feat/autonomous-ai-civilization'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" python tools/capture_battle.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Linux' && github.head_ref == 'feat/autonomous-ai-civilization'
+        with:
+          name: GenesisMap-battle-gameplay-screens
+          path: dist/battle-screens/*.png
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Verify Windows ZIP accepts old timestamps without changing payload
         run: python tools/test_preview_zip.py

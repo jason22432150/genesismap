@@ -19,6 +19,8 @@ pub enum ProviderCompatibility {
 pub enum ProposalScope {
     Tribe,
     Resident,
+    ChronicleTribe,
+    ChronicleResident,
 }
 
 #[derive(Serialize)]
@@ -53,12 +55,28 @@ impl ProposalScope {
         // sync with genesis-ai's Proposal allowlist, not all ModelAction types.
         let mut actions = vec![action("wait", None)];
         let name = match self {
-            Self::Resident => {
+            Self::Resident | Self::ChronicleResident => {
                 actions.push(action("rest", None));
+                if self == Self::ChronicleResident {
+                    actions.push(action(
+                        "social",
+                        Some((
+                            "choice",
+                            json!({"type":"string","enum":["befriend","betray","court","care","guard","flee"]}),
+                        )),
+                    ));
+                }
                 "genesismap_resident_action"
             }
-            Self::Tribe => {
+            Self::Tribe | Self::ChronicleTribe => {
                 actions.extend([
+                    action(
+                        "granary",
+                        Some((
+                            "choice",
+                            json!({"type":"string","enum":["keep","share","reciprocate"]}),
+                        )),
+                    ),
                     action(
                         "build",
                         Some((
@@ -78,6 +96,10 @@ impl ProposalScope {
                         )),
                     ),
                 ]);
+                if self == Self::ChronicleTribe {
+                    actions.retain(|item| item["properties"]["action"]["enum"][0] != "granary");
+                    actions.push(action("civilization", Some(("choice",json!({"type":"string","enum":["trade","pact","betray","peace","faith","found_nation","declare_war","defend","withdraw"]})))));
+                }
                 "genesismap_tribe_action"
             }
         };
@@ -106,4 +128,50 @@ fn action(name: &'static str, arg: Option<(&'static str, Value)>) -> Value {
         "required": required,
         "additionalProperties": false,
     })
+}
+
+#[cfg(test)]
+mod chronicles_tests {
+    use super::*;
+
+    #[test]
+    fn chronicles_schemas_are_closed_and_role_specific() {
+        for (scope, key, expected, forbidden) in [
+            (
+                ProposalScope::ChronicleResident,
+                "social",
+                vec!["befriend", "betray", "court", "care", "guard", "flee"],
+                vec!["civilization", "granary"],
+            ),
+            (
+                ProposalScope::ChronicleTribe,
+                "civilization",
+                vec![
+                    "trade",
+                    "pact",
+                    "betray",
+                    "peace",
+                    "faith",
+                    "found_nation",
+                    "declare_war",
+                    "defend",
+                    "withdraw",
+                ],
+                vec!["social", "granary"],
+            ),
+        ] {
+            let format = serde_json::to_value(scope.response_format()).unwrap();
+            let array = format["json_schema"]["schema"]["anyOf"].as_array().unwrap();
+            let action = array
+                .iter()
+                .find(|b| b["properties"]["action"]["enum"][0] == key)
+                .unwrap();
+            assert_eq!(action["additionalProperties"], false);
+            assert_eq!(action["required"], json!(["action", "choice"]));
+            assert_eq!(action["properties"]["choice"]["enum"], json!(expected));
+            assert!(array.iter().all(|b| forbidden
+                .iter()
+                .all(|f| b["properties"]["action"]["enum"][0] != *f)));
+        }
+    }
 }

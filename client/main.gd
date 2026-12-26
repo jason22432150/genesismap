@@ -12,6 +12,10 @@ const BiomeGenerationSmoke = preload("res://biome_generation_smoke.gd")
 const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
+const ChroniclePanel = preload("res://chronicle_panel.gd")
+const BattleVisualSmoke = preload("res://battle_visual_smoke.gd")
+const ChronicleSmoke = preload("res://chronicle_smoke.gd")
+const ValleyPanel = preload("res://valley_panel.gd")
 const TribePanel = preload("res://tribe_panel.gd")
 const Footprints = preload("res://building_footprints.gd")
 const ObjectLayer = preload("res://object_layer.gd")
@@ -151,6 +155,8 @@ var _resident_ai_badges := {}
 var run_button: Button
 var step_button: Button
 var timeline: Timer
+var valley_panel: ValleyPanel
+var chronicle_panel: ChroniclePanel
 var tribes_panel: TribePanel
 var ai_panel: AIPanel
 var campaign_panel: CampaignPanel
@@ -371,6 +377,7 @@ func _make_layout() -> void:
 	header_row.add_child(fit_detail_button)
 	header_row.add_child(full_map_button)
 	header_row.add_child(detail_map_button)
+	header_row.add_child(_button(_tr("文明紀事", "Chronicle"), func(): chronicle_panel.toggle(), "ChronicleToggle"))
 	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -449,6 +456,9 @@ func _make_layout() -> void:
 	status_label.max_lines_visible = 2
 	status_label.custom_minimum_size.y = 34
 	readout.add_child(status_label)
+	chronicle_panel = ChroniclePanel.new()
+	body.add_child(chronicle_panel)
+	chronicle_panel.setup(self)
 	_make_tile_context()
 	_build_sidebar()
 	resized.connect(_resize_hud)
@@ -774,6 +784,8 @@ func _update_time_title() -> void:
 	if not is_instance_valid(time_status_label):
 		return
 	var names := {
+		"civilization": _tr("文明紀事", "Living chronicle"),
+		"valley": _tr("雙谷糧約", "Two-Valley Compact"),
 		"ecology": _tr("生態生活示範", "Ecology & village demo"),
 		"residential": _tr("住宅擴建示範", "Village growth demo"),
 		"survival": _tr("生存示範", "Survival demo"),
@@ -1009,6 +1021,10 @@ func _build_sidebar() -> void:
 	survival_demo_button.tooltip_text = _tr("建立有居民和有限資源的新世界，不覆寫存檔。", "Create a new world with residents and finite resources, without overwriting saves.")
 	world_pane.add_child(survival_demo_button)
 
+	world_pane.add_child(_button(_tr("開啟文明紀事", "Open living chronicle"), chronicle_panel.open_setup, "CivilizationSetup"))
+	valley_panel = ValleyPanel.new()
+	observe_pane.add_child(valley_panel)
+	valley_panel.setup(self, world_pane)
 	tribes_panel.demo.reparent(world_pane, false)
 	campaign_panel.scenario.reparent(world_pane, false)
 	var save_pane: VBoxContainer = more_tabs.save
@@ -1210,6 +1226,10 @@ func _update_mode_controls() -> void:
 		tribes_panel.demo.disabled = mode == Mode.OBSERVER or not paused
 	if ai_panel != null:
 		ai_panel.refresh_controls()
+	if is_instance_valid(chronicle_panel):
+		chronicle_panel.refresh_controls()
+	if is_instance_valid(valley_panel) and is_instance_valid(valley_panel.start):
+		valley_panel.start.disabled = tutorial_active or mode != Mode.GOD or not paused
 	if campaign_panel != null:
 		campaign_panel.scenario.disabled = mode == Mode.OBSERVER or not paused
 
@@ -1691,9 +1711,9 @@ func _selected_resident() -> Dictionary:
 	return {}
 
 func _activity_name(raw: String) -> String:
-	var keys := ["idle", "exploring", "seeking_food", "gathering", "eating", "resting", "working"]
-	var zh := ["待命", "探索", "找食物", "採集", "進食", "休息", "工作"]
-	var en := ["Idle", "Exploring", "Seeking food", "Gathering", "Eating", "Resting", "Working"]
+	var keys := ["idle", "exploring", "seeking_food", "gathering", "eating", "resting", "working", "fighting", "withdrawing"]
+	var zh := ["待命", "探索", "找食物", "採集", "進食", "休息", "工作", "交鋒", "撤退"]
+	var en := ["Idle", "Exploring", "Seeking food", "Gathering", "Eating", "Resting", "Working", "Fighting", "Withdrawing"]
 	var i := keys.find(raw)
 	return (zh if chinese else en)[i] if i >= 0 else raw
 
@@ -1710,6 +1730,13 @@ func _refresh() -> void:
 	_refresh_people()
 	region = region.clamp(Vector2i.ZERO, _region_limit())
 	var tribes: Array = ui_snapshot.get("tribes", [])
+	var hits := {}
+	var civ = ui_snapshot.get("civilization")
+	if civ is Dictionary:
+		for event in civ.get("battles",[]):
+			if event.get("kind") == "engaged" and int(ui_snapshot.tick)-int(event.tick) <= 8:
+				hits[int(event.target)] = int(event.tick)
+	world_atlas.resident_layer.set_battle_hits(hits)
 	buildings = Footprints.collect(tribes, world.map_size())
 	occupied_buildings = Footprints.index(buildings)
 	if tutorial_active:
@@ -1730,6 +1757,8 @@ func _refresh() -> void:
 	tribes_panel.redraw(tribes)
 	ai_panel.refresh(ai_state)
 	campaign_panel.refresh()
+	valley_panel.refresh_sim(ui_snapshot, ai_state)
+	chronicle_panel.refresh_sim(ui_snapshot, ai_state)
 	_update_readout()
 	_tutorial_sync()
 
@@ -2112,6 +2141,10 @@ func _reset_autosave_clock() -> void:
 	auto_last_ms = Time.get_ticks_msec()
 
 func _autosave_status() -> String:
+	if ui_snapshot.get("civilization") is Dictionary:
+		return _tr("文明示範暫停自動存檔；手動儲存可保留記憶。", "Civilization autosave is off; save manually to keep memories.")
+	if ui_snapshot.get("valley") is Dictionary:
+		return _tr("雙谷示範暫停自動存檔；手動儲存可保留糧約紀錄。", "Valley autosave is off. Save manually to keep its field notes.")
 	if world_title_code == "residential":
 		return _tr("住宅示範已暫停自動存檔；如要保留，請自行按「儲存」。", "Autosave is paused in the housing demo. Choose Save to keep it.")
 	return auto_notice
@@ -2121,7 +2154,7 @@ func _sync_autosave_note() -> void:
 		auto_note.text = _autosave_status()
 
 func _maybe_autosave() -> void:
-	if tutorial_active or world_title_code == "residential":
+	if tutorial_active or world_title_code == "residential" or ui_snapshot.get("valley") is Dictionary or ui_snapshot.get("civilization") is Dictionary:
 		return
 	var tick := int(ui_snapshot.get("tick", 0))
 	var now := Time.get_ticks_msec()
@@ -2381,6 +2414,10 @@ func _smoke() -> void:
 		failure = await ResidentMotionSmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ModeContinuitySmoke.exercise(self)
+	if failure.is_empty():
+		failure = await ChronicleSmoke.exercise(self)
+	if failure.is_empty():
+		failure = BattleVisualSmoke.exercise(self)
 	for preferences: String in [tutorial_preferences_override, hud_preferences_override]:
 		if FileAccess.file_exists(preferences):
 			DirAccess.remove_absolute(preferences)

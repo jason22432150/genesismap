@@ -879,6 +879,7 @@ pub(crate) fn run(
     tribes: &mut [Tribe],
     tick: u64,
     events: &mut Vec<EventKind>,
+    allow_local_founding: bool,
 ) {
     // A ration is a transfer out of stock, never a free meal. Actors still
     // consume it through their own behavior, so individual needs are preserved.
@@ -923,17 +924,18 @@ pub(crate) fn run(
         }
         let alive = residents.iter().filter(|r| live_member(r, id)).count();
         let tribe = &tribes[i];
-        let can_found = if tribe.economy.warehouse && tribe.economy.nation.is_none() {
-            let candidate = Territory::around(tribe.x, tribe.y, map.width, map.height);
-            !tribes.iter().any(|other| {
-                other
-                    .economy
-                    .nation
-                    .is_some_and(|n| n.territory.intersects(candidate))
-            })
-        } else {
-            false
-        };
+        let can_found =
+            if allow_local_founding && tribe.economy.warehouse && tribe.economy.nation.is_none() {
+                let candidate = Territory::around(tribe.x, tribe.y, map.width, map.height);
+                !tribes.iter().any(|other| {
+                    other
+                        .economy
+                        .nation
+                        .is_some_and(|n| n.territory.intersects(candidate))
+                })
+            } else {
+                false
+            };
         let housing = autonomous::plan_housing(map, tribes, tribe, residents, alive, tick);
         let action = if let Some(decision) = housing {
             match decision {

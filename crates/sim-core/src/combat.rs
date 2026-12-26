@@ -235,12 +235,18 @@ pub(crate) fn run(
         if defender.activity != Activity::Withdrawing {
             mark(defender, Activity::Fighting);
         }
-        damage[target] = damage[target].saturating_add(DAMAGE);
+        // Report health actually removed rather than nominal damage after a
+        // defender's remaining health has already been exhausted this round.
+        let actual = DAMAGE.min(defender.health.saturating_sub(damage[target]));
+        if actual == 0 {
+            continue;
+        }
+        damage[target] = damage[target].saturating_add(actual);
         events.push(EventKind::Combat {
             event: CombatEvent::Engaged {
                 attacker_id,
                 defender_id: defender.id,
-                damage: DAMAGE,
+                damage: actual,
             },
         });
     }

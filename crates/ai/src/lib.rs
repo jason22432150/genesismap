@@ -130,6 +130,10 @@ pub enum Observation {
         y: u32,
         living_members: usize,
         economy: Economy,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        valley: Option<Box<ValleyNews>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        civilization: Option<Box<serde_json::Value>>,
     },
     Resident {
         id: u64,
@@ -141,9 +145,59 @@ pub enum Observation {
         energy: u16,
         health: u16,
         activity: Activity,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        civilization: Option<Box<serde_json::Value>>,
     },
 }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ValleyNews {
+    round: u64,
+    next_harvest_tribe: u64,
+    neighbour_food: u32,
+    neighbour_population: usize,
+    net_food_given: i32,
+    last_council: Option<genesis_core::Council>,
+}
 impl Observation {
+    pub fn in_civilization(&self) -> bool {
+        match self {
+            Self::Tribe { civilization, .. } | Self::Resident { civilization, .. } => {
+                civilization.is_some()
+            }
+        }
+    }
+
+    fn civilization_identity(&self, current: &Self) -> bool {
+        if !self.in_civilization() || !current.in_civilization() {
+            return false;
+        }
+        match (self, current) {
+            (
+                Self::Tribe {
+                    id: a, species: b, ..
+                },
+                Self::Tribe {
+                    id: c, species: d, ..
+                },
+            ) => (a, b) == (c, d),
+            (
+                Self::Resident {
+                    id: a,
+                    species: b,
+                    tribe_id: c,
+                    ..
+                },
+                Self::Resident {
+                    id: d,
+                    species: e,
+                    tribe_id: f,
+                    ..
+                },
+            ) => (a, b, c) == (d, e, f),
+            _ => false,
+        }
+    }
+
     fn current(world: &Simulation, agent: AgentId) -> Option<Self> {
         match agent {
             AgentId::Tribe(id) => {
@@ -162,7 +216,45 @@ impl Observation {
                     x: tribe.x,
                     y: tribe.y,
                     living_members,
+                    civilization: world.civilization().map(|c| {
+                        let residents = world.residents();
+                        let neighbours: Vec<_> = world.tribes().into_iter().filter(|t| t.id != id).take(8).map(|t| serde_json::json!({
+                            "id": t.id, "relation": world.relation_status(id, t.id), "food": t.economy.stock.food,
+                            "wood": t.economy.stock.wood, "stone": t.economy.stock.stone,
+                            "culture": c.cultures.get(&t.id),
+                        })).collect();
+                        let recent: Vec<_> = c.history.iter().rev().take(24).collect();
+                        let own_guards = residents.iter().filter(|r| r.health > 0 && r.tribe_id == Some(id) && r.combat_duty == genesis_core::CombatDuty::Guard).count();
+                        let hostile_tribes: Vec<_> = world.tribes().into_iter().filter(|t| t.id != id && world.relation_status(id, t.id) == genesis_core::RelationStatus::Hostile).map(|t| t.id).take(16).collect();
+                        let battle_events: Vec<_> = c.battles.iter().rev().filter(|e| e.actor_tribe == id || e.target_tribe == id).take(12).collect();
+                        Box::new(serde_json::json!({"culture": c.cultures.get(&id), "neighbours": neighbours,
+                            "recent_public_events": recent, "battle":{"enabled":world.combat_enabled(), "own_guards":own_guards,
+                            "hostile_tribes":hostile_tribes, "recent_events":battle_events}}))
+                    }),
                     economy: tribe.economy,
+                    valley: world
+                        .valley()
+                        .filter(|_| matches!(id, 1 | 2))
+                        .and_then(|v| {
+                            let other = world.tribes().into_iter().find(|t| t.id == 3 - id)?;
+                            let round = world.tick() / genesis_core::COUNCIL_PERIOD + 1;
+                            Some(Box::new(ValleyNews {
+                                round,
+                                next_harvest_tribe: (round - 1) % 2 + 1,
+                                neighbour_food: other.economy.stock.food,
+                                neighbour_population: world
+                                    .residents()
+                                    .iter()
+                                    .filter(|r| r.tribe_id == Some(other.id))
+                                    .count(),
+                                net_food_given: if id == 1 {
+                                    v.balance
+                                } else {
+                                    v.balance.saturating_neg()
+                                },
+                                last_council: v.history.last().copied(),
+                            }))
+                        }),
                 })
             }
             AgentId::Resident(id) => {
@@ -177,6 +269,23 @@ impl Observation {
                     energy: r.energy,
                     health: r.health,
                     activity: r.activity,
+                    civilization: world.civilization().map(|c| {
+                        let residents = world.residents();
+                        let peers: Vec<_> = residents.iter().filter(|other| other.id != id && other.tribe_id == r.tribe_id && other.x.abs_diff(r.x).saturating_add(other.y.abs_diff(r.y)) <= 8).take(8).map(|other| serde_json::json!({
+                            "id": other.id, "hunger": other.hunger, "energy": other.energy, "health": other.health,
+                            "age_ticks": other.age_ticks, "activity": other.activity,
+                        })).collect();
+                        let bonds: Vec<_> = c.bonds.iter().filter(|b| b.a == id || b.b == id).take(12).collect();
+                        let nearby_hostiles = residents.iter().filter(|other| other.health > 0 && other.x.abs_diff(r.x).saturating_add(other.y.abs_diff(r.y)) <= 8
+                            && r.tribe_id.zip(other.tribe_id).is_some_and(|(a,b)| a != b && world.relation_status(a,b) == genesis_core::RelationStatus::Hostile)).count();
+                        let battle_events: Vec<_> = c.battles.iter().rev().filter(|e| e.actor == id || e.target == id).take(8).collect();
+                        let culture = r.tribe_id.and_then(|id|c.cultures.get(&id));
+                        let morale = culture.map(|culture|culture.morale);
+                        Box::new(serde_json::json!({"person": c.people.get(&id), "age_ticks": r.age_ticks, "food":r.food,
+                            "nearby_people": peers, "relationships": bonds,
+                            "battle":{"enabled":world.combat_enabled(),"duty":r.combat_duty,"nearby_hostiles":nearby_hostiles,
+                            "recent_events":battle_events,"morale":morale,"stance":culture.map(|c|c.stance)}}))
+                    }),
                 })
             }
         }
@@ -448,6 +557,9 @@ impl Scheduler {
     pub fn public_reports(&self) -> Vec<PublicReport> {
         self.reports.iter().copied().collect()
     }
+    pub fn assigned_profile(&self, id: AgentId) -> Option<&str> {
+        self.agents.get(&id).map(|s| s.config.profile.as_str())
+    }
     pub fn public_agents(&self) -> Vec<PublicAgent> {
         self.public_agents_at(self.last_ms)
     }
@@ -574,11 +686,14 @@ impl Scheduler {
         };
         self.report(agent, tick, outcome, Some(reason));
     }
-    fn fresh(world: &Simulation, decision: &Decision, id: AgentId, now: u64) -> bool {
+    fn same_clock(world: &Simulation, decision: &Decision, now: u64) -> bool {
         now.saturating_sub(decision.started_ms) < decision.timing.decision_ms()
             && world.seed() == decision.seed
             && world.tick() >= decision.tick
             && world.tick() - decision.tick <= MAX_OBSERVATION_TICKS
+    }
+    fn fresh(world: &Simulation, decision: &Decision, id: AgentId, now: u64) -> bool {
+        Self::same_clock(world, decision, now)
             && Observation::current(world, id)
                 .is_some_and(|o| decision.observation.still_current(&o))
     }
@@ -854,10 +969,42 @@ impl Scheduler {
             return Err(ScheduleError::Timeout);
         }
         let verified = (|| {
-            if !Self::fresh(world, &live.decision, ticket.agent, now) {
+            let proposal = Proposal::parse(json)?;
+            // A council vote is a conditional policy, not an immediate spend.
+            // Its mandate expires at the council boundary; the core rechecks
+            // food and living members at settlement. Economic orders keep their
+            // original stricter observation-freshness requirement.
+            if matches!(
+                proposal,
+                Proposal::Social { .. } | Proposal::Civilization { .. }
+            ) {
+                // Intent only; the native core selects current eligible targets.
+                // Still bind the authenticated agent, world lifetime and time window.
+                if !live.decision.observation.in_civilization() {
+                    return Err(ScheduleError::Unauthorized);
+                }
+                if !Self::same_clock(world, &live.decision, now)
+                    || !Observation::current(world, ticket.agent)
+                        .is_some_and(|o| live.decision.observation.civilization_identity(&o))
+                {
+                    return Err(ScheduleError::Stale);
+                }
+            } else if matches!(proposal, Proposal::Granary { .. }) {
+                let Observation::Tribe {
+                    valley: Some(old), ..
+                } = &live.decision.observation
+                else {
+                    return Err(ScheduleError::Unauthorized);
+                };
+                if !Self::same_clock(world, &live.decision, now)
+                    || world.valley().is_none()
+                    || world.tick() / genesis_core::COUNCIL_PERIOD + 1 != old.round
+                {
+                    return Err(ScheduleError::Stale);
+                }
+            } else if !Self::fresh(world, &live.decision, ticket.agent, now) {
                 return Err(ScheduleError::Stale);
             }
-            let proposal = Proposal::parse(json)?;
             let receipt = PendingReceipt {
                 agent: ticket.agent,
                 assignment_id: self.agents[&ticket.agent].assignment_id,

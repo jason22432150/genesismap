@@ -170,6 +170,7 @@ pub(crate) fn reproduce(
     available: usize,
     mut allocate: impl FnMut() -> Option<u64>,
     passable: impl Fn(u32, u32) -> bool,
+    paired: impl Fn(u64, u64) -> bool,
     events: &mut Vec<EventKind>,
 ) -> Vec<Resident> {
     if available == 0 {
@@ -216,7 +217,10 @@ pub(crate) fn reproduce(
             .filter_map(|(x, y)| {
                 candidates
                     .get(&(species, tribe_id, x, y))
-                    .and_then(|set| set.first())
+                    .and_then(|set| {
+                        set.iter()
+                            .find(|&&j| paired(residents[index].id, residents[j].id))
+                    })
                     .copied()
             })
             .min();

@@ -1,0 +1,249 @@
+use genesis_core::{
+    BattleKind, BattleStance, CivilizationChoice, CombatDuty, Command, EventKind, ModelAction,
+    Simulation, SocialChoice,
+};
+
+fn decide(s: &mut Simulation, action: ModelAction) -> bool {
+    s.queue(Command::ModelProposal { serial: 77, action })
+        .unwrap();
+    s.step()
+        .iter()
+        .any(|e| matches!(e.kind, EventKind::ModelResolved { applied: true, .. }))
+}
+fn civic(s: &mut Simulation, tribe_id: u64, choice: CivilizationChoice) -> bool {
+    decide(s, ModelAction::Civilization { tribe_id, choice })
+}
+#[test]
+fn actual_model_battle_has_guard_contact_and_civilian_safety() {
+    let mut s = Simulation::civilization_demo().unwrap();
+    // Actual existing game health system, with nearby initially healthy guards.
+    let mut snap = s.snapshot();
+    for r in &mut snap.entities {
+        if r.combat_duty == CombatDuty::Guard {
+            r.x = if r.tribe_id == Some(1) {
+                28
+            } else if r.tribe_id == Some(2) {
+                29
+            } else {
+                30
+            };
+            r.y = 22;
+        }
+    }
+    s = Simulation::restore(snap).unwrap();
+    assert!(civic(&mut s, 1, CivilizationChoice::DeclareWar));
+    let mut engaged = false;
+    for _ in 0..40 {
+        s.step();
+        engaged |= s
+            .civilization()
+            .unwrap()
+            .battles
+            .iter()
+            .any(|b| b.kind == BattleKind::Engaged && b.amount > 0);
+    }
+    assert!(engaged);
+    assert!(s.civilization().unwrap().cultures[&1].morale < 100);
+    let snap = s.snapshot();
+    assert_eq!(Simulation::restore(snap.clone()).unwrap().snapshot(), snap);
+    let mut corrupt = snap;
+    corrupt.civilization.as_mut().unwrap().battles[0].amount = u16::MAX;
+    assert!(Simulation::restore(corrupt).is_err());
+}
+#[test]
+fn model_can_guard_flee_and_withdraw_without_controlling_other_tribes() {
+    let mut s = Simulation::civilization_demo().unwrap();
+    let civilian = s
+        .residents()
+        .iter()
+        .find(|r| r.tribe_id == Some(1) && r.combat_duty == CombatDuty::Civilian)
+        .unwrap()
+        .id;
+    assert!(civic(&mut s, 1, CivilizationChoice::Defend));
+    assert!(s
+        .residents()
+        .iter()
+        .any(|r| r.tribe_id == Some(1) && r.combat_duty == CombatDuty::Guard));
+    assert_eq!(
+        s.civilization().unwrap().cultures[&1].stance,
+        BattleStance::Defending
+    );
+    assert!(
+        decide(
+            &mut s,
+            ModelAction::Social {
+                resident_id: civilian,
+                choice: SocialChoice::Guard
+            }
+        ) || s
+            .residents()
+            .iter()
+            .any(|r| r.id == civilian && r.combat_duty == CombatDuty::Guard)
+    );
+    for _ in 0..30 {
+        s.step();
+    }
+    assert!(decide(
+        &mut s,
+        ModelAction::Social {
+            resident_id: civilian,
+            choice: SocialChoice::Flee
+        }
+    ));
+    assert_eq!(
+        s.residents()
+            .iter()
+            .find(|r| r.id == civilian)
+            .unwrap()
+            .combat_duty,
+        CombatDuty::Civilian
+    );
+    for _ in 0..100 {
+        s.step();
+    }
+    assert!(civic(&mut s, 1, CivilizationChoice::Withdraw));
+    assert!(s
+        .residents()
+        .iter()
+        .filter(|r| r.tribe_id == Some(1))
+        .all(|r| r.combat_duty == CombatDuty::Civilian));
+    assert_eq!(
+        s.civilization().unwrap().cultures[&1].stance,
+        BattleStance::Withdrawing
+    );
+}
+#[test]
+fn offline_war_has_visible_combat_and_eventually_peace() {
+    let mut s = Simulation::civilization_demo().unwrap();
+    let mut engaged = false;
+    let mut peace = false;
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..850 {
+        s.step();
+        let c = s.civilization().unwrap();
+        for battle in &c.battles {
+            seen.insert(format!("{:?}", battle.kind));
+        }
+        engaged |= c.battles.iter().any(|b| b.kind == BattleKind::Engaged);
+        peace |= c
+            .history
+            .iter()
+            .any(|v| v.action == genesis_core::StoryAction::Peace);
+    }
+    assert!(engaged, "offline play never had a fight");
+    assert!(peace, "offline play never made peace");
+    println!(
+        "offline battle kinds={:?}; population={}",
+        seen,
+        s.population()
+    );
+    assert!(seen.contains("Approached") && seen.contains("Withdrew") && seen.contains("Fallen"));
+    assert!(s.population() >= 12);
+    let snap = s.snapshot();
+    assert_eq!(Simulation::restore(snap.clone()).unwrap().snapshot(), snap);
+}
+
+#[test]
+fn old_v12_civilization_loads_with_neutral_battle_state_and_new_battle_is_not_legacy() {
+    let s = Simulation::civilization_demo().unwrap();
+    let mut value = serde_json::to_value(s.snapshot()).unwrap();
+    value["version"] = 12.into();
+    let c = value["civilization"].as_object_mut().unwrap();
+    c.remove("battles");
+    for culture in c
+        .get_mut("cultures")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        culture.as_object_mut().unwrap().remove("stance");
+        culture.as_object_mut().unwrap().remove("morale");
+    }
+    let mut s = Simulation::restore(serde_json::from_value(value).unwrap()).unwrap();
+    assert!(s.civilization().unwrap().battles.is_empty());
+    assert!(s
+        .civilization()
+        .unwrap()
+        .cultures
+        .values()
+        .all(|c| c.morale == 100 && c.stance == BattleStance::Peaceful));
+    assert!(civic(&mut s, 1, CivilizationChoice::Defend));
+    let mut snapshot = s.snapshot();
+    snapshot.version = 12;
+    assert!(Simulation::restore(snapshot).is_err());
+}
+
+#[test]
+fn disabled_battle_rejects_new_guard_actions_but_does_not_break_diplomacy() {
+    let mut s = Simulation::civilization_demo().unwrap();
+    s.queue(Command::SetCombatEnabled { enabled: false })
+        .unwrap();
+    s.step();
+    assert!(!civic(&mut s, 1, CivilizationChoice::DeclareWar));
+    assert!(!civic(&mut s, 1, CivilizationChoice::Defend));
+    assert!(civic(&mut s, 1, CivilizationChoice::Pact));
+}
+
+#[test]
+fn model_peace_changes_existing_hostility_and_clears_fighting_activity() {
+    use genesis_core::{Activity, DiplomaticEvent, DiplomaticOrigin, RelationStatus};
+    let mut s = Simulation::civilization_demo().unwrap();
+    assert!(civic(&mut s, 1, CivilizationChoice::DeclareWar));
+    let mut snap = s.snapshot();
+    snap.tick = 64;
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&1)
+        .unwrap()
+        .stance = BattleStance::Withdrawing;
+    // This is a valid saved moment after the diplomatic cooldown; no model
+    // prior decision for tribe 2, so its fresh choice can end the conflict.
+    for r in &mut snap.entities {
+        if r.combat_duty == CombatDuty::Guard && matches!(r.tribe_id, Some(1 | 2)) {
+            r.activity = Activity::Fighting;
+        }
+    }
+    let mut s = Simulation::restore(snap).unwrap();
+    s.queue(Command::ModelProposal {
+        serial: 9,
+        action: ModelAction::Civilization {
+            tribe_id: 2,
+            choice: CivilizationChoice::Peace,
+        },
+    })
+    .unwrap();
+    let event = s.step();
+    assert!(event.iter().any(|e| matches!(
+        e.kind,
+        EventKind::Diplomacy {
+            event: DiplomaticEvent::Changed {
+                origin: DiplomaticOrigin::Model,
+                to: RelationStatus::Neutral,
+                ..
+            }
+        }
+    )));
+    assert!(s
+        .relations()
+        .iter()
+        .all(|r| r.status != RelationStatus::Hostile));
+    assert_eq!(
+        s.civilization().unwrap().cultures[&1].stance,
+        BattleStance::Peaceful
+    );
+    assert_eq!(
+        s.civilization().unwrap().cultures[&2].stance,
+        BattleStance::Peaceful
+    );
+    let end = s.tick() + 4;
+    while s.tick() < end {
+        s.step();
+    }
+    assert!(s
+        .residents()
+        .iter()
+        .all(|r| r.activity != Activity::Fighting));
+}

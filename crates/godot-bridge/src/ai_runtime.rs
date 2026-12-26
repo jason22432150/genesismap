@@ -22,7 +22,7 @@ use std::{
 
 const MAX_PROFILES: usize = 8;
 const MAX_OUTPUT_TOKENS: u32 = 128;
-const SYSTEM_MESSAGE: &str = r#"You are a game decision component, not a user assistant. Return a single JSON object and no prose. For any scope {"action":"wait"} is valid. For resident scope only, {"action":"rest"} is additionally valid. For tribe scope only, valid examples: {"action":"build","building":"settlement"}, {"action":"build","building":"warehouse"}, {"action":"build","building":"workshop"}, {"action":"craft","batches":1}, {"action":"set_policy","policy":"craft"}. Never output identifiers, commands, URLs, tools, credential requests, or arbitrary effects. Only the supplied game observation is relevant."#;
+const SYSTEM_MESSAGE: &str = r#"You are a game decision component, not a user assistant. Return a single JSON object and no prose. For any scope {"action":"wait"} is valid. For resident scope only, {"action":"rest"} is additionally valid. For tribe scope only, valid examples: {"action":"build","building":"settlement"}, {"action":"build","building":"warehouse"}, {"action":"build","building":"workshop"}, {"action":"craft","batches":1}, {"action":"set_policy","policy":"craft"}. Only when civilization is present: residents may choose {"action":"social","choice":"befriend"}, with choices befriend, betray, court, care, guard, flee, considering age, temperament, goals, nearby people, trust, prior outcomes and survival; the native simulation checks age, trust, eligibility and resources. Befriend grows trust, betray breaks trust and can end a partnership, court requires adult unpartnered people with mutual trust, and care shares carried food with someone hungry. In fictional conflict, guard and flee change only the actor's own role; the native simulation verifies eligibility. Consider the battle status, health and energy. Tribes may choose {"action":"civilization","choice":"trade"}, with choices trade, pact, betray, peace, faith, found_nation, declare_war, defend, withdraw, considering their leaders, neighbours, relations, stock, culture and public events. Pact allies a neutral neighbour; betray breaks an alliance or declares a conflict, with legitimacy cost; peace ends hostilities. Declare_war changes a permitted neutral relation to hostile; defend and withdraw are abstract settlement stances. All conflict effects are handled by the fictional simulation; no tactics, weapons, arbitrary target, coordinates, or arbitrary damage may be supplied. Trade exchanges surplus materials; found_nation requires a real settlement. Faith changes beliefs and associated economic policy (hearth/subsistence -> exchange/craft -> sovereignty/territorial -> hearth). The native simulation selects eligible targets and verifies costs. Choose according to actual goals and facts; do not invent facts or pick an unavailable action. Only if the observation includes valley, choose a granary pledge for the upcoming harvest using {"action":"granary","choice":"keep"}, "share" or "reciprocate". Keep protects your food; share aids a short neighbour if you have surplus; reciprocate only helps if you owe food. The last council and balance are public facts. Never output identifiers, commands, URLs, tools, credential requests, or arbitrary effects. Only the supplied game observation is relevant."#;
 
 struct Connection {
     profile: Profile,
@@ -372,9 +372,11 @@ impl AiRuntime {
             let alias = request.profile.clone();
             let revision = connection.revision;
             let ticket = request.ticket;
-            let scope = match ticket.agent {
-                AgentId::Tribe(_) => ProposalScope::Tribe,
-                AgentId::Resident(_) => ProposalScope::Resident,
+            let scope = match (ticket.agent, request.observation.in_civilization()) {
+                (AgentId::Tribe(_), true) => ProposalScope::ChronicleTribe,
+                (AgentId::Resident(_), true) => ProposalScope::ChronicleResident,
+                (AgentId::Tribe(_), false) => ProposalScope::Tribe,
+                (AgentId::Resident(_), false) => ProposalScope::Resident,
             };
             let runtime_clock = self.clock;
             let worker_running = Arc::new(AtomicBool::new(true));
@@ -440,6 +442,14 @@ impl AiRuntime {
                         *current == ticket && running.load(Ordering::Acquire)
                     })
             });
+        let agents: Vec<_> = agents
+            .into_iter()
+            .map(|agent| {
+                let mut row = json!(agent);
+                row["profile"] = json!(self.scheduler.assigned_profile(agent.id));
+                row
+            })
+            .collect();
         json!({"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports()})
             .to_string()
     }

@@ -14,6 +14,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from valley_probe import exercise_valley
+from chronicle_probe import exercise_chronicle
+from battle_probe import exercise_battle
 from resident_ai_activity_probe import run_resident_ai_activity_probe
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,6 +138,7 @@ def validate_mock_llama(payload, scope):
         cases[action] = {k: v for k, v in fields.items() if k != "action"}
     want = {"wait": {}, "rest": {}} if scope == "resident" else {
         "wait": {},
+        "granary":{"choice":{"type":"string","enum":["keep","share","reciprocate"]}},
         "build": {"building": {"type": "string", "enum": ["settlement", "warehouse", "workshop"]}},
         "craft": {"batches": {"type": "integer", "minimum": 1, "maximum": 4}},
         "set_policy": {"policy": {"type": "string", "enum": ["subsistence", "craft", "territorial"]}},
@@ -195,7 +199,7 @@ def main():
                 raise RuntimeError(f"Godot did not complete the real entry-point assertions: {missing or [marker]}")
 
         assert_process(["--headless", "--", "--genesis-smoke"], "GENESIS_SMOKE_OK",
-                       additional_markers=("GENESIS_CLEAR_HUD_UI_OK", "GENESIS_ARTICULATED_RESIDENTS_UI_OK",
+                       additional_markers=("GENESIS_CIVILIZATION_UI_OK", "GENESIS_BATTLE_VISUAL_OK", "GENESIS_CLEAR_HUD_UI_OK", "GENESIS_ARTICULATED_RESIDENTS_UI_OK",
                                            "GENESIS_NATIVE_DISPLAY_UI_OK", "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK",
                                            "GENESIS_RESIDENTIAL_EXPANSION_UI_OK", "GENESIS_MODE_CONTINUITY_UI_OK",
                                            "GENESIS_BUILDING_SCALE_UI_OK", "GENESIS_TAILNET_PROFILE_UI_OK",
@@ -217,6 +221,18 @@ def main():
             ["--headless", "--script", str(ROOT / "tools" / "llama_compat_probe.gd"), "--", str(port)],
             "GENESIS_LLAMA_CPP_RUNTIME_OK",
         ), llama_cpp=True)
+        exercise_valley(lambda ports: assert_process(
+            ["--headless", "--script", str(ROOT / "tools" / "valley_probe.gd"), "--", *ports],
+            "GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK",
+        ))
+        exercise_chronicle(lambda ports: assert_process(
+            ["--headless", "--script", str(ROOT / "tools" / "chronicle_game.gd"), "--", *ports],
+            "GENESIS_CHRONICLE_REAL_MODELS_OK",
+        ))
+        exercise_battle(lambda ports: assert_process(
+            ["--headless", "--script", str(ROOT / "tools" / "battle_game.gd"), "--", *ports],
+            "GENESIS_BATTLE_REAL_MODELS_OK",
+        ))
         run_resident_ai_activity_probe(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",
                         str(tmp / "playable-test.sqlite")], "GENESIS_PLAYABLE_NATIVE_OK")

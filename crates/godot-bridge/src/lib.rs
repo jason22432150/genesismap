@@ -837,6 +837,30 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn begin_civilization_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let Ok(sim) = Simulation::civilization_demo() else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_valley_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let Ok(sim) = Simulation::valley_demo() else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
     fn begin_tribal_demo(&mut self) -> bool {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
@@ -1385,6 +1409,8 @@ impl GenesisWorld {
             "relations": self.sim.relations(),
             "combat_enabled": self.sim.combat_enabled(),
             "ecology_enabled": self.sim.ecology_enabled(),
+            "valley":self.sim.valley(),
+            "civilization":self.sim.civilization(),
         });
         GString::from(view.to_string().as_str())
     }
