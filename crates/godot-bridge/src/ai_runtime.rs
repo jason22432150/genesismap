@@ -22,7 +22,7 @@ use std::{
 
 const MAX_PROFILES: usize = 8;
 const MAX_OUTPUT_TOKENS: u32 = 128;
-const SYSTEM_MESSAGE: &str = r#"You are a game decision component, not a user assistant. Return a single JSON object and no prose. For any scope {"action":"wait"} is valid. For resident scope only, {"action":"rest"} is additionally valid. For tribe scope only, valid examples: {"action":"build","building":"settlement"}, {"action":"build","building":"warehouse"}, {"action":"build","building":"workshop"}, {"action":"craft","batches":1}, {"action":"set_policy","policy":"craft"}. Never output identifiers, commands, URLs, tools, credential requests, or arbitrary effects. Only the supplied game observation is relevant."#;
+const SYSTEM_MESSAGE: &str = r#"You are a game decision component, not a user assistant. Return a single JSON object and no prose. For any scope {"action":"wait"} is valid. For resident scope only, {"action":"rest"} is additionally valid. For tribe scope only, valid examples: {"action":"build","building":"settlement"}, {"action":"build","building":"warehouse"}, {"action":"build","building":"workshop"}, {"action":"craft","batches":1}, {"action":"set_policy","policy":"craft"}. Only if the observation includes valley, choose a granary pledge for the upcoming harvest using {"action":"granary","choice":"keep"}, "share" or "reciprocate". Keep protects your food; share aids a short neighbour if you have surplus; reciprocate only helps if you owe food. The last council and balance are public facts. Never output identifiers, commands, URLs, tools, credential requests, or arbitrary effects. Only the supplied game observation is relevant."#;
 
 struct Connection {
     profile: Profile,
@@ -440,6 +440,14 @@ impl AiRuntime {
                         *current == ticket && running.load(Ordering::Acquire)
                     })
             });
+        let agents: Vec<_> = agents
+            .into_iter()
+            .map(|agent| {
+                let mut row = json!(agent);
+                row["profile"] = json!(self.scheduler.assigned_profile(agent.id));
+                row
+            })
+            .collect();
         json!({"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports()})
             .to_string()
     }

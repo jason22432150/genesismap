@@ -320,6 +320,7 @@ fn llama_uses_closed_full_scope_schemas_and_allows_non_wait_results() {
             "genesismap_tribe_action",
             json!({"anyOf":[
                 branch("wait", json!({}), &["action"]),
+                branch("granary",json!({"choice":{"type":"string","enum":["keep","share","reciprocate"]}}), &["action","choice"]),
                 branch("build", json!({"building":{"type":"string","enum":["settlement","warehouse","workshop"]}}), &["action","building"]),
                 branch("craft", json!({"batches":{"type":"integer","minimum":1,"maximum":4}}), &["action","batches"]),
                 branch("set_policy", json!({"policy":{"type":"string","enum":["subsistence","craft","territorial"]}}), &["action","policy"]),

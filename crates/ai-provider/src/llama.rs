@@ -60,6 +60,13 @@ impl ProposalScope {
             Self::Tribe => {
                 actions.extend([
                     action(
+                        "granary",
+                        Some((
+                            "choice",
+                            json!({"type":"string","enum":["keep","share","reciprocate"]}),
+                        )),
+                    ),
+                    action(
                         "build",
                         Some((
                             "building",
