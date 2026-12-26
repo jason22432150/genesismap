@@ -59,6 +59,17 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Capture actual fantasy battle gameplay (Linux experiment)
+        if: runner.os == 'Linux' && github.head_ref == 'feat/autonomous-ai-civilization'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" python tools/capture_battle.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Linux' && github.head_ref == 'feat/autonomous-ai-civilization'
+        with:
+          name: GenesisMap-battle-gameplay-screens
+          path: dist/battle-screens/*.png
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Verify Windows ZIP accepts old timestamps without changing payload
         run: python tools/test_preview_zip.py
       - name: Assemble native preview and boot the unpacked artifact

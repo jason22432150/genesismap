@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 12;
+pub const SNAPSHOT_VERSION: u32 = 13;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -988,6 +988,9 @@ impl Simulation {
         } else {
             combat::clear_status(&mut survivors);
         }
+        if let Some(c) = self.civilization.as_mut() {
+            c.record_battles(self.tick, &survivors, &kinds);
+        }
         let (handles, mut survivors): (Vec<_>, Vec<_>) = handles
             .into_iter()
             .zip(survivors)
@@ -1098,6 +1101,31 @@ impl Simulation {
             last = Some(key);
         }
         let tribes = snapshot.tribes;
+        if snapshot.version < 13
+            && (snapshot
+                .civilization
+                .as_ref()
+                .is_some_and(|c| !c.legacy_battle_compatible())
+                || snapshot.pending.iter().any(|c| {
+                    matches!(
+                        c,
+                        Command::ModelProposal {
+                            action: ModelAction::Social {
+                                choice: SocialChoice::Guard | SocialChoice::Flee,
+                                ..
+                            } | ModelAction::Civilization {
+                                choice: CivilizationChoice::DeclareWar
+                                    | CivilizationChoice::Defend
+                                    | CivilizationChoice::Withdraw,
+                                ..
+                            },
+                            ..
+                        }
+                    )
+                }))
+        {
+            return Err("invalid battle state or schema".into());
+        }
         if snapshot.civilization.as_ref().is_some_and(|c| {
             snapshot.version < 12
                 || snapshot.valley.is_some()

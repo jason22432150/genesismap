@@ -14,6 +14,12 @@ var resident_ids: Array[int] = []
 var story: Label
 var people_story: Label
 var nation_story: Label
+var battle_story: Label
+var battle_status: Label
+var battle_focus: Button
+var faction_rows: Dictionary = {}
+var battle_rows: VBoxContainer
+var battle_target := 0
 var headline: Label
 var model_only: CheckButton
 var focus: Button
@@ -40,8 +46,8 @@ func setup(owner: Control) -> void:
 	var bar := GridContainer.new()
 	bar.columns = 2
 	body.add_child(bar)
-	for key in ["history", "people", "nations", "setup"]:
-		var b: Button = app._button({"history":_tr("世界新聞","Chronicle"),"people":_tr("人物人生","Residents"),"nations":_tr("文明國家","Nations"),"setup":_tr("AI 開局","AI setup")}[key], show_tab.bind(key), "Chronicle" + key.capitalize())
+	for key in ["history", "people", "nations", "battle", "setup"]:
+		var b: Button = app._button({"history":_tr("世界新聞","Chronicle"),"people":_tr("人物人生","Residents"),"nations":_tr("文明國家","Nations"),"battle":_tr("戰況觀察","Battles"),"setup":_tr("AI 開局","AI setup")}[key], show_tab.bind(key), "Chronicle" + key.capitalize())
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		bar.add_child(b)
 		tabs[key] = b
@@ -66,6 +72,12 @@ func setup(owner: Control) -> void:
 	panes.people.add_child(focus)
 	people_story = _text(panes.people, "", 16)
 	nation_story = _text(panes.nations, "", 16)
+	battle_status = _text(panes.battle, "", 19, Color("#f3bd82"))
+	battle_focus = app._button(_tr("定位最新交鋒", "Locate latest engagement"), focus_battle, "ChronicleBattleFocus")
+	panes.battle.add_child(battle_focus)
+	_text(panes.battle, _tr("地圖：上綠條＝生命；下藍條＝精力；橘圈＝近期實際交鋒命中。衣色辨識村落。", "Map: upper green bar = health; lower blue bar = energy; orange ring = recent confirmed hit. Outfit color shows faction."), 14, Shell.MUTED)
+	battle_rows = app._column(panes.battle)
+	battle_story = _text(panes.battle, "", 16)
 	_text(panes.setup, _tr("建立新的三村世界。先在「更多 → AI」新增不同模型連線。每村的議會與一名代表居民可獨立選擇 AI；其餘居民仍會自主生活。", "Create a new three-village world. Add model profiles in More → AI first. Each council and one resident may use independent AI; all others live autonomously."), 16)
 	for i in range(3):
 		_text(panes.setup, _village(i + 1), 18, Shell.GOLD)
@@ -238,7 +250,7 @@ func _model(kind: String, id: int) -> String:
 func _action(code: String) -> String:
 	if not app.chinese:
 		return code.capitalize().replace("_", " ")
-	return {"generous":"慷慨","ambitious":"雄心","loyal":"忠誠","pragmatic":"務實","survival":"活下去","companionship":"尋求陪伴","family":"建立家庭","prosperity":"追求繁榮","hearth":"爐火信仰","exchange":"商旅信仰","sovereignty":"主權信仰","subsistence":"生存優先","craft":"發展工藝","territorial":"領土優先","neutral":"中立","allied":"同盟","hostile":"敵對","succession":"領袖接任","befriend":"結交朋友","betray":"背叛","court":"追求伴侶","care":"照顧","trade":"交易","pact":"締結盟約","peace":"議和","faith":"信仰","found_nation":"建立國家","birth":"出生","death":"死亡","partnership":"成為伴侶","rejected":"未成功","friendship":"建立友誼"}.get(code, code)
+	return {"declare_war":"宣戰","defend":"防守","withdraw":"撤軍","guard":"擔任守衛","flee":"逃離交鋒","peaceful":"和平","defending":"防守中","withdrawing":"撤軍中","engaged":"交鋒","withdrew":"撤離","approached":"接近敵對居民","fallen":"陣亡","generous":"慷慨","ambitious":"雄心","loyal":"忠誠","pragmatic":"務實","survival":"活下去","companionship":"尋求陪伴","family":"建立家庭","prosperity":"追求繁榮","hearth":"爐火信仰","exchange":"商旅信仰","sovereignty":"主權信仰","subsistence":"生存優先","craft":"發展工藝","territorial":"領土優先","neutral":"中立","allied":"同盟","hostile":"敵對","succession":"領袖接任","befriend":"結交朋友","betray":"背叛","court":"追求伴侶","care":"照顧","trade":"交易","pact":"締結盟約","peace":"議和","faith":"信仰","found_nation":"建立國家","birth":"出生","death":"死亡","partnership":"成為伴侶","rejected":"未成功","friendship":"建立友誼"}.get(code, code)
 
 func _event(r: Dictionary) -> String:
 	var actor := int(r.get("actor",0))
@@ -258,6 +270,11 @@ func _event(r: Dictionary) -> String:
 			effect = _tr("送出 %d 份食物","Gave %d food") % amount
 		"trade":
 			effect = _tr("交換雙方資源各 %d 份","Both sides exchanged %d goods") % amount
+		"declare_war": effect = _tr("外交轉為敵對，可發生真實交鋒","Diplomacy turned hostile; combat can follow")
+		"defend": effect = _tr("村落改為防守姿態","Village adopted defensive stance")
+		"withdraw": effect = _tr("村落改為撤軍姿態","Village adopted withdrawal stance")
+		"guard": effect = _tr("居民接任守衛職責","Resident accepted guard duty")
+		"flee": effect = _tr("居民退出守衛職責","Resident left guard duty")
 		"pact": effect = _tr("雙方建立同盟","Alliance formed")
 		"peace": effect = _tr("雙方恢復中立","Neutral relations restored")
 		"faith": effect = _tr("信仰轉變；國家政策可能隨之轉變","Belief changed; national policy may shift")
@@ -275,6 +292,9 @@ func render() -> void:
 		story.text = _tr("從 AI 開局建立世界後，就可觀察居民生活。","Start an AI world to watch its residents.")
 		people_story.text = story.text
 		nation_story.text = story.text
+		battle_story.text = story.text
+		battle_status.text = story.text
+		battle_focus.disabled = true
 		return
 	headline.text = _tr("Tick %d     居民 %d     村落 %d","Tick %d    People %d    Villages %d") % [int(_view.tick),_view.residents.size(),_view.tribes.size()]
 	if active == "history":
@@ -328,6 +348,8 @@ func render() -> void:
 		for i in range(mem.size()-1,maxi(-1,mem.size()-7),-1):
 			lines.append(_event(mem[i]))
 		people_story.text = "\n\n".join(lines)
+	elif active == "battle":
+		_render_battle(civ)
 	elif active == "nations":
 		var lines := PackedStringArray()
 		for t: Dictionary in _view.tribes:
@@ -349,3 +371,110 @@ func render() -> void:
 					lines.append("%s · %s" % [_village(int(rel.b) if int(rel.a)==id else int(rel.a)),_action(str(rel.status))])
 			lines.append("")
 		nation_story.text = "\n".join(lines)
+
+## Persisted native battle records are the sole source for the engagement journal.
+func _battle_event(r: Dictionary) -> String:
+	var kind := str(r.get("kind",""))
+	var actor := int(r.get("actor",0))
+	var target := int(r.get("target",0))
+	var a_tribe := int(r.get("actor_tribe",0))
+	var t_tribe := int(r.get("target_tribe",0))
+	var who := _name(actor) + (" · " + _village(a_tribe) if a_tribe > 0 else "")
+	var other := _name(target) + (" · " + _village(t_tribe) if t_tribe > 0 else "")
+	match kind:
+		"engaged": return _tr("T%d｜%s
+與 %s 交鋒 · 生命 −%d","T%d | %s
+Engaged %s · HP −%d") % [int(r.tick),who,other,int(r.get("amount",0))]
+		"fallen": return _tr("T%d｜%s 陣亡","T%d | %s fell") % [int(r.tick),who]
+		"withdrew": return _tr("T%d｜%s 撤離交鋒","T%d | %s withdrew") % [int(r.tick),who]
+		"approached": return _tr("T%d｜%s 接近交鋒區","T%d | %s approached") % [int(r.tick),who]
+	return ""
+
+func _render_battle(civ: Dictionary) -> void:
+	var records: Array = civ.get("battles",[])
+	var fighters := 0
+	var active_ids := {}
+	for p in _view.residents:
+		active_ids[int(p.id)] = p
+		if p.get("activity") == "fighting":
+			fighters += 1
+	var hostile := PackedStringArray()
+	for r in _view.get("relations",[]):
+		if r.status == "hostile":
+			hostile.append("%s × %s" % [_village(int(r.a)),_village(int(r.b))])
+	battle_status.text = _tr("交鋒中 · %d 位居民","Fighting · %d residents") % fighters if fighters > 0 else (_tr("敵對 · 尚未交戰","Hostile · no active contact") if not hostile.is_empty() else _tr("和平 · 無敵對關係","Peace · no hostilities"))
+	if not hostile.is_empty():
+		battle_status.text += "
+" + "
+".join(hostile)
+	var current := {}
+	for t in _view.tribes:
+		var id := int(t.id)
+		current[id] = true
+		if not faction_rows.has(id):
+			var row: HBoxContainer = app._row(battle_rows)
+			var chip := ColorRect.new()
+			chip.color = Color.from_hsv(fmod(float(id)*0.382,1.0),0.52,0.95)
+			chip.custom_minimum_size = Vector2(8,64)
+			row.add_child(chip)
+			faction_rows[id] = _text(row,"",15)
+		var guards := 0
+		var engaged := 0
+		var hp := 0
+		var energy := 0
+		for p in _view.residents:
+			if p.get("tribe_id") != null and int(p.tribe_id) == id and p.get("combat_duty") == "guard":
+				guards += 1
+				hp += int(p.health)
+				energy += int(p.energy)
+				engaged += int(p.get("activity") == "fighting")
+		var culture: Dictionary = civ.get("cultures",{}).get(str(id),{})
+		var morale := int(culture.get("morale",0))
+		var stance: String = _action(str(culture.get("stance","peaceful")))
+		var label: Label = faction_rows[id]
+		label.text = ("%s  ·  %s
+" % [_village(id),stance]) + (_tr("守衛 %d · 交鋒 %d · 士氣 %d","Guards %d · Fighting %d · Morale %d") % [guards,engaged,morale])
+		if guards:
+			label.text += "
+" + (_tr("平均生命 %d%%｜精力 %d%%","Avg HP %d%% | Energy %d%%") % [roundi(float(hp)/guards),roundi(float(energy)/guards)])
+	for id in faction_rows.keys():
+		if not current.has(id):
+			faction_rows[id].get_parent().queue_free()
+			faction_rows.erase(id)
+	battle_target = 0
+	var lines := PackedStringArray()
+	var hits := 0
+	var losses := 0
+	for r in records:
+		hits += int(r.get("kind")=="engaged")
+		losses += int(r.get("kind")=="fallen")
+	var news: Array = civ.get("history",[])
+	for i in range(news.size()-1,-1,-1):
+		if news[i].get("action") in ["declare_war","defend","withdraw","peace"]:
+			lines.append(_tr("最近戰略決策","LATEST CIVIC DECISION") + "\n" + _event(news[i]))
+			break
+	lines.append(_tr("近期實際交鋒紀錄 · %d 次交鋒 / %d 位陣亡","Recent recorded outcomes · %d contacts / %d fallen") % [hits,losses])
+	# Prefer a living participant from the newest confirmed contact; otherwise no focus.
+	for i in range(records.size()-1,-1,-1):
+		var r: Dictionary = records[i]
+		if r.get("kind") == "engaged" and battle_target == 0:
+			for id in [int(r.actor),int(r.target)]:
+				if active_ids.has(id):
+					battle_target = id
+					break
+		if r.get("kind") != "approached" and lines.size() <= 10:
+			var text := _battle_event(r)
+			if not text.is_empty():
+				lines.append(text)
+	if records.is_empty():
+		lines.append(_tr("等待實際交鋒；各村的 AI 獨立決定是否宣戰、防守、撤離或議和。","Awaiting real contact; each village's AI independently decides war, defense, withdrawal or peace."))
+	battle_story.text = "
+
+".join(lines)
+	battle_focus.disabled = battle_target == 0
+
+func focus_battle() -> void:
+	if battle_target <= 0:
+		return
+	selected_resident = battle_target
+	_locate()

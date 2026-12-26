@@ -20,6 +20,9 @@ static func exercise(app: Control) -> String:
 	dock.show_tab("nations")
 	if dock.nation_story.text.is_empty():
 		return "Nation diplomacy and economy omitted"
+	dock.show_tab("battle")
+	if dock.battle_status.text.is_empty() or not dock.battle_story.visible:
+		return "Battle observer omitted live status and native chronology"
 	dock.show_tab("history")
 	for i in range(12):
 		if app.world.advance_ticks(20) != 20:

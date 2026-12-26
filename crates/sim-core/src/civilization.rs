@@ -18,7 +18,9 @@ words!(SocialChoice {
     Befriend,
     Betray,
     Court,
-    Care
+    Care,
+    Guard,
+    Flee
 });
 words!(CivilizationChoice {
     Trade,
@@ -26,7 +28,10 @@ words!(CivilizationChoice {
     Betray,
     Peace,
     Faith,
-    FoundNation
+    FoundNation,
+    DeclareWar,
+    Defend,
+    Withdraw
 });
 words!(Temperament {
     Generous,
@@ -58,8 +63,41 @@ words!(StoryAction {
     FoundNation,
     Birth,
     Death,
-    Succession
+    Succession,
+    DeclareWar,
+    Defend,
+    Withdraw,
+    Guard,
+    Flee
 });
+words!(BattleKind {
+    Engaged,
+    Withdrew,
+    Approached,
+    Fallen
+});
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BattleStance {
+    #[default]
+    Peaceful,
+    Defending,
+    Withdrawing,
+}
+fn full_morale() -> u8 {
+    100
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BattleRecord {
+    pub tick: u64,
+    pub actor: u64,
+    pub target: u64,
+    pub actor_tribe: u64,
+    pub target_tribe: u64,
+    pub kind: BattleKind,
+    pub amount: u16,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Story {
@@ -92,6 +130,10 @@ pub struct Bond {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Culture {
+    #[serde(default)]
+    pub stance: BattleStance,
+    #[serde(default = "full_morale")]
+    pub morale: u8,
     pub leader: Option<u64>,
     pub faith: Faith,
     pub legitimacy: u8,
@@ -101,6 +143,8 @@ pub struct Culture {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Civilization {
+    #[serde(default)]
+    pub battles: Vec<BattleRecord>,
     pub people: BTreeMap<u64, Person>,
     pub bonds: Vec<Bond>,
     pub cultures: BTreeMap<u64, Culture>,
@@ -124,6 +168,25 @@ fn living(residents: &[Resident], id: u64) -> bool {
         .any(|r| r.health > 0 && r.tribe_id == Some(id))
 }
 impl Civilization {
+    pub(crate) fn legacy_battle_compatible(&self) -> bool {
+        let old = |s: &Story| {
+            !matches!(
+                s.action,
+                StoryAction::DeclareWar
+                    | StoryAction::Defend
+                    | StoryAction::Withdraw
+                    | StoryAction::Guard
+                    | StoryAction::Flee
+            )
+        };
+        self.battles.is_empty()
+            && self
+                .cultures
+                .values()
+                .all(|c| c.stance == BattleStance::Peaceful && c.morale == 100)
+            && self.history.iter().all(old)
+            && self.people.values().all(|p| p.memories.iter().all(old))
+    }
     fn record(&mut self, s: Story) {
         if s.scope == Scope::Resident {
             for id in [s.actor, s.target] {
@@ -233,6 +296,8 @@ impl Civilization {
         }
         for tribe in tribes {
             let c = self.cultures.entry(tribe.id).or_insert(Culture {
+                stance: BattleStance::Peaceful,
+                morale: 100,
                 leader: None,
                 faith: Faith::Hearth,
                 legitimacy: 50,
@@ -297,6 +362,57 @@ impl Civilization {
         if last != 0 && tick.saturating_sub(last) < SOCIAL_PERIOD {
             return false;
         }
+        if matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
+            let resident = &mut residents[i];
+            let Some(tribe) = resident.tribe_id else {
+                return false;
+            };
+            if choice == SocialChoice::Guard {
+                if resident.combat_duty == CombatDuty::Guard
+                    || !resident.is_adult()
+                    || resident.health < 45
+                    || resident.energy < 20
+                    || self
+                        .cultures
+                        .get(&tribe)
+                        .is_some_and(|c| c.stance == BattleStance::Withdrawing)
+                {
+                    return false;
+                }
+                resident.combat_duty = CombatDuty::Guard;
+            } else {
+                if resident.combat_duty != CombatDuty::Guard {
+                    return false;
+                }
+                resident.combat_duty = CombatDuty::Civilian;
+                if matches!(
+                    resident.activity,
+                    Activity::Fighting | Activity::Withdrawing
+                ) {
+                    resident.activity = Activity::Idle;
+                    resident.nav = Default::default();
+                }
+            }
+            let p = self.people.get_mut(&id).unwrap();
+            p.last_decision = tick;
+            if model {
+                p.last_model_decision = tick;
+            }
+            self.record(Story {
+                tick,
+                actor: id,
+                target: 0,
+                scope: Scope::Resident,
+                action: if choice == SocialChoice::Guard {
+                    StoryAction::Guard
+                } else {
+                    StoryAction::Flee
+                },
+                model,
+                amount: 1,
+            });
+            return true;
+        }
         let r = &residents[i];
         let choice_target = residents
             .iter()
@@ -329,6 +445,7 @@ impl Civilization {
                     }
                     SocialChoice::Care => r.food > 0 && x.food < MAX_CARRIED_FOOD && x.hunger >= 35,
                     SocialChoice::Betray => trust >= 20,
+                    SocialChoice::Guard | SocialChoice::Flee => false,
                 }
             })
             .max_by_key(|(_, x)| {
@@ -350,6 +467,7 @@ impl Civilization {
             SocialChoice::Court => (StoryAction::Court, 16, 16),
             SocialChoice::Care => (StoryAction::Care, 12, 1),
             SocialChoice::Betray => (StoryAction::Betray, -35, -35),
+            SocialChoice::Guard | SocialChoice::Flee => return false,
         };
         if !self.alter(id, target, delta) {
             return false;
@@ -420,6 +538,7 @@ impl Civilization {
                 id > 0
                     && id <= tribes.len() as u64
                     && c.legitimacy <= 100
+                    && c.morale <= 100
                     && c.last_decision <= tick
                     && c.last_model_decision <= c.last_decision
                     && c.leader.is_none_or(|l| {
@@ -475,6 +594,29 @@ impl Civilization {
                     && ids.contains(&b.b)
                     && (-100..=100).contains(&b.trust)
             })
+            && self.battles.len() <= 128
+            && self.battles.windows(2).all(|w| w[0].tick <= w[1].tick)
+            && self.battles.iter().all(|b| {
+                b.tick <= tick
+                    && b.actor > 0
+                    && b.actor < next
+                    && b.actor_tribe > 0
+                    && b.actor_tribe <= tribes.len() as u64
+                    && match b.kind {
+                        BattleKind::Engaged => {
+                            b.target > 0
+                                && b.target < next
+                                && b.actor != b.target
+                                && b.target_tribe > 0
+                                && b.target_tribe <= tribes.len() as u64
+                                && b.actor_tribe != b.target_tribe
+                                && (1..=10).contains(&b.amount)
+                        }
+                        BattleKind::Approached | BattleKind::Withdrew | BattleKind::Fallen => {
+                            b.target == 0 && b.target_tribe == 0 && b.amount == 0
+                        }
+                    }
+            })
             && self.history.len() <= HISTORY
             && self.history.windows(2).all(|w| w[0].tick <= w[1].tick)
             && self.history.iter().all(story)
@@ -487,6 +629,22 @@ impl Simulation {
     }
     pub fn civilization_demo() -> Result<Self, String> {
         let mut s = Self::with_ecology(971, 80, 64).map_err(|_| "dimensions")?;
+        // Connected fictional playfield keeps village encounters observable.
+        for operation in [
+            EditOperation::SetTerrain(Terrain::Grassland),
+            EditOperation::SetElevation(1),
+        ] {
+            s.edit(MapEdit {
+                area: EditArea::Rectangle(Rect {
+                    x0: 13,
+                    y0: 15,
+                    x1: 47,
+                    y1: 48,
+                }),
+                operation,
+            })
+            .map_err(|_| "playfield")?;
+        }
         for (species, x, y) in [
             (Species::Human, 20, 22),
             (Species::Elf, 40, 22),
@@ -596,11 +754,16 @@ impl Simulation {
         }
         let mut c = Civilization::default();
         c.sync(&s.residents(), &s.tribes, s.tick, s.seed, &[]);
+        c.cultures.get_mut(&2).unwrap().faith = Faith::Exchange;
+        c.cultures.get_mut(&3).unwrap().faith = Faith::Sovereignty;
         s.civilization = Some(c);
         s.combat_enabled = true;
         Self::restore(s.snapshot())
     }
     pub(crate) fn social_decision(&mut self, id: u64, choice: SocialChoice, model: bool) -> bool {
+        if !self.combat_enabled && matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
+            return false;
+        }
         let Some(c) = self.civilization.as_mut() else {
             return false;
         };
@@ -627,7 +790,15 @@ impl Simulation {
         model: bool,
         events: &mut Vec<EventKind>,
     ) -> bool {
-        if self.civilization.is_none() {
+        if self.civilization.is_none()
+            || !self.combat_enabled
+                && matches!(
+                    choice,
+                    CivilizationChoice::DeclareWar
+                        | CivilizationChoice::Defend
+                        | CivilizationChoice::Withdraw
+                )
+        {
             return false;
         }
         let residents = self.residents();
@@ -659,6 +830,73 @@ impl Simulation {
         let mut target = 0;
         let mut amount = 0;
         let action = match choice {
+            CivilizationChoice::Defend | CivilizationChoice::Withdraw => {
+                let withdraw = choice == CivilizationChoice::Withdraw;
+                let desired = if withdraw {
+                    BattleStance::Withdrawing
+                } else {
+                    BattleStance::Defending
+                };
+                let mut roster: Vec<_> = residents
+                    .iter()
+                    .filter(|r| r.tribe_id == Some(id) && r.health > 0)
+                    .collect();
+                roster.sort_by_key(|r| r.id);
+                let current = roster
+                    .iter()
+                    .filter(|r| r.combat_duty == CombatDuty::Guard)
+                    .count();
+                let max_guards = (roster.len() / 3).clamp(1, 4);
+                let mut count = 0;
+                for r in roster {
+                    let change = if withdraw {
+                        r.combat_duty == CombatDuty::Guard
+                    } else {
+                        r.combat_duty != CombatDuty::Guard
+                            && r.is_adult()
+                            && r.health >= 60
+                            && r.energy >= 20
+                            && current + count < max_guards
+                    };
+                    if change {
+                        if let Some((_, p)) = self
+                            .world
+                            .query::<&mut Resident>()
+                            .iter()
+                            .find(|(_, p)| p.id == r.id)
+                        {
+                            p.combat_duty = if withdraw {
+                                CombatDuty::Civilian
+                            } else {
+                                CombatDuty::Guard
+                            };
+                            if withdraw
+                                && matches!(p.activity, Activity::Fighting | Activity::Withdrawing)
+                            {
+                                p.activity = Activity::Idle;
+                                p.nav = Default::default();
+                            }
+                            count += 1;
+                            events.push(EventKind::Combat {
+                                event: CombatEvent::GuardAssigned {
+                                    resident_id: r.id,
+                                    enabled: !withdraw,
+                                },
+                            });
+                        }
+                    }
+                }
+                if count == 0 && culture.stance == desired {
+                    return false;
+                }
+                c.cultures.get_mut(&id).unwrap().stance = desired;
+                amount = count as i32;
+                if withdraw {
+                    StoryAction::Withdraw
+                } else {
+                    StoryAction::Defend
+                }
+            }
             CivilizationChoice::Faith => {
                 let old = culture.faith;
                 let next = match old {
@@ -720,8 +958,8 @@ impl Simulation {
                             }
                             let a = &self.tribes[(id - 1) as usize].economy.stock;
                             let b = &self.tribes[(other - 1) as usize].economy.stock;
-                            if a.count(offer) < a.count(request).saturating_add(4)
-                                || b.count(request) < b.count(offer).saturating_add(4)
+                            if a.count(offer) < a.count(request).saturating_add(2)
+                                || b.count(request) < b.count(offer).saturating_add(2)
                             {
                                 continue;
                             }
@@ -755,14 +993,36 @@ impl Simulation {
             _ => {
                 for other in others {
                     let status = self.relations.status(id, other);
+                    if !model
+                        && matches!(
+                            choice,
+                            CivilizationChoice::DeclareWar | CivilizationChoice::Betray
+                        )
+                    {
+                        // Fictional resource tension is judged from current game inventory and needs.
+                        let own = &self.tribes[(id - 1) as usize].economy.stock;
+                        let neighbor = &self.tribes[(other - 1) as usize].economy.stock;
+                        let living_count = residents
+                            .iter()
+                            .filter(|r| r.tribe_id == Some(id) && r.health > 0)
+                            .count() as u32;
+                        let food_pressure = own.food < living_count / 2 && neighbor.food > own.food;
+                        let material_pressure = (neighbor.wood >= own.wood.saturating_add(4)
+                            || neighbor.stone >= own.stone.saturating_add(4))
+                            && (own.wood < 6 || own.stone < 4);
+                        if !food_pressure && !material_pressure {
+                            continue;
+                        }
+                    }
                     let kind = match (choice, status) {
                         (CivilizationChoice::Pact, RelationStatus::Neutral) => DiplomaticKind::Pact,
                         (CivilizationChoice::Betray, RelationStatus::Allied) => {
                             DiplomaticKind::Betray
                         }
-                        (CivilizationChoice::Betray, RelationStatus::Neutral) => {
-                            DiplomaticKind::DeclareWar
-                        }
+                        (
+                            CivilizationChoice::Betray | CivilizationChoice::DeclareWar,
+                            RelationStatus::Neutral,
+                        ) => DiplomaticKind::DeclareWar,
                         (CivilizationChoice::Peace, RelationStatus::Hostile) => {
                             DiplomaticKind::Peace
                         }
@@ -796,16 +1056,41 @@ impl Simulation {
                 match choice {
                     CivilizationChoice::Pact => StoryAction::Pact,
                     CivilizationChoice::Peace => StoryAction::Peace,
+                    CivilizationChoice::DeclareWar => StoryAction::DeclareWar,
                     _ => StoryAction::Betray,
                 }
             }
         };
+        // A ceasefire releases both sides from the former conflict, but
+        // preserves readiness while another hostile relation still exists.
+        if action == StoryAction::Peace
+            && target != 0
+            && !self
+                .relations
+                .hostile_pairs()
+                .any(|(a, b)| a == target || b == target)
+        {
+            if let Some(opponent) = c.cultures.get_mut(&target) {
+                opponent.stance = BattleStance::Peaceful;
+            }
+        }
         let culture = c.cultures.get_mut(&id).unwrap();
+        if matches!(action, StoryAction::DeclareWar | StoryAction::Betray) {
+            culture.stance = BattleStance::Defending;
+        }
+        if action == StoryAction::Peace
+            && !self
+                .relations
+                .hostile_pairs()
+                .any(|(a, b)| a == id || b == id)
+        {
+            culture.stance = BattleStance::Peaceful;
+        }
         culture.last_decision = self.tick;
         if model {
             culture.last_model_decision = self.tick;
         }
-        culture.legitimacy = if action == StoryAction::Betray {
+        culture.legitimacy = if matches!(action, StoryAction::Betray | StoryAction::DeclareWar) {
             culture.legitimacy.saturating_sub(15)
         } else {
             culture.legitimacy.saturating_add(5).min(100)
@@ -830,24 +1115,47 @@ impl Simulation {
             return;
         };
         c.sync(&residents, &self.tribes, self.tick, self.seed, kinds);
+        if self.tick.is_multiple_of(20) {
+            for (&id, culture) in &mut c.cultures {
+                if !self
+                    .relations
+                    .hostile_pairs()
+                    .any(|(a, b)| a == id || b == id)
+                {
+                    culture.morale = culture.morale.saturating_add(4).min(100);
+                }
+            }
+        }
         // Stagger citizens by stable ID, and prioritize genuine needs/relationships.
         for r in &residents {
             if !self.tick.wrapping_add(r.id).is_multiple_of(SOCIAL_PERIOD) {
                 continue;
             }
-            let p = &self.civilization.as_ref().unwrap().people[&r.id];
+            let temperament = self.civilization.as_ref().unwrap().people[&r.id].temperament;
             let tribe_faith = r
                 .tribe_id
                 .and_then(|id| self.civilization.as_ref().unwrap().cultures.get(&id))
                 .map(|c| c.faith);
+            let hostile = r.tribe_id.is_some_and(|id| {
+                self.relations
+                    .hostile_pairs()
+                    .any(|(a, b)| a == id || b == id)
+            });
+            if hostile
+                && r.combat_duty == CombatDuty::Guard
+                && r.health < 35
+                && self.social_decision(r.id, SocialChoice::Flee, false)
+            {
+                continue;
+            }
             let choices =
-                if tribe_faith == Some(Faith::Hearth) || p.temperament == Temperament::Generous {
+                if tribe_faith == Some(Faith::Hearth) || temperament == Temperament::Generous {
                     [
                         SocialChoice::Care,
                         SocialChoice::Court,
                         SocialChoice::Befriend,
                     ]
-                } else if p.temperament == Temperament::Ambitious && r.hunger > 55 {
+                } else if temperament == Temperament::Ambitious && r.hunger > 55 {
                     [
                         SocialChoice::Betray,
                         SocialChoice::Befriend,
@@ -870,6 +1178,25 @@ impl Simulation {
         for (id, c) in culture {
             if !self.tick.wrapping_add(id * 17).is_multiple_of(CIVIC_PERIOD) {
                 continue;
+            }
+            let hostile = self
+                .relations
+                .hostile_pairs()
+                .any(|(a, b)| a == id || b == id);
+            if hostile {
+                // When morale has fallen, peace is preferable. While conflict
+                // remains viable, protect the village with a bounded guard roster.
+                let choices = if c.morale < 65 || c.stance == BattleStance::Withdrawing {
+                    [CivilizationChoice::Peace, CivilizationChoice::Withdraw]
+                } else {
+                    [CivilizationChoice::Defend, CivilizationChoice::Peace]
+                };
+                if choices
+                    .into_iter()
+                    .any(|choice| self.civic_decision(id, choice, false, kinds))
+                {
+                    continue;
+                }
             }
             let choices = match c.faith {
                 Faith::Hearth => [
@@ -898,6 +1225,107 @@ impl Simulation {
                 if self.civic_decision(id, choice, false, kinds) {
                     break;
                 }
+            }
+        }
+    }
+}
+
+impl Civilization {
+    pub(crate) fn record_battles(
+        &mut self,
+        tick: u64,
+        residents: &[Resident],
+        events: &[EventKind],
+    ) {
+        let mut moves = BTreeSet::new();
+        let mut fallen = BTreeSet::new();
+        let tribe = |id: u64| {
+            residents
+                .binary_search_by_key(&id, |r| r.id)
+                .ok()
+                .and_then(|i| residents[i].tribe_id)
+                .unwrap_or(0)
+        };
+        for event in events {
+            let EventKind::Combat { event } = event else {
+                continue;
+            };
+            let (kind, actor, target, amount) = match *event {
+                CombatEvent::Engaged {
+                    attacker_id,
+                    defender_id,
+                    damage,
+                } => {
+                    fallen.insert(defender_id);
+                    (BattleKind::Engaged, attacker_id, defender_id, damage)
+                }
+                CombatEvent::Withdrew { resident_id, .. } => {
+                    (BattleKind::Withdrew, resident_id, 0, 0)
+                }
+                CombatEvent::Approached { resident_id, .. } => {
+                    if !moves.insert(tribe(resident_id)) {
+                        continue;
+                    }
+                    (BattleKind::Approached, resident_id, 0, 0)
+                }
+                _ => continue,
+            };
+            let actor_tribe = tribe(actor);
+            let target_tribe = tribe(target);
+            if actor_tribe == 0 {
+                continue;
+            }
+            if kind == BattleKind::Engaged {
+                if target_tribe == 0 {
+                    continue;
+                }
+                if let Some(c) = self.cultures.get_mut(&target_tribe) {
+                    c.morale = c.morale.saturating_sub(3);
+                }
+            }
+            if kind == BattleKind::Withdrew {
+                if let Some(c) = self.cultures.get_mut(&actor_tribe) {
+                    c.morale = c.morale.saturating_sub(1);
+                }
+            }
+            append(
+                &mut self.battles,
+                BattleRecord {
+                    tick,
+                    actor,
+                    target,
+                    actor_tribe,
+                    target_tribe,
+                    kind,
+                    amount,
+                },
+                128,
+            );
+        }
+        for id in fallen {
+            let actor_tribe = tribe(id);
+            if actor_tribe != 0
+                && residents
+                    .binary_search_by_key(&id, |r| r.id)
+                    .ok()
+                    .is_some_and(|i| residents[i].health == 0)
+            {
+                if let Some(c) = self.cultures.get_mut(&actor_tribe) {
+                    c.morale = c.morale.saturating_sub(8);
+                }
+                append(
+                    &mut self.battles,
+                    BattleRecord {
+                        tick,
+                        actor: id,
+                        target: 0,
+                        actor_tribe,
+                        target_tribe: 0,
+                        kind: BattleKind::Fallen,
+                        amount: 0,
+                    },
+                    128,
+                );
             }
         }
     }

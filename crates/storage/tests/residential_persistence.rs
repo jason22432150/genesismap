@@ -230,7 +230,7 @@ fn assert_invalid(snapshot: Snapshot, diagnostic: &str) {
 
 #[test]
 fn authentic_v9_is_not_written_by_loading_and_cannot_claim_new_actions() {
-    assert_eq!(SNAPSHOT_VERSION, 12);
+    assert_eq!(SNAPSHOT_VERSION, 13);
     let bytes = PREVIEW_V9.trim_end();
     let mut expected: Snapshot = serde_json::from_str(bytes).unwrap();
     assert_eq!(expected.version, 9);
