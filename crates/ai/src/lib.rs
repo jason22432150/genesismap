@@ -217,13 +217,19 @@ impl Observation {
                     y: tribe.y,
                     living_members,
                     civilization: world.civilization().map(|c| {
+                        let residents = world.residents();
                         let neighbours: Vec<_> = world.tribes().into_iter().filter(|t| t.id != id).take(8).map(|t| serde_json::json!({
                             "id": t.id, "relation": world.relation_status(id, t.id), "food": t.economy.stock.food,
                             "wood": t.economy.stock.wood, "stone": t.economy.stock.stone,
                             "culture": c.cultures.get(&t.id),
                         })).collect();
                         let recent: Vec<_> = c.history.iter().rev().take(24).collect();
-                        Box::new(serde_json::json!({"culture": c.cultures.get(&id), "neighbours": neighbours, "recent_public_events": recent}))
+                        let own_guards = residents.iter().filter(|r| r.health > 0 && r.tribe_id == Some(id) && r.combat_duty == genesis_core::CombatDuty::Guard).count();
+                        let hostile_tribes: Vec<_> = world.tribes().into_iter().filter(|t| t.id != id && world.relation_status(id, t.id) == genesis_core::RelationStatus::Hostile).map(|t| t.id).take(16).collect();
+                        let battle_events: Vec<_> = c.battles.iter().rev().filter(|e| e.actor_tribe == id || e.target_tribe == id).take(12).collect();
+                        Box::new(serde_json::json!({"culture": c.cultures.get(&id), "neighbours": neighbours,
+                            "recent_public_events": recent, "battle":{"enabled":world.combat_enabled(), "own_guards":own_guards,
+                            "hostile_tribes":hostile_tribes, "recent_events":battle_events}}))
                     }),
                     economy: tribe.economy,
                     valley: world
@@ -264,12 +270,21 @@ impl Observation {
                     health: r.health,
                     activity: r.activity,
                     civilization: world.civilization().map(|c| {
-                        let peers: Vec<_> = world.residents().into_iter().filter(|other| other.id != id && other.tribe_id == r.tribe_id && other.x.abs_diff(r.x).saturating_add(other.y.abs_diff(r.y)) <= 8).take(8).map(|other| serde_json::json!({
+                        let residents = world.residents();
+                        let peers: Vec<_> = residents.iter().filter(|other| other.id != id && other.tribe_id == r.tribe_id && other.x.abs_diff(r.x).saturating_add(other.y.abs_diff(r.y)) <= 8).take(8).map(|other| serde_json::json!({
                             "id": other.id, "hunger": other.hunger, "energy": other.energy, "health": other.health,
                             "age_ticks": other.age_ticks, "activity": other.activity,
                         })).collect();
                         let bonds: Vec<_> = c.bonds.iter().filter(|b| b.a == id || b.b == id).take(12).collect();
-                        Box::new(serde_json::json!({"person": c.people.get(&id), "age_ticks": r.age_ticks, "food":r.food, "nearby_people": peers, "relationships": bonds}))
+                        let nearby_hostiles = residents.iter().filter(|other| other.health > 0 && other.x.abs_diff(r.x).saturating_add(other.y.abs_diff(r.y)) <= 8
+                            && r.tribe_id.zip(other.tribe_id).is_some_and(|(a,b)| a != b && world.relation_status(a,b) == genesis_core::RelationStatus::Hostile)).count();
+                        let battle_events: Vec<_> = c.battles.iter().rev().filter(|e| e.actor == id || e.target == id).take(8).collect();
+                        let culture = r.tribe_id.and_then(|id|c.cultures.get(&id));
+                        let morale = culture.map(|culture|culture.morale);
+                        Box::new(serde_json::json!({"person": c.people.get(&id), "age_ticks": r.age_ticks, "food":r.food,
+                            "nearby_people": peers, "relationships": bonds,
+                            "battle":{"enabled":world.combat_enabled(),"duty":r.combat_duty,"nearby_hostiles":nearby_hostiles,
+                            "recent_events":battle_events,"morale":morale,"stance":culture.map(|c|c.stance)}}))
                     }),
                 })
             }

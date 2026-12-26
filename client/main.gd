@@ -13,6 +13,7 @@ const MapOverview = preload("res://map_overview.gd")
 const OverviewSmoke = preload("res://overview_smoke.gd")
 const Smoke = preload("res://editor_smoke.gd")
 const ChroniclePanel = preload("res://chronicle_panel.gd")
+const BattleVisualSmoke = preload("res://battle_visual_smoke.gd")
 const ChronicleSmoke = preload("res://chronicle_smoke.gd")
 const ValleyPanel = preload("res://valley_panel.gd")
 const TribePanel = preload("res://tribe_panel.gd")
@@ -1710,9 +1711,9 @@ func _selected_resident() -> Dictionary:
 	return {}
 
 func _activity_name(raw: String) -> String:
-	var keys := ["idle", "exploring", "seeking_food", "gathering", "eating", "resting", "working"]
-	var zh := ["待命", "探索", "找食物", "採集", "進食", "休息", "工作"]
-	var en := ["Idle", "Exploring", "Seeking food", "Gathering", "Eating", "Resting", "Working"]
+	var keys := ["idle", "exploring", "seeking_food", "gathering", "eating", "resting", "working", "fighting", "withdrawing"]
+	var zh := ["待命", "探索", "找食物", "採集", "進食", "休息", "工作", "交鋒", "撤退"]
+	var en := ["Idle", "Exploring", "Seeking food", "Gathering", "Eating", "Resting", "Working", "Fighting", "Withdrawing"]
 	var i := keys.find(raw)
 	return (zh if chinese else en)[i] if i >= 0 else raw
 
@@ -1729,6 +1730,13 @@ func _refresh() -> void:
 	_refresh_people()
 	region = region.clamp(Vector2i.ZERO, _region_limit())
 	var tribes: Array = ui_snapshot.get("tribes", [])
+	var hits := {}
+	var civ = ui_snapshot.get("civilization")
+	if civ is Dictionary:
+		for event in civ.get("battles",[]):
+			if event.get("kind") == "engaged" and int(ui_snapshot.tick)-int(event.tick) <= 8:
+				hits[int(event.target)] = int(event.tick)
+	world_atlas.resident_layer.set_battle_hits(hits)
 	buildings = Footprints.collect(tribes, world.map_size())
 	occupied_buildings = Footprints.index(buildings)
 	if tutorial_active:
@@ -2408,6 +2416,8 @@ func _smoke() -> void:
 		failure = await ModeContinuitySmoke.exercise(self)
 	if failure.is_empty():
 		failure = await ChronicleSmoke.exercise(self)
+	if failure.is_empty():
+		failure = BattleVisualSmoke.exercise(self)
 	for preferences: String in [tutorial_preferences_override, hud_preferences_override]:
 		if FileAccess.file_exists(preferences):
 			DirAccess.remove_absolute(preferences)

@@ -62,7 +62,7 @@ impl ProposalScope {
                         "social",
                         Some((
                             "choice",
-                            json!({"type":"string","enum":["befriend","betray","court","care"]}),
+                            json!({"type":"string","enum":["befriend","betray","court","care","guard","flee"]}),
                         )),
                     ));
                 }
@@ -98,7 +98,7 @@ impl ProposalScope {
                 ]);
                 if self == Self::ChronicleTribe {
                     actions.retain(|item| item["properties"]["action"]["enum"][0] != "granary");
-                    actions.push(action("civilization", Some(("choice",json!({"type":"string","enum":["trade","pact","betray","peace","faith","found_nation"]})))));
+                    actions.push(action("civilization", Some(("choice",json!({"type":"string","enum":["trade","pact","betray","peace","faith","found_nation","declare_war","defend","withdraw"]})))));
                 }
                 "genesismap_tribe_action"
             }
@@ -140,13 +140,23 @@ mod chronicles_tests {
             (
                 ProposalScope::ChronicleResident,
                 "social",
-                vec!["befriend", "betray", "court", "care"],
+                vec!["befriend", "betray", "court", "care", "guard", "flee"],
                 vec!["civilization", "granary"],
             ),
             (
                 ProposalScope::ChronicleTribe,
                 "civilization",
-                vec!["trade", "pact", "betray", "peace", "faith", "found_nation"],
+                vec![
+                    "trade",
+                    "pact",
+                    "betray",
+                    "peace",
+                    "faith",
+                    "found_nation",
+                    "declare_war",
+                    "defend",
+                    "withdraw",
+                ],
                 vec!["social", "granary"],
             ),
         ] {

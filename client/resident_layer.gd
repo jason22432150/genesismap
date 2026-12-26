@@ -26,6 +26,11 @@ var _moving: Array[int] = []
 var _marks: MultiMesh
 var _rings: MultiMesh
 var _badges: MultiMesh
+var _battle_back: MultiMesh
+var _battle_hp: MultiMesh
+var _battle_energy: MultiMesh
+var _battle_hit: MultiMesh
+var _hit_ticks := {}
 var _motion_material: ShaderMaterial
 var _zoom := 26.0
 var _clock_running := false
@@ -54,6 +59,12 @@ func _ready() -> void:
 	var badge := BoxMesh.new()
 	badge.size = Vector3(0.17, 0.17, 0.038)
 	_badges = _new_batch(badge, _tinted_material(), false)
+	var bar := BoxMesh.new()
+	bar.size = Vector3(1.0, 0.10, 0.10)
+	_battle_back = _new_batch(bar, _tinted_material(), false)
+	_battle_hp = _new_batch(bar, _tinted_material(), false)
+	_battle_energy = _new_batch(bar, _tinted_material(), false)
+	_battle_hit = _new_batch(ring, _tinted_material(), false)
 	set_process(false)
 
 
@@ -93,6 +104,8 @@ func render_diagnostics() -> Dictionary:
 		"nodes": get_child_count(),
 		"focused": _rings.instance_count if _rings != null else 0,
 		"guard_badges": _badges.instance_count if _badges != null else 0,
+		"battle_bars": _battle_hp.instance_count if _battle_hp != null else 0,
+		"battle_hits": _battle_hit.instance_count if _battle_hit != null else 0,
 		"animation_running": _clock_running,
 		"animation_seconds": _clock_seconds,
 		"animation_speed": _clock_speed,
@@ -108,7 +121,11 @@ func set_animation_clock(running: bool, speed := 1.0) -> void:
 	_sync_processing()
 
 
+func set_battle_hits(hits: Dictionary) -> void:
+	_hit_ticks = hits.duplicate()
+
 func reset_residents() -> void:
+	_hit_ticks.clear()
 	_tick = -1
 	_clock_seconds = 0.0
 	_sync_gpu_clock()
@@ -216,6 +233,10 @@ func update_residents(entries: Array[Dictionary], zoom: float, tick := -1) -> vo
 			"phase": phase, "time_left": left, "detail": shown, "enhanced": enhanced.has(id),
 			"focused": bool(entry.get("focused", false)), "tint": tint,
 			"guard": str(resident.get("combat_duty", "civilian")) == "guard",
+			"activity": str(resident.get("activity","idle")),
+			"health": clampi(int(resident.get("health",100)),0,100),
+			"energy": clampi(int(resident.get("energy",100)),0,100),
+			"hit_tick": int(_hit_ticks.get(id,-1000)),
 			"visual_offset": entry.get("visual_offset", Vector3.ZERO),
 			"visual_scale": float(entry.get("visual_scale", 1.0)),
 			"focus_marker_floor": float(entry.get("focus_marker_floor", -INF)),
@@ -261,6 +282,8 @@ func _group() -> void:
 	_groups["marks"] = []
 	_groups["rings"] = []
 	_groups["badges"] = []
+	_groups["battle"] = []
+	_groups["hits"] = []
 	detailed_count = 0
 	enhanced_count = 0
 	for id in active_ids:
@@ -286,6 +309,12 @@ func _group() -> void:
 				_groups.badges.append(id)
 		elif not state.indoors:
 			_groups.marks.append(id)
+		if not state.indoors and (state.guard or state.activity in ["fighting","withdrawing"]):
+			state.battle_index = _groups.battle.size()
+			_groups.battle.append(id)
+		if not state.indoors and _tick >= 0 and _tick - int(state.hit_tick) in range(9):
+			state.hit_index = _groups.hits.size()
+			_groups.hits.append(id)
 		if state.focused:
 			state.ring_index = _groups.rings.size()
 			_groups.rings.append(id)
@@ -295,6 +324,10 @@ func _group() -> void:
 	_set_count(_marks, marker_count)
 	_set_count(_rings, _groups.rings.size())
 	_set_count(_badges, _groups.badges.size())
+	_set_count(_battle_back, _groups.battle.size())
+	_set_count(_battle_hp, _groups.battle.size())
+	_set_count(_battle_energy, _groups.battle.size())
+	_set_count(_battle_hit, _groups.hits.size())
 
 
 func _set_count(batch: MultiMesh, count: int) -> void:
@@ -329,6 +362,10 @@ func _process(delta: float) -> void:
 			_render_ring(state)
 		if state.has("badge_index"):
 			_render_badge(state)
+		if state.has("battle_index"):
+			_render_battle_bar(state)
+		if state.has("hit_index"):
+			_render_hit(state)
 		i -= 1
 	_sync_processing()
 
@@ -375,6 +412,33 @@ func _render_badge(state: Dictionary) -> void:
 	_badges.set_instance_color(i, Color("#a8e8f6"))
 
 
+## Keep faction tint on the neutral body; the bar is a pure native HP/energy indicator.
+func _render_battle_bar(state: Dictionary) -> void:
+	var scale := float(state.visual_scale) if state.detail else clampf(_zoom/48.0,1.0,6.0)
+	var pos: Vector3 = state.display_position + (state.visual_offset if state.detail else Vector3.ZERO)
+	var center := pos + Vector3.UP * (1.28 * scale)
+	var width := 0.82 * scale
+	var i := int(state.battle_index)
+	var hp := float(state.health) / 100.0
+	var energy := float(state.energy) / 100.0
+	_battle_back.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(width,2.3*scale,2.0*scale)),center))
+	_battle_back.set_instance_color(i, Color("#1a2727"))
+	var bar_y := center.y + 0.065 * scale
+	var hp_pos := Vector3(center.x - width*(1.0-hp)*0.5,bar_y,center.z+0.055*scale)
+	_battle_hp.set_instance_transform(i,Transform3D(Basis().scaled(Vector3(maxf(0.01,width*hp),scale,scale)),hp_pos))
+	_battle_hp.set_instance_color(i,Color("#66d78d") if hp>0.55 else (Color("#f6cc65") if hp>0.25 else Color("#fc735e")))
+	var energy_pos := Vector3(center.x-width*(1.0-energy)*0.5,center.y-0.072*scale,center.z+0.055*scale)
+	_battle_energy.set_instance_transform(i,Transform3D(Basis().scaled(Vector3(maxf(0.01,width*energy),0.7*scale,scale)),energy_pos))
+	_battle_energy.set_instance_color(i,Color("#72cbff"))
+
+func _render_hit(state: Dictionary) -> void:
+	var age := clampf(float(_tick-int(state.hit_tick))/8.0,0.0,1.0)
+	var scale := (0.9+age*0.8) * (float(state.visual_scale) if state.detail else clampf(_zoom/48.0,1.0,6.0))
+	var pos: Vector3 = state.display_position + (state.visual_offset if state.detail else Vector3.ZERO)
+	var i := int(state.hit_index)
+	_battle_hit.set_instance_transform(i,Transform3D(Basis().scaled(Vector3(scale,0.9,scale)),pos+Vector3.UP*0.10))
+	_battle_hit.set_instance_color(i,Color("#ff8b5e").lerp(Color("#eec05e"),age))
+
 func _render() -> void:
 	for key in _meshes.keys():
 		for id: int in _groups.get(key, []):
@@ -389,3 +453,8 @@ func _render() -> void:
 		_render_ring(_states[id])
 	for id: int in _groups.badges:
 		_render_badge(_states[id])
+
+	for id: int in _groups.battle:
+		_render_battle_bar(_states[id])
+	for id: int in _groups.hits:
+		_render_hit(_states[id])

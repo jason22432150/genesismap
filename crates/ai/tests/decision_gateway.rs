@@ -939,3 +939,71 @@ fn living_history_votes_remain_scoped_and_usable_as_the_world_moves() {
         Err(ScheduleError::Unauthorized)
     );
 }
+
+#[test]
+fn combat_intents_remain_closed_and_scenario_and_actor_bound() {
+    for choice in ["guard", "flee"] {
+        assert!(Proposal::parse(&format!(r#"{{"action":"social","choice":"{choice}"}}"#)).is_ok());
+    }
+    for choice in ["declare_war", "defend", "withdraw"] {
+        assert!(Proposal::parse(&format!(
+            r#"{{"action":"civilization","choice":"{choice}"}}"#
+        ))
+        .is_ok());
+    }
+    for json in [
+        r#"{"action":"social","choice":"guard","target":3}"#,
+        r#"{"action":"civilization","choice":"declare_war","target":2}"#,
+        r#"{"action":"civilization","choice":"withdraw","amount":9}"#,
+    ] {
+        assert_eq!(Proposal::parse(json), Err(ScheduleError::InvalidProposal));
+    }
+    let mut ordinary = setup();
+    let mut scheduler = Scheduler::new();
+    scheduler
+        .configure(config(AgentId::Resident(1), "fixture", 3))
+        .unwrap();
+    let request = scheduler.poll(&ordinary, 0).pop().unwrap();
+    let snapshot = serde_json::to_value(&request.observation).unwrap();
+    assert!(snapshot.get("civilization").is_none());
+    assert_eq!(
+        scheduler.complete(
+            &mut ordinary,
+            request.ticket,
+            1,
+            r#"{"action":"social","choice":"guard"}"#
+        ),
+        Err(ScheduleError::Unauthorized)
+    );
+    let mut world = Simulation::civilization_demo().unwrap();
+    let first = world.residents().first().unwrap().id;
+    for (actor, wire) in [
+        (
+            AgentId::Resident(first),
+            r#"{"action":"civilization","choice":"declare_war"}"#,
+        ),
+        (AgentId::Tribe(1), r#"{"action":"social","choice":"guard"}"#),
+    ] {
+        let mut scheduler = Scheduler::new();
+        scheduler.configure(config(actor, "fixture", 3)).unwrap();
+        let request = scheduler.poll(&world, 0).pop().unwrap();
+        let snapshot = serde_json::to_value(&request.observation).unwrap();
+        let battle = &snapshot["civilization"]["battle"];
+        assert!(battle["enabled"].is_boolean());
+        assert!(battle["recent_events"].is_array());
+        match actor {
+            AgentId::Resident(_) => {
+                assert!(battle["duty"].is_string());
+                assert!(battle["nearby_hostiles"].is_number());
+            }
+            AgentId::Tribe(_) => {
+                assert!(battle["hostile_tribes"].is_array());
+                assert!(battle["own_guards"].is_number());
+            }
+        }
+        assert_eq!(
+            scheduler.complete(&mut world, request.ticket, 1, wire),
+            Err(ScheduleError::Unauthorized)
+        );
+    }
+}
