@@ -14,6 +14,7 @@ var peers := []
 var audit := []
 var tickets := {}
 var pending := {}
+var last_protected_frame := -100
 var prompt: ConfirmationDialog
 var toggle: CheckButton
 var pair_button: Button
@@ -90,8 +91,12 @@ func _stop() -> void:
 func _exit_tree() -> void:
 	_stop()
 
+func _protected_ui() -> bool:
+	return not pending.is_empty() or app.active_section=="settings" or app.ai_panel.settings_box.is_visible_in_tree() or not app.ai_panel.credential.text.is_empty()
+
 func _process(_dt: float) -> void:
 	if listener == null: return
+	if _protected_ui(): last_protected_frame = Engine.get_frames_drawn()
 	var now := Time.get_ticks_msec()
 	if listener.is_connection_available():
 		var peer := listener.take_connection()
@@ -155,7 +160,7 @@ func _request(o: Variant) -> Dictionary:
 	if t == "diagnostics" and a == {"kind":"audit"}: return reg.success(audit.duplicate())
 	if t == "screenshot":
 		if not a.is_empty(): return reg.failure("Unexpected arguments")
-		if not pending.is_empty() or app.active_section == "settings" or app.ai_panel.settings_box.is_visible_in_tree() or not app.ai_panel.credential.text.is_empty():
+		if _protected_ui() or (DisplayServer.get_name()!="headless" and Engine.get_frames_drawn()-last_protected_frame < 2):
 			return reg.failure("Protected settings, credential field or dialog; close it before capture")
 		if DisplayServer.get_name() == "headless": return reg.failure("No rendered display")
 		var img: Image = app.get_viewport().get_texture().get_image()

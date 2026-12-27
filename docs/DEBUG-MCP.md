@@ -40,7 +40,7 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 2. `set {id:"Tool",value:2}`、`set {id:"Terrain",value:1}`。選單索引由 0 開始；可先用 `get` 查目前選項。
 3. `map {action:"edit",x:4,y:3}`，看 `terrain` 與遊戲訊息。用 `screenshot {}` 看該視窗。無實際顯示器（headless）不能截圖。
 4. 要復原：`invoke {id:"Undo"}`。地圖選格不會幫你暗中畫地；繪圖模式下請先切回「檢視」再 select。
-5. AI 提交 Save、Load、建立世界、觸發模型或可能間接消耗外部模型預算的指令，會先收到 `pending / ticket`。你在遊戲確認、拒絕或等待逾時。AI 用 `approval_status` 查結果；**不能自行批准**。情境若改變，請先暫停再重送。確認畫面不會出現在 MCP 截圖中。`dispatched` 只表示送到原有遊戲邏輯，世界是否接受／排隊請讀回狀態與事件。
+5. AI 提交 Save、Load、建立世界、觸發模型、多格地圖覆寫／復原，或可能間接消耗外部模型預算的指令（含已連外模型的執行中加速），會先收到 `pending / ticket`。你在遊戲確認、拒絕或等待逾時。AI 用 `approval_status` 查結果；**不能自行批准**。情境若改變，請先暫停再重送。確認畫面不會出現在 MCP 截圖中。`dispatched` 只表示送到原有遊戲邏輯，世界是否接受／排隊請讀回狀態與事件。
 
 ## 工具與涵蓋範圍
 

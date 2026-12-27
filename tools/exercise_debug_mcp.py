@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,10 +31,18 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
         for name in ("HOME","XDG_DATA_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME","APPDATA","LOCALAPPDATA","GENESIS_TEST_FIXTURE"):
             env[name] = str(temp)
         env["GODOT_AUDIO_DRIVER"]="Dummy"
-        with (temp/"native.log").open("w+") as log:
+        with (temp/"native.log").open("w+",encoding="utf-8",errors="replace") as log:
             game = subprocess.Popen([godot,"--path",str(project or ROOT/"client"),"--rendering-method","gl_compatibility",
                                      *(["--headless"] if not render else []),"--script",str(ROOT/"tools/debug_mcp_fixture.gd")],
                                     env=env,stdout=log,stderr=log)
+            class Mock(BaseHTTPRequestHandler):
+                calls=0
+                def do_POST(self):
+                    Mock.calls+=1
+                    self.send_response(503);self.end_headers()
+                def log_message(self,*args): pass
+            provider=ThreadingHTTPServer(("127.0.0.1",0),Mock)
+            server=threading.Thread(target=provider.serve_forever,daemon=True);server.start()
             client = None
             seq = 0
             try:
@@ -85,6 +95,11 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 edit("Mode",1);button("TabMap");edit("Tool",2);edit("Terrain",1)
                 action("map",action="edit",x=4,y=3)
                 assert action("map",action="focus",x=4,y=3)["terrain"]==1
+                edit("Radius",2)
+                assert decision(action("map",action="edit",x=6,y=6),"decline")["status"]=="declined"
+                edit("Radius",0);edit("Tool",1)
+                action("map",action="rectangle",x=1,y=1,x2=2,y2=2)
+                edit("Tool",2);assert decision(button("ApplySelection"),"decline")["status"]=="declined"
                 action("map",False,action="select",x=4,y=3)
                 edit("Tool",0);assert action("map",action="select",x=4,y=3)["state"]["selection"]==[4,3]
                 action("map",False,action="edit",x=-1,y=0)
@@ -115,22 +130,33 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert action("state")["tick"]==0
                 button("MoreAI");edit("AIToggle",True);edit("AIProfileID","debug");edit("AIModel","offline-fixture")
                 action("set",False,id="AIEndpoint",value="https://user:secret@example.org/v1/chat/completions")
-                edit("AIEndpoint","http://127.0.0.1:1/v1/chat/completions");edit("AIRequiresKey",False)
+                edit("AIEndpoint",f"http://127.0.0.1:{provider.server_port}/v1/chat/completions");edit("AIRequiresKey",False)
                 assert decision(button("AIProfileSave"),"allow")["status"]=="dispatched"
                 status=action("diagnostics",kind="ai")
                 assert any(p["id"]=="debug" and p["requests"]==0 for p in status["profiles"]),status
                 action("screenshot",False);edit("AIToggle",False);button("MoreWorld")
                 assert decision(button("TribalDemo"),"allow")["status"]=="dispatched"
                 button("MoreAI");edit("AIToggle",True);edit("AIActorType",0);edit("AIActor",0)
-                edit("AIAgentProfile",1);edit("AIPeriod",60);edit("AIBudget",1)
+                edit("AIAgentProfile",1);edit("AIPeriod",3600);edit("AIBudget",1)
                 assert decision(button("AIAssign"),"allow")["status"]=="dispatched"
                 assert any(x["external"] and x["attempt_budget"]==1 for x in action("diagnostics",kind="ai")["agents"])
                 for ident in ["AITrigger","Step","RunPause"]:
                     assert decision(button(ident),"decline")["status"]=="declined"
-                assert all(p["requests"]==0 for p in action("diagnostics",kind="ai")["profiles"])
+                assert Mock.calls==0 and all(p["requests"]==0 for p in action("diagnostics",kind="ai")["profiles"])
+                assert decision(button("RunPause"),"allow")["status"]=="dispatched"
+                assert not action("state")["paused"] and action("state")["speed"]==4
+                assert decision(edit("Speed",3),"decline")["status"]=="declined"
+                assert action("state")["speed"]==4
+                assert decision(edit("Speed",3),"allow")["status"]=="dispatched"
+                assert action("state")["speed"]==8
+                edit("Speed",0);button("RunPause")
+                assert all(p["requests"]<=1 for p in action("diagnostics",kind="ai")["profiles"])
+                assert Mock.calls<=1  # permitted single local fixture attempt after approving RunPause
                 action("screenshot",False);edit("AIToggle",False);button("TabObserve")
                 assert all(token not in json.dumps(v) for v in (rows,status,action("diagnostics",kind="audit")))
                 if render:
+                    # Protected panels must be absent for two freshly rendered frames.
+                    time.sleep(.4)
                     png=base64.b64decode(action("screenshot"),validate=True)
                     assert png.startswith(b"\x89PNG\r\n\x1a\n")
                     if shot: Path(shot).write_bytes(png)
@@ -139,6 +165,7 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 human("end");assert game.wait(timeout=15)==0
                 print("GENESIS_MCP_E2E_OK registered=%d rendered=%s"%(len(rows),render))
             finally:
+                provider.shutdown();provider.server_close();server.join(timeout=2)
                 if client is not None: client.kill();client.wait()
                 if game.poll() is None: game.kill();game.wait()
                 log.seek(0);output=log.read()

@@ -7,7 +7,7 @@ const NUMBERS := "Radius Elevation Amount Density WorldWidth WorldHeight TribePo
 const TOGGLES := "Grid GuardDuty CombatRule NewWorldEcology AutosaveEnabled HudLargeText AIToggle AIRequiresKey AILlamaCppCompatibility AIPauseOnFailure ChronicleModelsOnly"
 const FIELDS := "Seed AIModel AIProfileID AIEndpoint"
 const PROTECTED := "AICredential AIKeySave AIKeyRemove AITailnetHttp DebugMcpToggle DebugMcpPair"
-const APPROVE := "Generate EcologyDemo ResidentialDemo SurvivalDemo TribalDemo PlayableDemo StartCivilization StartValley Save Load Previous AutoLoad AutoPrevious AIProfileSave AIAssign AITrigger TutorialStart TutorialRestart TutorialSkip TutorialFinish"
+const APPROVE := "Generate EcologyDemo ResidentialDemo SurvivalDemo TribalDemo PlayableDemo StartCivilization StartValley Save Load Previous AutoLoad AutoPrevious AIProfileSave AIAssign AITrigger TutorialStart TutorialRestart TutorialSkip TutorialFinish Undo Redo"
 const CAN_TICK := "Step Spawn GuardDuty FoundTribe SendTribeOrder Pact DeclareWar Betray Peace CombatRule"
 var app
 var types := {}
@@ -117,8 +117,12 @@ func risk(tool: String, args: Dictionary) -> bool:
 		return true
 	if tool == "invoke" and id == "RunPause" and app.paused:
 		return external_enabled() or app.auto_enabled
-	if tool == "map" and args.get("action") == "edit" and app.tool_select.selected == app.Tool.FILL:
-		return true
+	if tool == "set" and id == "Speed" and not app.paused and int(args.value)>app.speed_index:
+		return external_enabled() or app.auto_enabled
+	if tool == "map" and args.get("action") == "edit":
+		return app.tool_select.selected == app.Tool.FILL or app.radius_input.value>0
+	if tool == "invoke" and id == "ApplySelection":
+		return app.selection.size.x*app.selection.size.y>1
 	if tool == "map" and args.get("action") == "spawn" or id in CAN_TICK.split(" "):
 		# Tick may dispatch external inference or rotate an existing autosave.
 		return external_enabled() or (app.auto_enabled and int(app.ui_snapshot.get("tick",0)) + 1 - app.auto_last_tick >= app.auto_interval_ticks)
@@ -133,6 +137,9 @@ func consent_context(tool: String, args: Dictionary) -> Dictionary:
 		keys = ["AIProfileID","AIEndpoint","AIModel","AIRequiresKey","AITailnetHttp","AILlamaCppCompatibility","AIActorType","AIActor","AIAgentProfile","AIPeriod","AIBudget","AIPauseOnFailure"]
 	elif id in ["Generate","StartCivilization","StartValley"]:
 		keys = ["Seed","WorldWidth","WorldHeight","NewWorldEcology"] if id == "Generate" else (["ValleyProfile0","ValleyProfile1"] if id == "StartValley" else ["ChronicleProfile0","ChronicleProfile1","ChronicleProfile2","ChronicleProfile3","ChronicleProfile4","ChronicleProfile5","ChronicleBudget"])
+	elif id in ["ApplySelection","map","Undo","Redo"]:
+		keys = ["Tool","Terrain","Deposit","Radius","Elevation","Amount","Density"]
+	elif id in ["RunPause","Speed","Step"]: keys = ["Speed","AutosaveEnabled"]
 	var draft := {}
 	for k: String in keys:
 		if nodes.get(k) == null:
@@ -149,13 +156,21 @@ func consent_context(tool: String, args: Dictionary) -> Dictionary:
 		if bool(agent.get("external",false)):
 			active_external.append({"who":agent.get("id"),"profile":agent.get("profile"),"attempt_budget":agent.get("attempt_budget")})
 	return {"tool":tool,"arguments":args,"draft":draft,"external_count":active_external.size(),"first_assignments":active_external.slice(0,6),"mode":app.mode,"paused":app.paused,
-		"selected":[app.selected.x,app.selected.y],"world":str(app.ui_snapshot.get("seed",0)),
+		"selected":[app.selected.x,app.selected.y],"rectangle":[app.selection.position.x,app.selection.position.y,app.selection.size.x,app.selection.size.y],"world":str(app.ui_snapshot.get("seed",0)),
 		"may_send_model_requests":id in ["AITrigger","AIAssign","StartCivilization","StartValley"] or external_enabled()}
 
 func consent_signature(tool: String, args: Dictionary) -> String:
 	var d := consent_context(tool,args)
 	d.world_instance = app.world.get_instance_id()
 	d.world_generation = app.debug_world_generation
+	# For rate changes, bind to the existing rate/assignments but do not
+	# invalidate the confirmation merely because the clock has advanced.
+	if tool=="set" and args.get("id")=="Speed" and not app.paused:
+		var assignments := []
+		for agent in app._read_ai_status().get("agents",[]):
+			assignments.append([agent.get("id"),agent.get("assignment_id"),agent.get("profile"),agent.get("attempt_budget")])
+		d.assignments=assignments
+		return JSON.stringify(d)
 	d.tick = app.ui_snapshot.get("tick",0)
 	d.controls = {}
 	for k in types:
@@ -212,6 +227,8 @@ func run(tool: String, args: Dictionary, dry := false) -> Dictionary:
 	if not before.enabled or not before.visible: return failure("Control hidden or disabled; navigate using inventory first")
 	if tool == "invoke":
 		if types[id] != "button": return failure("Use set for editable controls")
+		if id=="AIProfileSave" and not _safe_endpoint(app.ai_panel.endpoint.text):
+			return failure("For MCP profile edits use a credential-free canonical URL")
 		# Only approved game widgets; never simulate keyboard/mouse, signal by name
 		# from a client, or resolve a client-supplied NodePath/Callable.
 		if dry: return success(null)
