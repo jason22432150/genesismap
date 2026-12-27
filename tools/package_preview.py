@@ -12,6 +12,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from exercise_debug_mcp import exercise as exercise_mcp
 from run_client import CLIENT, HOSTS, RELEASE, ROOT, fetch_engine
 
 LICENSES = {
@@ -160,6 +161,7 @@ def main():
     # Local developers can reuse the same Godot executable already verified by
     # the entry smoke. CI does not use this escape hatch.
     parser.add_argument("--local-engine", type=Path)
+    parser.add_argument("--mcp-render", action="store_true", help="Verify and capture actual viewport from unpacked package")
     args = parser.parse_args()
     host, label = PLATFORMS[args.target]
     expected_archs = {"x86_64-unknown-linux-gnu":{"AMD64","x86_64"},
@@ -196,6 +198,10 @@ def main():
         shutil.copy2(Path(metadata["target_directory"]) / "release" / dll, game / "bin" / dll)
         add_credits(root, metadata)
         install_launchers(root,host)
+        (root / "mcp").mkdir()
+        shutil.copy2(ROOT / "tools/genesismap_mcp.py",root / "mcp/genesismap_mcp.py")
+        for manual in ("DEBUG-MCP.md","DEBUG-MCP-INVENTORY.md"):
+            shutil.copy2(ROOT / "docs" / manual,root / "mcp" / manual)
         (root / "BUILD.json").write_text(
             json.dumps({"commit":head,"target":args.target,"godot":RELEASE,"status":"preview"}, indent=2)+"\n",
             encoding="utf-8",
@@ -207,6 +213,7 @@ def main():
             "- Linux：執行 ./play-genesismap.sh。\n\n"
             "不需要 Rust、Python、另裝 Godot 或伺服器。這是 Actions 測試包，不是正式簽署發行。"
             "請從對應的 GitHub Actions Run 下載並核對外部 SHA-256 檔。\n\n"
+            "AI 查修請看 mcp/DEBUG-MCP.md：設定啟用並配對，未啟用不開服務。使用 MCP 才需要 Python 3.9+。\n\n"
             "想先學操作，按「開始練習」；也可隨時從「更多 → 教學」開啟。"
             "練習不改動原世界或存檔。預設用離線規則，不需要模型 API Key。\n\n"
             "## Windows 自架模型\n\n"
@@ -290,6 +297,9 @@ def main():
                "GENESIS_ARTICULATED_RESIDENTS_UI_OK", "GENESIS_NATIVE_DISPLAY_UI_OK",
                "GENESIS_FULLSCREEN_TYPOGRAPHY_UI_OK", "GENESIS_RESIDENTIAL_EXPANSION_UI_OK",
                "GENESIS_MODE_CONTINUITY_UI_OK", "GENESIS_BUILDING_SCALE_UI_OK", "GENESIS_TAILNET_PROFILE_UI_OK"])
+        exercise_mcp(str(engine_location(unpacked,host)),render=args.mcp_render,
+                     shot=output/"mcp-viewport.png" if args.mcp_render else None,
+                     project=unpacked/"game",bridge=unpacked/"mcp/genesismap_mcp.py")
         (output / (artifact.name + ".sha256")).write_text(
             f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii"
         )

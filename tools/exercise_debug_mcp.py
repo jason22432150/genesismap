@@ -1,0 +1,150 @@
+"""Real stdio client -> loopback bridge -> Godot scene + Rust. No external model."""
+import argparse
+import base64
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def wait_file(p, game):
+    limit = time.monotonic()+45
+    while time.monotonic()<limit:
+        if p.is_file(): return p.read_text()
+        if game.poll() is not None: raise RuntimeError("Game exited")
+        time.sleep(.03)
+    raise TimeoutError(p.name)
+
+
+def exercise(godot, render=False, shot=None, project=None, bridge=None):
+    with tempfile.TemporaryDirectory() as d:
+        temp = Path(d)
+        env = os.environ.copy()
+        for name in ("HOME","XDG_DATA_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME","APPDATA","LOCALAPPDATA","GENESIS_TEST_FIXTURE"):
+            env[name] = str(temp)
+        env["GODOT_AUDIO_DRIVER"]="Dummy"
+        with (temp/"native.log").open("w+") as log:
+            game = subprocess.Popen([godot,"--path",str(project or ROOT/"client"),"--rendering-method","gl_compatibility",
+                                     *(["--headless"] if not render else []),"--script",str(ROOT/"tools/debug_mcp_fixture.gd")],
+                                    env=env,stdout=log,stderr=log)
+            client = None
+            seq = 0
+            try:
+                pair=wait_file(temp/"pair", game)
+                port,token=pair.split(":")
+                def raw(obj):
+                    with socket.create_connection(("127.0.0.1",int(port)),timeout=5) as conn:
+                        conn.settimeout(10)
+                        conn.sendall(json.dumps(obj).encode()+b"\n")
+                        return json.loads(conn.makefile("rb").readline())
+                assert not raw({"token":"0"*64,"tool":"state","arguments":{}})["ok"]
+                client=subprocess.Popen([sys.executable,str(bridge or ROOT/"tools/genesismap_mcp.py")],env=dict(env,GENESIS_MCP_PAIR=pair),
+                                        stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8")
+                counter=0
+                def rpc(method,params):
+                    nonlocal counter
+                    counter+=1
+                    client.stdin.write(json.dumps(dict(jsonrpc="2.0",id=counter,method=method,params=params))+"\n");client.stdin.flush()
+                    r=json.loads(client.stdout.readline());assert r["id"]==counter and "result" in r,r
+                    return r["result"]
+                def action(tool, expect=True, **args):
+                    r=rpc("tools/call",{"name":tool,"arguments":args})
+                    assert not r.get("isError") if expect else r.get("isError"), (tool,args,r)
+                    if not expect: return r["content"][0]["text"]
+                    if tool=="screenshot":return r["content"][0]["data"]
+                    return json.loads(r["content"][0]["text"])
+                def human(cmd):
+                    nonlocal seq
+                    p=temp/("cmd-"+str(seq))
+                    src=temp/"cmd.new";src.write_text(cmd);src.replace(p)
+                    wait_file(temp/("ack-"+str(seq)),game)
+                    seq+=1
+                def button(id):return action("invoke",id=id)
+                def edit(id,value):return action("set",id=id,value=value)
+                def decision(r,cmd):
+                    tid=r["ticket"];assert r["status"]=="pending"
+                    assert action("approval_status",ticket=tid)["status"]=="pending"
+                    human(cmd)
+                    return action("approval_status",ticket=tid)
+                rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"game-test","version":"1"}})
+                client.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');client.stdin.flush()
+                assert len(rpc("tools/list",{})["tools"])==11
+                rows=action("inventory")
+                ids=[x["id"] for x in rows]
+                assert len(ids)==len(set(ids)) and len(ids)>100
+                assert not [x["id"] for x in rows if not x["available"] and x["type"]!="human_only"], [x["id"] for x in rows if not x["available"]]
+                assert action("state")["paused"]
+                action("get",False,id="AICredential");action("invoke",False,id="DebugMcpPair")
+                action("invoke",False,id="os.execute");action("set",False,id="Mode",value=True)
+                edit("Mode",1);button("TabMap");edit("Tool",2);edit("Terrain",1)
+                action("map",action="edit",x=4,y=3)
+                assert action("map",action="focus",x=4,y=3)["terrain"]==1
+                action("map",False,action="select",x=4,y=3)
+                edit("Tool",0);assert action("map",action="select",x=4,y=3)["state"]["selection"]==[4,3]
+                action("map",False,action="edit",x=-1,y=0)
+                edit("Mode",2)
+                r=action("map",action="spawn",x=4,y=3,species="Human")
+                assert r["state"]["residents"]>=1
+                t=action("state")["tick"];button("Step");assert action("state")["tick"]==t+1
+                edit("Speed",2);assert action("state")["speed"]==4
+                assert action("diagnostics",kind="resident",resident_id=1)["id"]==1
+                assert isinstance(action("diagnostics",kind="events"),list)
+                button("TabMore");button("MoreSave")
+                assert not action("save_slots")["manual"]["exists"]
+                r=button("Save");action("invoke",False,id="Step")
+                assert decision(r,"decline")["status"]=="declined"
+                assert not action("save_slots")["manual"]["exists"]
+                assert decision(button("Save"),"allow")["status"]=="dispatched"
+                assert action("save_slots")["manual"]["exists"]
+                saved_tick=action("state")["tick"];button("Step")
+                assert decision(button("Load"),"allow")["status"]=="dispatched"
+                assert action("state")["tick"]==saved_tick
+                button("MoreWorld");edit("Seed","43");edit("WorldWidth",32);edit("WorldHeight",32)
+                r=button("Generate");human("change_seed");assert decision(r,"allow")["status"]=="stale"
+                edit("Seed","43");assert decision(button("Generate"),"allow")["status"]=="dispatched"
+                assert action("state")["seed"]=="43" and action("state")["width"]==32
+                assert decision(action("backup",action="create"),"allow")["status"]=="dispatched"
+                assert action("save_slots")["debug_backup"]["exists"]
+                button("Step");assert decision(action("backup",action="restore"),"allow")["outcome"]["ok"]
+                assert action("state")["tick"]==0
+                button("MoreAI");edit("AIToggle",True);edit("AIProfileID","debug");edit("AIModel","offline-fixture")
+                action("set",False,id="AIEndpoint",value="https://user:secret@example.org/v1/chat/completions")
+                edit("AIEndpoint","http://127.0.0.1:1/v1/chat/completions");edit("AIRequiresKey",False)
+                assert decision(button("AIProfileSave"),"allow")["status"]=="dispatched"
+                status=action("diagnostics",kind="ai")
+                assert any(p["id"]=="debug" and p["requests"]==0 for p in status["profiles"]),status
+                action("screenshot",False);edit("AIToggle",False);button("MoreWorld")
+                assert decision(button("TribalDemo"),"allow")["status"]=="dispatched"
+                button("MoreAI");edit("AIToggle",True);edit("AIActorType",0);edit("AIActor",0)
+                edit("AIAgentProfile",1);edit("AIPeriod",60);edit("AIBudget",1)
+                assert decision(button("AIAssign"),"allow")["status"]=="dispatched"
+                assert any(x["external"] and x["attempt_budget"]==1 for x in action("diagnostics",kind="ai")["agents"])
+                for ident in ["AITrigger","Step","RunPause"]:
+                    assert decision(button(ident),"decline")["status"]=="declined"
+                assert all(p["requests"]==0 for p in action("diagnostics",kind="ai")["profiles"])
+                action("screenshot",False);edit("AIToggle",False);button("TabObserve")
+                assert all(token not in json.dumps(v) for v in (rows,status,action("diagnostics",kind="audit")))
+                if render:
+                    png=base64.b64decode(action("screenshot"),validate=True)
+                    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+                    if shot: Path(shot).write_bytes(png)
+                else: action("screenshot",False)
+                human("off");action("state",False);human("on");assert (temp/"pair").read_text()!=pair;action("state",False)
+                human("end");assert game.wait(timeout=15)==0
+                print("GENESIS_MCP_E2E_OK registered=%d rendered=%s"%(len(rows),render))
+            finally:
+                if client is not None: client.kill();client.wait()
+                if game.poll() is None: game.kill();game.wait()
+                log.seek(0);output=log.read()
+                if "SCRIPT ERROR:" in output or "Parse Error:" in output: raise RuntimeError(output[-6000:])
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser();p.add_argument("--godot",required=True);p.add_argument("--render",action="store_true");p.add_argument("--shot");args=p.parse_args()
+    exercise(args.godot,args.render,args.shot)

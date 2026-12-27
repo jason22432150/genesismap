@@ -72,6 +72,8 @@ const ADD_RESIDENT_MENU := 900
 const MAP_POPULATION_LIMIT := 1000
 const INSPECTOR_INSET := 280.0
 
+var debug_mcp
+var debug_world_generation := 0
 var world: Object
 var tutorial_panel: TutorialPanel
 var tutorial_active := false
@@ -244,6 +246,9 @@ func _ready() -> void:
 	display_settings.changed.connect(_sync_resolution_ui)
 	display_settings.changed.connect(_sync_window_density)
 	add_child(display_settings)
+	debug_mcp = preload("res://debug_mcp_server.gd").new()
+	add_child(debug_mcp)
+	debug_mcp.setup(self)
 	_make_layout()
 	_sync_window_density()
 	message = _tr("第一次玩？到「更多 → 教學」練習，或點地圖開始探索。",
@@ -943,13 +948,13 @@ func _build_sidebar() -> void:
 	history.add_child(_button(_tr("重做", "Redo"), _redo, "Redo"))
 	var nav := _row(map_pane)
 	camera_nav = nav
-	for pair in [["←", Vector2i.LEFT], ["↑", Vector2i.UP], ["↓", Vector2i.DOWN], ["→", Vector2i.RIGHT]]:
-		nav.add_child(_button(pair[0], _pan.bind(pair[1])))
+	for pair in [["←", Vector2i.LEFT,"PanLeft"], ["↑", Vector2i.UP,"PanUp"], ["↓", Vector2i.DOWN,"PanDown"], ["→", Vector2i.RIGHT,"PanRight"]]:
+		nav.add_child(_button(pair[0], _pan.bind(pair[1]),pair[2]))
 	var lens := _row(map_pane)
 	camera_lens = lens
 	lens.add_child(_button(_tr("轉向", "Rotate"), _rotate, "Rotate"))
-	lens.add_child(_button("−", _detail_zoom.bind(2.0)))
-	lens.add_child(_button("+", _detail_zoom.bind(-2.0)))
+	lens.add_child(_button("−", _detail_zoom.bind(2.0),"ZoomOut"))
+	lens.add_child(_button("+", _detail_zoom.bind(-2.0),"ZoomIn"))
 	var grid := CheckButton.new()
 	grid.name = "Grid"
 	grid.text = _tr("格線", "Grid")
@@ -1086,6 +1091,7 @@ func _build_sidebar() -> void:
 		_restore_display_resolution, "DisplayResolutionReset"))
 	_panel_hint(settings, _tr("字級與解析度各自調整，不會更動遊戲存檔。",
 		"Text size and resolution are independent of your saved game."))
+	debug_mcp.mount(settings)
 	_apply_hud_text_size()
 	_sync_resolution_ui()
 	_show_more_tab(active_more)
@@ -1490,6 +1496,7 @@ func _demo_playback_message(zh: String, en: String) -> String:
 	return _tr(zh, en)
 
 func _after_world_change() -> void:
+	debug_world_generation += 1
 	_close_tile_context()
 	world_atlas.set_resident_ai_activity({}, false)
 	# Replacing/loading simulation data retains the native session role. Only

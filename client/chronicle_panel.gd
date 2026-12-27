@@ -62,6 +62,7 @@ func setup(owner: Control) -> void:
 		pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		panes[key] = pane
 	model_only = CheckButton.new()
+	model_only.name = "ChronicleModelsOnly"
 	model_only.text = _tr("僅顯示 AI 模型事件","Only model outcomes")
 	model_only.toggled.connect(func(_value: bool): render())
 	panes.history.add_child(model_only)

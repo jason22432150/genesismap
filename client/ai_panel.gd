@@ -131,6 +131,7 @@ func setup(owner_app: Control) -> void:
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	settings_box.add_child(note)
 	pause_on_failure = CheckButton.new()
+	pause_on_failure.name = "AIPauseOnFailure"
 	pause_on_failure.text = app._tr("失敗時暫停此模型代理", "Pause this model agent on failure")
 	pause_on_failure.tooltip_text = app._tr("未勾選時回到傳統規則；不會停止世界模擬。", "Unchecked: fall back to traditional rules. This does not pause the world.")
 	settings_box.add_child(pause_on_failure)
