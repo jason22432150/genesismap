@@ -14,13 +14,22 @@ const ORDER := ["auto", "p1080", "p1440", "p2160", "native"]
 # Leave room for title bar and resizing borders. Native fullscreen covers the
 # exact screen only when explicitly selected or a fixed preset matches it.
 const WINDOW_MARGIN := Vector2i(32, 80)
+# Minimum used only for the initial default; explicit manual dimensions
+# may still be smaller. A small screen's safe bounds always take priority.
+const DEFAULT_WINDOW_MINIMUM := Vector2i(720,600)
 const WATCH_INTERVAL := 0.25
 const SETTLE_MS := 2400
+const STARTUP_SETTLE_MS := 900
+const MANUAL_SETTLE_MS := 500
 
 var preferences_override := "" # Test only; set before adding to the scene.
 var selected_id := "auto"
 var _window: Window
-var _auto_size := Vector2i.ZERO
+var _auto_size := Vector2i.ZERO # Last windowed size for this launch.
+var _saved_auto_size := Vector2i.ZERO # Only explicit/manual stable resize.
+var _manual_candidate := Vector2i.ZERO
+var _manual_since := 0
+var _observe_auto_after := 0
 var _auto_mode := Window.MODE_WINDOWED
 var _pending: Dictionary = {}
 var _monitor_seen: Array = []
@@ -38,11 +47,34 @@ func _ready() -> void:
 		set_process(false)
 		return
 	var prefs := ConfigFile.new()
+	var id: String="auto"
 	if prefs.load(_path()) == OK:
-		var id: Variant = prefs.get_value("display", "preset", "auto")
-		if typeof(id) == TYPE_STRING and id != "auto":
-			# _ready still runs during the root's layout; request the resize on the next turn.
-			_restore_preference.call_deferred(id)
+		var preset: Variant=prefs.get_value("display","preset","auto")
+		if typeof(preset)==TYPE_STRING: id=preset
+		var width: Variant=prefs.get_value("display","auto_width",0)
+		var height: Variant=prefs.get_value("display","auto_height",0)
+		# Validate before constructing Vector2i; external settings cannot
+		# request an unbounded or overflowing native window.
+		if typeof(width)==TYPE_INT and typeof(height)==TYPE_INT and width>=1 and width<=16384 and height>=1 and height<=16384:
+			_saved_auto_size=Vector2i(width,height)
+	var monitor:=_monitor()
+	if not monitor.is_empty():
+		var work:=_usable_or_screen(monitor)
+		_auto_size=_saved_auto_size if _saved_auto_size!=Vector2i.ZERO else default_window_size(work.size)
+	_auto_mode=Window.MODE_WINDOWED
+	_observe_auto_after=Time.get_ticks_msec()+STARTUP_SETTLE_MS
+	# Preserve the selected preset if available; otherwise use the saved
+	# manual/half-screen size. Defer until Godot creates the native window.
+	if id!="auto": _restore_preference.call_deferred(id)
+	else: _restore_auto.call_deferred()
+
+static func default_window_size(work: Vector2i) -> Vector2i:
+	var maximum:=Vector2i(maxi(1,work.x-WINDOW_MARGIN.x),maxi(1,work.y-WINDOW_MARGIN.y))
+	return (work/2).max(DEFAULT_WINDOW_MINIMUM).min(maximum)
+
+static func _usable_or_screen(monitor: Dictionary) -> Rect2i:
+	var work: Rect2i=monitor.work
+	return monitor.area if not work.has_area() else work
 
 func desktop_available() -> bool:
 	return is_instance_valid(_window) and DisplayServer.get_name() != "headless" and DisplayServer.get_screen_count() > 0
@@ -107,6 +139,10 @@ func apply(id: String) -> bool:
 		return false
 	if selected_id == "auto" and _pending.is_empty():
 		_remember_auto()
+		# Keep a manual resize already observed before switching presets.
+		if _manual_candidate!=Vector2i.ZERO and _window.mode==Window.MODE_WINDOWED and _manual_candidate==actual_size():
+			_saved_auto_size=_manual_candidate
+		_manual_candidate=Vector2i.ZERO
 	_note = ""
 	if id == "auto":
 		var needs_restore := selected_id != "auto"
@@ -143,19 +179,38 @@ func _process(delta: float) -> void:
 				selected_id = "auto"
 				_note = "manual"
 				_remember_auto()
+				if _window.mode==Window.MODE_WINDOWED: _saved_auto_size=actual_size()
+				_manual_candidate=Vector2i.ZERO
 				_save_pref("auto")
 				changed.emit()
 	elif _pending.is_empty() and selected_id == "auto" and not _restoring:
-		_remember_auto()
+		_observe_auto_resize(monitor_changed)
 	var status := status_text()
 	if monitor_changed or status != _previous_status:
 		_previous_status = status
 		changed.emit()
 
+func _observe_auto_resize(monitor_changed: bool) -> void:
+	var previous:=_auto_size
+	_remember_auto()
+	var now:=Time.get_ticks_msec()
+	if _window.mode!=Window.MODE_WINDOWED or monitor_changed or now<_observe_auto_after:
+		_manual_candidate=Vector2i.ZERO
+		return
+	if _auto_size!=previous:
+		_manual_candidate=_auto_size
+		_manual_since=now
+	elif _manual_candidate!=Vector2i.ZERO and _manual_candidate==_auto_size and now-_manual_since>=MANUAL_SETTLE_MS:
+		_saved_auto_size=_manual_candidate
+		_manual_candidate=Vector2i.ZERO
+		_save_pref("auto")
+
 func _restore_preference(id: String) -> void:
 	if _pending.is_empty() and selected_id == "auto":
 		if id in ORDER and not _plan(id, _monitor()).is_empty():
-			apply(id)
+			# Do not replace the resolved initial Auto dimensions with the
+			# engine's transient startup size before applying a saved preset.
+			_begin_apply(id,_plan(id,_monitor()))
 		else:
 			# Do not permanently clear an otherwise valid choice just because the
 			# current launch is on a temporarily smaller or disconnected screen.
@@ -247,7 +302,9 @@ func _restore_auto() -> void:
 		return
 	_restore_token += 1
 	_restoring = true
-	var desired := _auto_size if _auto_size.x > 0 and _auto_size.y > 0 else Vector2i(1120, 720)
+	_manual_candidate=Vector2i.ZERO
+	_observe_auto_after=Time.get_ticks_msec()+STARTUP_SETTLE_MS
+	var desired := _auto_size if _auto_size.x > 0 and _auto_size.y > 0 else default_window_size(_usable_or_screen(monitor).size)
 	_window.mode = Window.MODE_WINDOWED
 	if _window.mode == Window.MODE_WINDOWED:
 		_center_auto(desired, monitor)
@@ -258,11 +315,10 @@ func _restore_auto() -> void:
 func _center_auto(desired: Vector2i, monitor: Dictionary) -> void:
 	# An unknown compositor work area cannot authorize an exact-size preset;
 	# for a fallback window, the whole screen is still a safe upper bound.
-	var work: Rect2i = monitor.work
-	if work.size.x <= 0 or work.size.y <= 0:
-		work = monitor.area
+	var work:=_usable_or_screen(monitor)
 	var maximum := Vector2i(maxi(1, work.size.x - WINDOW_MARGIN.x), maxi(1, work.size.y - WINDOW_MARGIN.y))
 	_center(Vector2i(mini(desired.x, maximum.x), mini(desired.y, maximum.y)), work)
+	_observe_auto_after=Time.get_ticks_msec()+STARTUP_SETTLE_MS
 
 func _finish_restore_auto(token: int, desired: Vector2i) -> void:
 	# The macOS fullscreen animation may report its previous mode for a while.
@@ -341,6 +397,9 @@ func _path() -> String:
 func _save_pref(id: String) -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("display", "preset", id)
+	if _saved_auto_size!=Vector2i.ZERO:
+		cfg.set_value("display","auto_width",_saved_auto_size.x)
+		cfg.set_value("display","auto_height",_saved_auto_size.y)
 	var target := ProjectSettings.globalize_path(_path())
 	# The file is independent of world, interface and tutorial preferences.
 	# A per-process temporary file avoids collisions between game instances.

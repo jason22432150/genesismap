@@ -4,6 +4,7 @@ var app: Control
 var journal: Control
 var failures: Array[String]=[]
 var sample_count := 0
+var default_22 := false
 const ALIAS := "local-model-xxxxxxxxxxxxxxxxxxxx"
 
 func _initialize() -> void: call_deferred("_run")
@@ -38,7 +39,29 @@ func verify(label: String) -> void:
 		var bar: VScrollBar=header.get_v_scroll_bar()
 		check(bar.max_value-bar.page+2>=maxf(0,summary.size.y-header.size.y),label+" hidden summary content cannot be scrolled")
 		if label=="detached wide": check(bar.max_value>bar.page,"short detached summary should become scrollable")
-		else: check(bar.max_value<=bar.page+2,label+" normal header should not need a scrollbar")
+		elif not default_22: check(bar.max_value<=bar.page+2,label+" normal header should not need a scrollbar")
+		else:
+			# Keep the original standard-size assertion above. At the new
+			# larger default, independently assess whether full summary and
+			# one complete season physically fit without the scrollbar.
+			var row_height:=maxf(60.0,journal.rows.get_child(0).size.y)
+			var gaps:=float(journal._body.get_theme_constant("separation"))*3.0
+			var room: float=journal._body.size.y-journal._top.size.y-journal._filters.size.y-gaps-row_height
+			var unscrolled_text:=TextParagraph.new()
+			unscrolled_text.width=header.size.x
+			unscrolled_text.break_flags=TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
+			unscrolled_text.add_string(summary.text,summary.get_theme_font("font"),summary.get_theme_font_size("font_size"))
+			var full_height:=unscrolled_text.get_size().y+maxi(0,unscrolled_text.get_line_count()-1)*summary.get_theme_constant("line_spacing")
+			if bar.max_value>bar.page+2:
+				check(room+2<full_height,label+" scrollbar appeared despite space for complete summary "+str([room,full_height]))
+				var prior: int=journal.scroll.scroll_vertical
+				header.scroll_vertical=roundi(bar.max_value-bar.page)
+				await settle()
+				check(header.scroll_vertical>0 and summary.get_global_rect().end.y<=header.get_global_rect().end.y+2,label+" clipped summary not reachable")
+				check(journal.scroll.scroll_vertical==prior,label+" header scrolling moved history")
+				header.scroll_vertical=0
+				await settle()
+			else: check(summary.size.y<=header.size.y+2,label+" normal header text clipped")
 	else:
 		check(journal.get_global_rect().grow(1).encloses(summary.get_global_rect()),label+" summary exceeds journal")
 	check(journal.filtered_rounds.size()==12,label+" lost native seasons")
@@ -57,6 +80,13 @@ func verify(label: String) -> void:
 func _run() -> void:
 	app=load("res://main.tscn").instantiate()
 	root.add_child(app)
+	default_22=OS.get_cmdline_user_args().has("--default22")
+	if default_22:
+		app._reset_hud_typography()
+		check(app.hud_font_size==22 and not app.hud_large_text,"new default font baseline")
+	else:
+		app._set_hud_text_size_policy("standard")
+		check(app.hud_font_size==0,"standard font baseline")
 	await settle()
 	app.tutorial_panel.hide()
 	app._set_paused(true)
@@ -96,6 +126,7 @@ func _run() -> void:
 					check(geometry()==before,"status update changed map geometry")
 					if not large and zh and DisplayServer.get_name()!="headless":
 						var shots:=OS.get_cmdline_user_args()
+						if shots.has("--default22"): shots.remove_at(shots.find("--default22"))
 						var path: String = shots[0] if dims==Vector2i(1920,1080) and wide and shots.size()>=1 else (shots[1] if dims==Vector2i(1120,720) and not wide and shots.size()>=2 else "")
 						if not path.is_empty():
 							await RenderingServer.frame_post_draw
@@ -127,5 +158,5 @@ func _run() -> void:
 		await verify("redocked")
 	for why in failures: print("JOURNAL_READABILITY_FAIL ",why)
 	print("JOURNAL_ROWS_MEASURED ",sample_count)
-	if failures.is_empty(): print("GENESIS_JOURNAL_READABILITY_OK")
+	if failures.is_empty(): print("GENESIS_JOURNAL_DEFAULT22_READABILITY_OK" if default_22 else "GENESIS_JOURNAL_READABILITY_OK")
 	quit(0 if failures.is_empty() else 1)

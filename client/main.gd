@@ -58,6 +58,7 @@ const SettingsCenter = preload("res://settings_center.gd")
 const HUD_PREFERENCES := "user://interface-preferences.cfg"
 const HUD_TEXT_POLICIES := ["auto", "compact", "standard"]
 const HUD_COMPACT_TEXT := 0.875
+const HUD_DEFAULT_FONT_SIZE := 22
 const HUD_KEYS := ["observe", "map", "residents", "build", "tribes", "more", "settings"]
 const TUTORIAL_PREFERENCES := "user://tutorial-preferences.cfg"
 const EDGE := AtlasView.EDGE
@@ -145,7 +146,7 @@ var selection_card: SelectionCard
 var hud_large_text := false
 var hud_text_size_policy := "auto"
 var hud_font_family := ""
-var hud_font_size := 0 # 0 keeps the previously supported compact/standard policy.
+var hud_font_size := HUD_DEFAULT_FONT_SIZE # 0 retains the chosen compact/standard policy.
 var hud_font_family_select: OptionButton
 var hud_font_size_select: OptionButton
 var hud_font_preview: Label
@@ -658,7 +659,7 @@ func _read_hud_preferences() -> void:
 	hud_large_text = false
 	hud_text_size_policy = "auto"
 	hud_font_family = ""
-	hud_font_size = 0
+	hud_font_size = HUD_DEFAULT_FONT_SIZE
 	var config := ConfigFile.new()
 	if config.load(_hud_path()) == OK:
 		var large: Variant = config.get_value("interface", "large_text", false)
@@ -669,9 +670,13 @@ func _read_hud_preferences() -> void:
 		var family: Variant = config.get_value("interface","font_family","")
 		if typeof(family)==TYPE_STRING and HudShell.font_family_available(family):
 			hud_font_family=family
-		var requested_size: Variant = config.get_value("interface","font_size",0)
+		var requested_size: Variant = config.get_value("interface","font_size",-1)
 		if typeof(requested_size)==TYPE_INT and (requested_size==0 or requested_size in range(12,23)):
 			hud_font_size=requested_size
+		elif (config.has_section_key("interface","text_size") and typeof(policy)==TYPE_STRING and policy in HUD_TEXT_POLICIES) or (config.has_section_key("interface","large_text") and typeof(large)==TYPE_BOOL):
+			# Old releases wrote an explicit policy/large-text preference but
+			# not a numeric size. Retain that user's existing typography.
+			hud_font_size=0
 	HudShell.set_font_family(hud_font_family)
 
 func _save_hud_preferences() -> void:
@@ -698,8 +703,10 @@ func _set_hud_text_size(enabled: bool) -> void:
 func _set_hud_text_size_policy(id: String) -> bool:
 	if id not in HUD_TEXT_POLICIES:
 		return false
-	if hud_text_size_policy != id:
+	if hud_text_size_policy != id or hud_font_size!=0:
+		# Explicitly choosing a preset switches out of custom-size mode.
 		hud_text_size_policy = id
+		hud_font_size=0
 		if not is_equal_approx(_applied_hud_font_scale, _hud_text_scale()):
 			_apply_hud_text_size()
 		_save_hud_preferences()
@@ -720,7 +727,7 @@ func _set_hud_font_size(requested_size: int) -> void:
 
 func _reset_hud_typography() -> void:
 	hud_font_family=""
-	hud_font_size=0
+	hud_font_size=HUD_DEFAULT_FONT_SIZE
 	hud_large_text=false
 	hud_text_size_policy="auto"
 	HudShell.set_font_family("")

@@ -187,6 +187,7 @@ def main():
             for var in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA"):
                 env[var] = str(tmp)
             env["GENESIS_WINDOW_TYPOGRAPHY_PROFILE"] = str(tmp)
+            env["GENESIS_STARTUP_PROFILE"] = str(tmp)
         base = [engine, "--path", str(CLIENT)]
         subprocess.run(base + ["--headless", "--editor", "--import"], env=env, check=True, timeout=120)
         if not args.smoke:
@@ -247,6 +248,9 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "unlimited_ui_probe.gd")], "GENESIS_LOCAL_UNLIMITED_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "valley_journal_probe.gd")], "GENESIS_VALLEY_JOURNAL_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "journal_readability_probe.gd")], "GENESIS_JOURNAL_READABILITY_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "journal_readability_probe.gd"), "--", "--default22"], "GENESIS_JOURNAL_DEFAULT22_READABILITY_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "default_display_probe.gd"), "--", "fresh"], "GENESIS_STARTUP_DEFAULTS_OK fresh")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "default_display_probe.gd"), "--", "legacy"], "GENESIS_STARTUP_DEFAULTS_OK legacy")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "window_typography_probe.gd")], "GENESIS_WINDOW_TYPOGRAPHY_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "world_atmosphere_probe.gd")], "GENESIS_WORLD_ATMOSPHERE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "world_atmosphere_integration_probe.gd")], "GENESIS_WORLD_ATMOSPHERE_INTEGRATION_OK")

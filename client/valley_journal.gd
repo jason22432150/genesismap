@@ -147,7 +147,10 @@ func _layout_summary() -> void:
 	var empty_height := _empty.get_combined_minimum_size().y if _empty.visible else 0.0
 	var gaps := float(_body.get_theme_constant("separation")) * (4 if _empty.visible else 3)
 	var available := _body.size.y - _top.size.y - _filters.size.y - empty_height - gaps - row_height
-	var wanted := minf(summary.get_combined_minimum_size().y, maxf(44.0, available))
+	# Prefer one full season over a fixed header viewport when large
+	# text and a very short window leave less than 44px. The header
+	# text remains scrollable and its tooltip remains complete.
+	var wanted := minf(summary.get_combined_minimum_size().y, maxf(16.0, available))
 	if absf(_summary_scroll.custom_minimum_size.y - wanted) > 0.5:
 		_summary_scroll.custom_minimum_size.y = wanted
 

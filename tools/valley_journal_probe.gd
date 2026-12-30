@@ -61,6 +61,9 @@ func complete_visible_rows() -> int:
 func _run() -> void:
 	app = load("res://main.tscn").instantiate()
 	root.add_child(app)
+	# Keep this density regression at its original standard-size baseline.
+	# The startup and readability probes separately test the new 22px default.
+	app._set_hud_text_size_policy("standard")
 	await settle()
 	app.tutorial_panel.hide()
 	app._set_paused(true)
