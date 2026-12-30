@@ -81,7 +81,8 @@ class PreviewArchiveTests(unittest.TestCase):
             *(f"ValleyJournalRow{i}" for i in range(12)),
         }
         self.assertTrue(required_human.issubset(native["PROTECTED"]), "human-only safety floor changed")
-        self.assertGreaterEqual(len(seen), 200, "stable inventory lost existing controls")
+        self.assertTrue({"HudCollapse", "HudExpand", "ValleyJournalMapToggle"}.issubset(native["BUTTONS"]), "three-pane navigation floor changed")
+        self.assertGreaterEqual(len(seen), 203, "stable inventory lost existing controls")
 
     def test_packs_consolidated_ai_guide_and_complete_mcp_inventory(self):
         from package_preview import ROOT, copy_mcp_payload
@@ -96,6 +97,8 @@ class PreviewArchiveTests(unittest.TestCase):
             # source-only list or a guide from a different branch.
             self.assertEqual(guide_file.read_bytes(), (ROOT / "docs" / "AI-GUIDE.md").read_bytes())
             self.assertEqual(registry_file.read_bytes(), (ROOT / "client" / "debug_mcp_controls.gd").read_bytes())
+            for runtime in ("hud_rail.gd", "hud_rail.gd.uid", "observation_layout.gd", "observation_layout.gd.uid"):
+                self.assertEqual((game / runtime).read_bytes(), (ROOT / "client" / runtime).read_bytes())
             guide = guide_file.read_text(encoding="utf-8")
             registry = registry_file.read_text(encoding="utf-8")
             self.assertIn('name="debug-mcp"', guide)
@@ -116,7 +119,7 @@ class PreviewArchiveTests(unittest.TestCase):
         # promoted to an executable button. Independent security floor rejects.
         changed_registry = registry.replace('const BUTTONS := "', 'const BUTTONS := "AIUnlimitedLocal ', 1)
         changed_registry = changed_registry.replace(" AIUnlimitedLocal WizardUnlimitedLocal", " WizardUnlimitedLocal", 1)
-        changed_guide = guide.replace("### BUTTONS (93)\n\n", "### BUTTONS (94)\n\n`AIUnlimitedLocal`, ", 1)
+        changed_guide = re.sub(r"### BUTTONS \((\d+)\)\n\n", lambda m: f"### BUTTONS ({int(m.group(1))+1})\n\n`AIUnlimitedLocal`, ", guide, count=1)
         changed_guide = changed_guide.replace("### PROTECTED (46)", "### PROTECTED (45)", 1)
         changed_guide = changed_guide.replace("`AIUnlimitedLocal`, `WizardUnlimitedLocal`", "`WizardUnlimitedLocal`", 1)
         with self.assertRaisesRegex(AssertionError, "human-only safety floor changed"):

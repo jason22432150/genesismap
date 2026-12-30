@@ -17,6 +17,8 @@ const BattleVisualSmoke = preload("res://battle_visual_smoke.gd")
 const ChronicleSmoke = preload("res://chronicle_smoke.gd")
 const ValleyPanel = preload("res://valley_panel.gd")
 const ValleyJournal = preload("res://valley_journal.gd")
+const ObservationLayout = preload("res://observation_layout.gd")
+const HudRail = preload("res://hud_rail.gd")
 const TribePanel = preload("res://tribe_panel.gd")
 const Footprints = preload("res://building_footprints.gd")
 const ObjectLayer = preload("res://object_layer.gd")
@@ -109,6 +111,16 @@ var active_section := "observe"
 var hud_scroll: ScrollContainer
 var hud_top: HBoxContainer
 var hud_panel: PanelContainer
+var hud_heading: HBoxContainer
+var hud_title: Label
+var hud_collapse: Button
+var hud_expand: HudRail
+var hud_collapsed := false
+var _sidebar_scroll := Vector2i.ZERO
+var _sidebar_focus: WeakRef
+var _sidebar_revision := 0
+var observation_layout: ObservationLayout
+var journal_map_toggle: Button
 var hud_settings: Button
 var display_settings: DisplaySettings
 var display_density_applied := 1.0
@@ -363,10 +375,20 @@ func _make_layout() -> void:
 	hud_panel.add_theme_stylebox_override("panel", HudShell.panel_style())
 	body.add_child(hud_panel)
 	var side_stack := _column(hud_panel)
-	var heading := _label(_tr("控制面板", "Control panel"), 21)
-	heading.name = "HudHeading"
-	heading.theme_type_variation = "HudHeading"
-	side_stack.add_child(heading)
+	hud_heading = _row(side_stack)
+	hud_title = _label(_tr("控制面板", "Control panel"), 21)
+	hud_title.name = "HudHeading"
+	hud_title.theme_type_variation = "HudHeading"
+	hud_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hud_heading.add_child(hud_title)
+	hud_collapse = _button("‹", func(): _set_hud_collapsed(true), "HudCollapse")
+	hud_heading.add_child(hud_collapse)
+	hud_expand = HudRail.new()
+	side_stack.add_child(hud_expand)
+	hud_expand.setup()
+	hud_expand.pressed.connect(func(): _set_hud_collapsed(false))
+	get_viewport().gui_focus_changed.connect(_track_sidebar_focus)
+	hud_expand.hide()
 	welcome_host = _column(side_stack)
 	welcome_host.name = "WelcomeDock"
 	hud_navigation = HudShell.new()
@@ -389,11 +411,16 @@ func _make_layout() -> void:
 	sidebar = _column(hud_scroll)
 	sidebar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
+	observation_layout = ObservationLayout.new()
+	body.add_child(observation_layout)
 	var stage := VBoxContainer.new()
 	map_stage = stage
 	stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	stage.add_theme_constant_override("separation", 6)
-	body.add_child(stage)
+	observation_layout.add_child(stage)
+	var journal_host := Control.new()
+	journal_host.name = "ValleyJournalHost"
+	observation_layout.setup(stage, journal_host)
 	var map_toolbar := PanelContainer.new()
 	map_toolbar.add_theme_stylebox_override("panel", HudShell.panel_style("toolbar"))
 	stage.add_child(map_toolbar)
@@ -413,6 +440,9 @@ func _make_layout() -> void:
 	var wizard_entry := _button(_tr("開始 AI 世界", "Start AI World"), func(): ai_world_wizard.open(), "StartAIWorld")
 	HudShell.style_button(wizard_entry, "selected")
 	header_row.add_child(wizard_entry)
+	journal_map_toggle = _button(_tr("手札", "Journal"), func(): valley_journal.toggle(), "ValleyJournalMapToggle")
+	header_row.add_child(journal_map_toggle)
+	journal_map_toggle.hide()
 	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -477,8 +507,11 @@ func _make_layout() -> void:
 	object_focus_button = selection_card.focus_button
 	HudShell.style_button(object_focus_button, "primary")
 	valley_journal = ValleyJournal.new()
-	map_stack.add_child(valley_journal)
+	journal_host.add_child(valley_journal)
 	valley_journal.setup(self)
+	valley_journal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	valley_journal.visibility_changed.connect(_sync_observation_layout)
+	observation_layout.custom_split_selected.connect(func(): valley_journal.set_wide(false))
 
 	var footer := PanelContainer.new()
 	footer.add_theme_stylebox_override("panel", HudShell.panel_style("status"))
@@ -497,6 +530,7 @@ func _make_layout() -> void:
 	chronicle_panel = ChroniclePanel.new()
 	body.add_child(chronicle_panel)
 	chronicle_panel.setup(self)
+	chronicle_panel.visibility_changed.connect(_sync_observation_layout)
 	_make_tile_context()
 	_build_sidebar()
 	ai_world_wizard = AIWorldWizard.new()
@@ -569,12 +603,19 @@ func _set_window_density_factor(host: Window, expected: float) -> void:
 func _resize_hud() -> void:
 	if hud_navigation == null:
 		return
-	hud_panel.custom_minimum_size.x = 290 if hud_large_text else 272
+	_sync_sidebar()
 	_restyle_hud_navigation(_hud_text_scale())
 
 func _restyle_hud_navigation(font_scale: float) -> void:
 	var compact_layout := _window_density_active() or size.y < 745.0 or size.x < 1110.0
 	hud_navigation.restyle(chinese, hud_large_text, compact_layout, font_scale)
+	if is_instance_valid(hud_expand):
+		hud_expand.refresh(active_section, chinese, hud_large_text, font_scale)
+		hud_collapse.tooltip_text = _tr("收合控制面板", "Collapse controls")
+	if is_instance_valid(journal_map_toggle):
+		journal_map_toggle.text = _tr("手札", "Journal")
+	if is_instance_valid(observation_layout):
+		observation_layout.localize(chinese)
 
 func _hud_path() -> String:
 	return HUD_PREFERENCES if hud_preferences_override.is_empty() else hud_preferences_override
@@ -703,7 +744,7 @@ func _apply_hud_fonts(font_scale: float) -> void:
 	theme = HudShell.make_theme(hud_large_text, font_scale)
 	selection_card.set_large(hud_large_text, font_scale)
 	tutorial_panel.set_font_scale(font_scale)
-	hud_panel.custom_minimum_size.x = 290 if hud_large_text else 272
+	_sync_sidebar()
 	_restyle_hud_navigation(font_scale)
 	_resize_label_tree(self, font_scale)
 
@@ -926,8 +967,7 @@ func _build_sidebar() -> void:
 
 	_tutorial_notice.text = _tr("目前在獨立練習世界。練習不會動到正式存檔。依照上方指示操作；隨時可離開。",
 		"You are in a separate practice world. Practice never touches game saves. Follow the guide above, or leave any time.")
-	var heading := hud_navigation.get_parent().get_node("HudHeading") as Label
-	heading.text = _tr("控制面板", "Control panel")
+	hud_title.text = _tr("控制面板", "Control panel")
 	var observe_pane: VBoxContainer = hud_sections.observe
 	_panel_heading(observe_pane, _tr("世界狀態", "World status"))
 	state_label = _label("", 15)
@@ -1216,6 +1256,7 @@ func _show_hud_section(key: String) -> void:
 		return
 	active_section = key
 	hud_navigation.set_active(key)
+	hud_expand.refresh(key, chinese, hud_large_text, _hud_text_scale())
 	HudShell.style_button(hud_settings, "selected" if key == "settings" else "plain")
 	for name: String in hud_sections:
 		hud_sections[name].visible = name == key
@@ -1236,9 +1277,70 @@ func _sync_welcome_dock() -> void:
 	# wide instructional header next to the independent practice viewport.
 	if tutorial_panel == null:
 		return
+	_sync_sidebar()
+
+func _sync_sidebar() -> void:
+	if not is_instance_valid(hud_expand) or not is_instance_valid(tutorial_panel):
+		return
 	var welcome := tutorial_panel.visible and not tutorial_active and tutorial_panel.get_parent() == welcome_host
+	# Tutorial and first-run instructions are never hidden by a rail preference.
+	var narrow := hud_collapsed and not tutorial_active and not welcome
+	hud_panel.custom_minimum_size.x = (110.0 if hud_large_text or not chinese else 92.0) if narrow else (290.0 if hud_large_text else 272.0)
+	hud_heading.visible = not narrow
+	hud_collapse.visible = not narrow and not tutorial_active and not welcome
+	hud_expand.visible = narrow
+	hud_navigation.visible = not narrow and not tutorial_active
 	welcome_host.visible = welcome
-	hud_scroll.visible = not tutorial_active and not welcome and not active_section.is_empty()
+	hud_scroll.visible = not narrow and not tutorial_active and not welcome and not active_section.is_empty()
+
+func _set_hud_collapsed(value: bool, transfer_focus := true) -> void:
+	if hud_collapsed == value: return
+	if value and transfer_focus:
+		_sidebar_scroll = Vector2i(hud_scroll.scroll_horizontal, hud_scroll.scroll_vertical)
+		# The collapse Button already owns focus at pressed time. Keep the
+		# most recent real page control, tracked on focus change.
+		_track_sidebar_focus(get_viewport().gui_get_focus_owner())
+	hud_collapsed = value
+	_sidebar_revision += 1
+	_sync_sidebar()
+	hud_expand.refresh(active_section, chinese, hud_large_text, _hud_text_scale())
+	if not transfer_focus: return
+	if value and hud_expand.visible:
+		hud_expand.grab_focus()
+	elif not value:
+		_restore_sidebar.call_deferred(_sidebar_revision)
+
+func _track_sidebar_focus(focused: Control) -> void:
+	if is_instance_valid(focused) and is_instance_valid(hud_panel) and hud_panel.is_ancestor_of(focused) and focused != hud_expand and focused != hud_collapse and focused.is_visible_in_tree():
+		_sidebar_focus = weakref(focused)
+
+func _restore_sidebar(revision: int) -> void:
+	await get_tree().process_frame
+	if revision != _sidebar_revision or hud_collapsed: return
+	if is_instance_valid(settings_center) and settings_center.visible: return
+	hud_scroll.scroll_horizontal = _sidebar_scroll.x
+	hud_scroll.scroll_vertical = _sidebar_scroll.y
+	var prior = _sidebar_focus.get_ref() if _sidebar_focus != null else null
+	_sidebar_focus = null
+	if is_instance_valid(prior) and prior.is_visible_in_tree() and prior.focus_mode != Control.FOCUS_NONE:
+		prior.grab_focus()
+	else:
+		var key := active_section if HudShell.NAV.has(active_section) else "observe"
+		var nav: Button = hud_navigation.category_buttons[key]
+		if nav.is_visible_in_tree(): nav.grab_focus()
+
+func _on_valley_journal_enter() -> void:
+	# Only the actual new-valley transition chooses the initial rail layout.
+	# Polling, editing data and switching pages never alter it.
+	_set_hud_collapsed(true, false)
+	observation_layout.reset_fraction()
+
+func _sync_observation_layout() -> void:
+	if not is_instance_valid(observation_layout) or not is_instance_valid(valley_journal): return
+	var chapter_open := is_instance_valid(chronicle_panel) and chronicle_panel.visible
+	journal_map_toggle.visible = valley_journal.eligible() and not tutorial_active
+	journal_map_toggle.disabled = chapter_open
+	observation_layout.set_journal(valley_journal.visible and not chapter_open and not tutorial_active, valley_journal.wide)
 
 func _toggle_language() -> void:
 	_close_tile_context()
@@ -2349,7 +2451,6 @@ func _open_tutorial() -> void:
 		_tutorial_sync()
 
 func _set_tutorial_sidebar() -> void:
-	hud_navigation.visible = not tutorial_active
 	hud_settings.visible = not tutorial_active
 	_tutorial_notice.visible = tutorial_active
 	_sync_welcome_dock()

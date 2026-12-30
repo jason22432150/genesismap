@@ -87,6 +87,8 @@ func _run() -> void:
 	check(app.ui_snapshot.valley.history.size()==12,"native fixture must hold 12 real recorded seasons")
 	check(journal.filtered_rounds==rounds_from_history("all"),"journal did not show all 12 real records newest-first")
 	check(journal.following and journal.scroll.scroll_vertical==0,"latest follow initially not at top")
+	app.world_atlas.focus_tile(Vector2i(28,22),true,22.0)
+	await settle()
 	for large in [false,true]:
 		app._set_hud_text_size(large)
 		await settle()
@@ -94,10 +96,15 @@ func _run() -> void:
 			root.size=dimensions
 			await settle()
 			var before:=geometry()
+			var pose:=before.slice(2)
 			check(root.get_visible_rect().grow(1).encloses(journal.get_global_rect()),"journal clipped outside viewport "+str(dimensions))
+			if dimensions.x>=900:
+				check(app.map_stage.is_visible_in_tree() and not app.map_stage.get_global_rect().intersects(journal.get_global_rect()),"desktop map and journal overlap")
+			else:
+				check(not app.map_stage.is_visible_in_tree(),"compact view should switch rather than obscure map")
 			await HUD._press(app,"ValleyJournalWide")
 			check(journal.wide,"full width action did not switch")
-			check(geometry()==before,"wide journal changed map/camera geometry")
+			check(geometry().slice(2)==pose,"wide journal changed manual camera pose")
 			await HUD._press(app,"ValleyJournalLatest")
 			var visible_count:=complete_visible_rows()
 			print("JOURNAL_LAYOUT ",dimensions," large=",large," wide=",journal.get_global_rect()," scroll=",journal.scroll.get_global_rect()," whole_rows=",visible_count)
@@ -105,17 +112,20 @@ func _run() -> void:
 			else: check(visible_count>=2,"narrow journal list unusable")
 			await HUD._press(app,"ValleyJournalDock")
 			check(not journal.wide,"dock action did not switch")
-			check(geometry()==before,"dock journal changed map/camera geometry")
+			check(geometry().slice(2)==pose,"dock journal changed manual camera pose")
 			var dock_count:=complete_visible_rows()
 			print("JOURNAL_LAYOUT ",dimensions," large=",large," dock=",journal.get_global_rect()," scroll=",journal.scroll.get_global_rect()," whole_rows=",dock_count)
 			if dimensions!=Vector2i(720,720): check(dock_count>=6,"dock desktop must show at least 6 complete compact rows "+str([dimensions,large,dock_count]))
 			else: check(dock_count>=2,"narrow dock unusable")
 			await HUD._press(app,"ValleyJournalClose")
 			check(not journal.visible,"close action failed")
-			check(geometry()==before,"closing journal changed map geometry")
-			await HUD._press(app,"ValleyJournalToggle")
+			check(app.map_stage.is_visible_in_tree(),"closing journal did not restore map")
+			check(geometry().slice(2)==pose,"closing journal changed manual camera")
+			await HUD._press(app,"ValleyJournalMapToggle")
 			check(journal.visible,"open journal failed")
-			check(geometry()==before,"opening journal changed map geometry")
+			check(geometry().slice(2)==pose,"opening journal changed manual camera")
+			if dimensions.x>=900: check(geometry()==before,"reopening did not restore desktop split geometry "+str(dimensions))
+			else: check(journal.is_visible_in_tree() and not app.map_stage.is_visible_in_tree(),"compact journal not restored")
 	# Stress the actual dock summary with native-shaped status from an approved
 	# deterministic UI fixture; no credentials/endpoints or network requests.
 	root.size=Vector2i(1120,720)
@@ -168,6 +178,7 @@ func _run() -> void:
 	await settle()
 	await HUD._press(app,"ValleyJournalWide")
 	await HUD._press(app,"ValleyJournalLatest")
+	await HUD._press(app,"ValleyJournalRow0")
 	var stable:=geometry()
 	await scroll_down()
 	check(not journal.following and journal.scroll.scroll_vertical>0,"manual scroll did not suspend latest follow")
@@ -177,6 +188,10 @@ func _run() -> void:
 	check(geometry()==stable,"new season changed calendar/map geometry")
 	await HUD._press(app,"ValleyJournalLatest")
 	check(journal.scroll.scroll_vertical==0 and journal.following,"jump latest did not return to live follow")
+	# Reset the selected expanded record, then prove row expansion remains functional.
+	if journal.expanded_round!=-1:
+		var selected_index: int=journal.filtered_rounds.find(journal.expanded_round)
+		if selected_index>=0: await HUD._press(app,"ValleyJournalRow"+str(selected_index))
 	# Row is expanded by actual click; header and map stay fixed.
 	var row_button: Control=app.find_child("ValleyJournalRow0",true,false)
 	var row_before: Vector2=row_button.get_parent().size

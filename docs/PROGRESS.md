@@ -275,3 +275,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - Foundation #4 Attempt 1 / Run 52740171614 / HEAD `32fe17f`：Windows、Linux 都通過 Rust、Clippy、實際 Godot entry（含不限次數及觀察手札），其後兩平台在 `test_preview_zip.py` 因硬編碼舊 `PROTECTED (6)` 拒絕新文件的 46 human-only/200 IDs；兩平台 job 終態失敗，未驗收後續封裝，不標記成功。
 - 修正僅在文件逐項列出 46 個人工控制與打包測試。檢查實際複製入預覽的 Godot 原生 registry、MCP 程式、完整 AI guide 位元組與來源一致；由原生宣告、文件獨立解析六個分類、數字、ID 集合及唯一性，且獨立保護既有 46 個人員限定 ID、禁止穩定 ID 縮水。測試負向驗證漏列、來源與文件同時把人工不限授權改為可呼叫都必須失敗。未調整原生 registry、遊戲、授權、原有打包／實際 MCP E2E。
 - 本機在原 R01 的三項打包測試重現一項失敗（rc1），R02 四項打包測試與一項 MCP stdio 測試通過（rc0）。精確新提交的 Windows/Linux CI 待驗證。
+
+### P07-T15-R01 — 三區並排觀察
+
+- 使用者核准左窄欄＋中央地圖＋右側約 45% 手札設計。以 faa0371d850256163a7fdfaeb7f4bf9e98b3b15c 建立 feat/three-pane-observation 獨立工作樹。左欄收合/恢復原頁面、控制值、捲動與可恢復焦點；雙谷預設收合。地圖與手札互不覆蓋，右欄可拖曳分隔線、有限寬度與加寬，窄窗改完整地圖/手札切換。保留真實 12 季、用量、篩選、追蹤、單筆展開；事件內容或捲動不改版面，手動 camera pose 不變、自動全圖適配隨尺寸重算；無 Rust、AI 網路、存檔或安全範圍修改。
+- TDD：基線 Rust 169 通過/5 原有 ignored；原生既有手札 probe rc0。新三欄 probe 在未實作時缺 4 控制 rc1；新增後 rc0，焦點還原擴充測試先 rc1 後 rc0。拖曳真實指標、限幅、寬窄切換、英繁與大型字體及 map/viewport 幾何；1920×1080 與 1120×720 普通字體並排/加寬各見 12 筆，大字體分別 11/10 筆，720×720 切換完整手札 12 筆。未降低驗證界線，因使用者核准分割版面而更新原手札明確開合/加寬時的 geometry 斷言並維持手動 camera 與資料更新穩定斷言。
+- 本機實測：Rust 169 通過、0 失敗、5 原有忽略，fmt/Clippy rc0；完整 Godot runner 51 個成功標記且 rc0，另實際 MCP 203 個 ID + 三個新安全導覽操作及人工限制 rc0；封裝/MCP Python 5/5（檢查實際打包的新 runtime 腳本與 UID 位元組、203 ID 及 46 個人工控制安全下限）。隔離 Apple M2 Max GL Compatibility renderer 1920×1080 PNG 目視 12/12 筆與兩村清楚顯示，真實 native 12 季、6 筆模型紀錄、12 個 synthetic loopback POST；未連使用者真實模型或存檔。其他平台 CI 尚未觸發；本機驗證不是任務完成或發布。

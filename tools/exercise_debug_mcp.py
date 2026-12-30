@@ -87,7 +87,7 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert len(rpc("tools/list",{})["tools"])==11
                 rows=action("inventory")
                 ids=[x["id"] for x in rows]
-                assert len(ids)==len(set(ids)) and len(ids)>100
+                assert len(ids)==len(set(ids)) and len(ids)>=203
                 assert not [x["id"] for x in rows if not x["available"] and x["type"]!="human_only"], [x["id"] for x in rows if not x["available"]]
                 assert action("state")["paused"]
                 human("wizard")
@@ -100,7 +100,7 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert next(x for x in rows if x["id"]=="AIUnlimitedLocal")["type"]=="human_only"
                 for i in range(12):
                     assert next(x for x in rows if x["id"]==f"ValleyJournalRow{i}")["type"]=="human_only"
-                for name in ("Toggle","Close","Dock","Wide","All","Model","Local","Aid","Follow","Latest"):
+                for name in ("Toggle","Close","Dock","Wide","All","Model","Local","Aid","Follow","Latest","MapToggle"):
                     assert next(x for x in rows if x["id"]=="ValleyJournal"+name)["type"]=="button"
                 action("set",False,id="WizardUnlimitedLocal",value=True)
                 action("set",False,id="AIUnlimitedLocal",value=True)
@@ -110,6 +110,12 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 action("invoke",False,id="Step")
                 action("screenshot",False)
                 human("wizard_close")
+                for ident in ("HudCollapse", "HudExpand"):
+                    assert next(x for x in rows if x["id"]==ident)["type"]=="button"
+                button("HudCollapse")
+                assert action("get",id="HudExpand")["visible"] and not action("get",id="TabObserve")["visible"]
+                button("HudExpand")
+                assert not action("get",id="HudExpand")["visible"] and action("get",id="TabObserve")["visible"]
                 action("get",False,id="AICredential");action("invoke",False,id="DebugMcpPair")
                 action("invoke",False,id="os.execute");action("set",False,id="Mode",value=True)
                 edit("Mode",1);button("TabMap");edit("Tool",2);edit("Terrain",1)

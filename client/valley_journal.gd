@@ -1,7 +1,6 @@
 extends PanelContainer
-## Read-only journal over the map. It is deliberately not a child of the
-## map's layout container, so opening, filtering and scrolling cannot resize
-## the world camera or its viewport. Chronological records come only from Rust.
+## Read-only journal in a separate fixed right host. Content minima do not
+## drive the map layout. Chronological records come only from Rust.
 const Shell = preload("res://hud_shell.gd")
 const BudgetDisplay = preload("res://ai_budget_display.gd")
 const HISTORY_CAP := 12
@@ -100,9 +99,7 @@ func setup(owner: Control) -> void:
 	scroll.get_v_scroll_bar().value_changed.connect(_scroll_changed)
 	scroll.gui_input.connect(_scroll_input)
 	scroll.get_v_scroll_bar().gui_input.connect(_scroll_input)
-	get_parent().resized.connect(_resize)
 	_localize()
-	_resize()
 	hide()
 
 func _tr(zh: String, en: String) -> String:
@@ -134,8 +131,8 @@ func _update_count() -> void:
 func _localize() -> void:
 	_language = app.chinese
 	_update_count()
-	_dock.text = _tr("側欄", "Dock")
-	_wide_button.text = _tr("展開", "Wide")
+	_dock.text = _tr("並排", "Split")
+	_wide_button.text = _tr("加寬", "Wide")
 	_close_button.text = "×"
 	_close_button.tooltip_text = _tr("關閉觀察手札", "Close field notes")
 	_filter_buttons.all.text = _tr("全部", "All")
@@ -156,14 +153,8 @@ func _update_buttons() -> void:
 	_follow_button.text = _tr("跟隨開", "Follow on") if following else _tr("跟隨停", "Follow off")
 	_follow_button.tooltip_text = _tr("有新收成時自動回最新；向下瀏覽時暫停。", "Follow new harvests at the top; scrolling older pauses follow.")
 
-func _resize() -> void:
-	# MapStage is a plain Control, so these dimensions never feed its minimum.
-	var area: Vector2 = get_parent().size
-	var margin := 8.0
-	var available := maxf(1.0, area.x - margin * 2)
-	var preferred := clampf(area.x * 0.58, 340.0, 760.0) if not wide else available
-	size = Vector2(minf(preferred, available), maxf(1.0, area.y - margin * 2))
-	position = Vector2(maxf(margin, area.x - margin - size.x), margin)
+func eligible() -> bool:
+	return _eligible
 
 func toggle() -> void:
 	if not _eligible: return
@@ -171,7 +162,6 @@ func toggle() -> void:
 		close()
 	else:
 		show()
-		_resize()
 		if following: jump_latest()
 
 func close() -> void:
@@ -182,7 +172,7 @@ func set_wide(value: bool) -> void:
 	var anchor := _capture_anchor()
 	wide = value
 	_update_buttons()
-	_resize()
+	app._sync_observation_layout()
 	_restore_scroll(anchor)
 
 func set_filter(key: String) -> void:
@@ -337,6 +327,7 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 		_eligible = false
 		_world_key = ""
 		hide()
+		app._sync_observation_layout()
 		return
 	var world_key := "%d:%d" % [app.world.get_instance_id(), app.debug_world_generation]
 	var changed := world_key != _world_key
@@ -348,8 +339,9 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 		wide = false
 		expanded_round = -1
 		_history.clear()
+		app._on_valley_journal_enter()
 		show()
-		_resize()
+		app._sync_observation_layout()
 	var language_changed: bool = _language != app.chinese
 	if language_changed: _localize()
 	var valley: Dictionary = view.valley
