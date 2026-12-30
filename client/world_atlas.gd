@@ -98,6 +98,7 @@ var _revision := -1
 var _detail_revision := -1
 var _broad: MeshInstance3D
 var _drape: ShaderMaterial
+var _weather_tint := Color.WHITE
 var _texture: ImageTexture
 var _tiles: MultiMesh
 var _lines: ImmediateMesh
@@ -188,6 +189,7 @@ render_mode unshaded, cull_disabled;
 uniform sampler2D terrain_image : source_color, filter_nearest, repeat_disable;
 uniform vec4 detail_bounds;
 uniform bool mask_detail = false;
+uniform vec3 weather_tint = vec3(1.0);
 varying vec2 map_xz;
 varying float relief;
 void vertex() {
@@ -197,7 +199,7 @@ void vertex() {
 void fragment() {
 	if (mask_detail && map_xz.x >= detail_bounds.x && map_xz.y >= detail_bounds.y
 		&& map_xz.x < detail_bounds.z && map_xz.y < detail_bounds.w) { discard; }
-	ALBEDO = texture(terrain_image, UV).rgb * relief;
+	ALBEDO = texture(terrain_image, UV).rgb * relief * weather_tint;
 }
 """
 	_drape = ShaderMaterial.new()
@@ -335,6 +337,11 @@ func _read_claims() -> bool:
 		return false
 	_claims = next
 	return true
+
+func set_weather_tint(tint: Color) -> void:
+	if not _weather_tint.is_equal_approx(tint) and is_instance_valid(_drape):
+		_weather_tint = tint
+		_drape.set_shader_parameter("weather_tint", Vector3(tint.r, tint.g, tint.b))
 
 func _build_base() -> void:
 	var image_size: Vector2i = _world.overview_size()

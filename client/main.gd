@@ -2,6 +2,7 @@ extends Control
 ## The editor submits typed brushes to Rust; Godot owns only the camera and UI.
 const AtlasView = preload("res://atlas_view.gd")
 const WorldAtlas = preload("res://world_atlas.gd")
+const WorldAtmosphere = preload("res://world_atmosphere.gd")
 const ContinuousAtlasSmoke = preload("res://continuous_atlas_smoke.gd")
 const CameraMotionSmoke = preload("res://camera_motion_smoke.gd")
 const ResidentModelsSmoke = preload("res://resident_models_smoke.gd")
@@ -92,6 +93,8 @@ var tutorial_preferences_override := "" # Headless tests only.
 var chinese := true
 var atlas: AtlasView # Dedicated tutorial view and its fixed practice tile layout.
 var world_atlas: WorldAtlas
+var world_atmosphere: WorldAtmosphere
+var world_weather_status: Label
 var overview: MapOverview
 var tile_context: PopupMenu
 var spawn_species_menu: PopupMenu
@@ -377,11 +380,17 @@ func _make_layout() -> void:
 	frame.add_child(toolbar)
 	# At the smallest window and largest chosen font, keep original controls
 	# accessible by wrapping to another row rather than clipping them.
+	var toolbar_column := _column(toolbar)
+	toolbar_column.add_theme_constant_override("separation", 2)
 	hud_top = HFlowContainer.new()
-	toolbar.add_child(hud_top)
+	toolbar_column.add_child(hud_top)
 	hud_top.name = "FixedToolbar"
 	hud_top.add_theme_constant_override("h_separation", 10)
 	hud_top.add_theme_constant_override("v_separation", 6)
+	world_weather_status = _fixed_hud_line(_label("", 14, MINT))
+	world_weather_status.name = "WorldWeatherStatus"
+	world_weather_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toolbar_column.add_child(world_weather_status)
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 12)
@@ -518,6 +527,10 @@ func _make_layout() -> void:
 	atlas.picked.connect(_pick)
 	atlas.dragged.connect(_drag)
 	atlas.released.connect(_release)
+	world_atmosphere = WorldAtmosphere.new()
+	world_atmosphere.name = "WorldAtmosphere"
+	map_stack.add_child(world_atmosphere)
+	world_atmosphere.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	selection_card = SelectionCard.new()
 	map_stack.add_child(selection_card)
 	selection_card.setup(_focus_selected_object, _dismiss_map_selection)
@@ -2123,6 +2136,43 @@ func _update_camera_readout() -> void:
 		var camera_tile := Vector2i(world_atlas.center.round())
 		region_label.text = _tr("3D 地圖 · %d × %d · 中心 %d,%d", "3D WORLD · %d × %d · CENTER %d,%d") % [
 			dimensions.x, dimensions.y, camera_tile.x, camera_tile.y]
+	_sync_world_atmosphere(dimensions)
+
+func _sync_world_atmosphere(dimensions: Vector2i) -> void:
+	if not is_instance_valid(world_atmosphere) or not is_instance_valid(world_weather_status) \
+			or ui_snapshot.is_empty() or dimensions.x < 1 or dimensions.y < 1:
+		return
+	var sample_cell: Vector2i
+	if tutorial_active:
+		@warning_ignore("integer_division")
+		sample_cell = region + Vector2i.ONE * (EDGE / 2)
+	elif full_map:
+		@warning_ignore("integer_division")
+		sample_cell = selected if selected != INVALID else dimensions / 2
+	else:
+		sample_cell = Vector2i(world_atlas.center.round())
+	sample_cell = sample_cell.clamp(Vector2i.ZERO, dimensions - Vector2i.ONE)
+	# A representative tile at the centre of the 32-tile weather region,
+	# not every pixel of camera motion, drives its climate.
+	@warning_ignore("integer_division")
+	var climate_cell := ((sample_cell / WorldAtmosphere.REGION_SIDE) * WorldAtmosphere.REGION_SIDE \
+		+ Vector2i.ONE * (WorldAtmosphere.REGION_SIDE / 2)).min(dimensions - Vector2i.ONE)
+	var tile: PackedInt32Array = world.tile_info(climate_cell.x, climate_cell.y)
+	if tile.size() < 2:
+		return
+	var local_state := WorldAtmosphere.sample(str(ui_snapshot.seed), int(ui_snapshot.tick), sample_cell, tile[0], tile[1])
+	world_atmosphere.present(local_state)
+	if tutorial_active:
+		world_atmosphere.apply_lighting(atlas.viewport)
+	elif full_map:
+		overview.set_weather_tint(world_atmosphere.terrain_modulate())
+	else:
+		world_atlas.set_weather_tint(world_atmosphere.terrain_modulate())
+		world_atmosphere.apply_lighting(world_atlas.viewport)
+	var caption := WorldAtmosphere.describe(local_state, chinese)
+	if world_weather_status.text != caption:
+		world_weather_status.text = caption
+	world_weather_status.tooltip_text = caption + "\n" + (_tr("目前區域天氣 · X %d，Y %d", "Local weather · X %d, Y %d") % [sample_cell.x, sample_cell.y])
 
 func _update_readout() -> void:
 	_update_camera_readout()

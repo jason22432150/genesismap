@@ -350,3 +350,11 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 核准新建倉庫從 2×1 改為 2×2，舊存檔已建倉庫仍維持 2×1。核心原生建造與 AI、預覽／模型／2D與3D 四格選取、地形及衝突保護同步；成本及容量不變。Snapshot v15 可載入 v1～14 不寫檔，舊二格／新四格都可保存再讀，非法尺寸及舊版本四格拒絕。舊版無法讀 v15，SQLite 外層 schema 不變；已排入未執行的建造按新四格重新驗證。
 - RED→GREEN：舊核心底列有水仍允許及舊 UI 顯示 (2,1)；修後真實四格、越界／重疊／阻擋／資源拒絕與模型點選驗收。舊 v14 合成 seed971 Tick1 快照由 3e0deb1 隔離 bridge 產出；67,310 bytes，SHA256 3ab8043ceac72bc2db7fd18a721c630cf4c0aa5782a3eb44f011e81325cef085，獨立 reviewer 重新生成位元組相同。舊世界重播戰鬥四類及和平原斷言不降標準；新四格世界自然結果為接觸／對抗／和平，傷亡非必然。
 - 精確 T24 隔離驗證：Rust workspace 194通過、0失敗、5既有ignored；fmt／Clippy rc0；Godot 4.4.1 正式入口31成功標記、0 script error，實際 Mac GL/Metal 四格金框及資訊卡截圖 rc0，Python 封裝5/5。獨立審查 Rust 29通過、0失敗、1既有ignored，真實舊版合成資料位元組與 Godot 入口復核通過。實際使用者遊戲、存檔、模型認證未碰；未推送、未觸發 Windows/Linux CI 或 Origin Mac。
+
+### P07-T25-R01 — 世界時鐘、晝夜與當地天氣
+
+- 使用者核准先做時鐘及畫面，**不影響居民生存規則**。沿用真實 seed／Tick，遊戲第 1 天 06:00 起、1200 Tick/日（1× 約 120 秒），清晨／白天／黃昏／夜晚與區域晴、陰、雨、雷雨、雪、霧；32×32 區域代表地格的地形及海拔決定氣候傾向，240 Tick 重新評估，24 Tick 轉場。原生燈光與遠景/2D 地形專用色調搭配固定數量雨雪霧，主窗頂部獨立狀態列顯示目前遊戲日時及當地天氣；選取框與介面不受全圖暗色或閃白覆蓋。暫停、單步、倍速、讀回 Tick、移動觀察區域與切換新世界均不新增獨立時鐘、外部權限、AI 呼叫、模擬資料或存檔欄位；既有 v15 不變。
+- TDD：獨立模組及真實場景缺功能 RED rc1 → GREEN；夜間全畫面疊層曾造成原生 2D 白色選取像素驗收失敗，改成地圖 raster／drape 專用色調，而非降門檻。另補夜間暗色上限 RED→GREEN；獨立審查發現雷雨閃光會覆蓋整張地圖與選取框，閃電狀態 RED→GREEN，改由原生燈光及地形色調短暫加亮，Canvas 不畫全畫面閃白。
+- 精確 T23 57bb8a5＋T24 6931153 的官方 Godot 4.4.1 Mac M2 Max 原生圖形、v15 bridge 測試：雙語、原預設及自訂最大 22 字級、720×720/1120×760/1920×1080 共 12 組天氣列完整；真實 seed/Tick 實測暫停、單步、8×、日夜/黃昏、夜間居民點選與原生光、2D/3D 地形色調、讀回合成 SQLite 快照、換語言、新世界、六種天氣的真實地圖場景與實際 PNG 共 9 張。舊 native 近景、遠景、2D 像素選取回歸保持 rc0（2D 白色選取 0→81），新增真正雷雨閃電 Tick 的 2D 白色選取 0→80，原始門檻不變。獨立 reviewer 最終 GO（相同凍結候選兩次 headless）。
+- 本機 MCP E2E 213 stable IDs（headless、graphical 均 rc0），Python 單元／包裝 5/5（alternate Git index，不變更使用者 staging）。所有圖形與存讀檔測試只用隔離 target fixture、合成世界和 synthetic localhost；本次沒有觸碰使用者實際世界存檔／模型或替換進行中的 game binary。兩個純/native 測試 marker 納入標準 Foundation smoke。
+- 整套標準 smoke 首次 rc1，主場景、既有 AI transport／多模型、HUD 與設定中心驗收均通過，但舊不限次數 UI probe 的實際導航點擊失敗。用 6931153 基線／T25 候選、相同 v15 bridge、分離全新 HOME 重現相同 rc1，與 T25 無因果；T23 固定 1:1 尺度後 headless dummy viewport 為 64×64，舊 probe 未設定測試視窗，三次導航均不可點，checkbox 實為符合權限但不可見。Godot CLI resolution 參數在該 dummy 環境無效。僅在原 probe 明確設 1120×720 並加強導航成功斷言，保留原真正點選、授權、防 MCP 越權驗收；兩個基線均重新通過 GENESIS_LOCAL_UNLIMITED_UI_OK rc0。第二次完整 runner 重新驗證中，尚不得宣稱全集成功；未執行新遠端 CI 或 Origin。

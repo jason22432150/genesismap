@@ -7,6 +7,10 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
+	# Headless's dummy display defaults to 64×64 with a native 1:1 UI.
+	# Exercise actual accessible controls at the normal desktop test size.
+	root.size = Vector2i(1120, 720)
+	await process_frame
 	app = load("res://main.tscn").instantiate()
 	root.add_child(app)
 	await process_frame
@@ -15,9 +19,9 @@ func _run() -> void:
 	app._set_mode(app.Mode.GOD)
 	if not app.chinese: app._toggle_language()
 	await process_frame
-	await HUD._press(app, "TabMore")
-	await HUD._press(app, "MoreAI")
-	await HUD._press(app, "AIToggle")
+	if not await HUD._press(app, "TabMore") or not await HUD._press(app, "MoreAI") or not await HUD._press(app, "AIToggle"):
+		_fail("Real viewport could not navigate to advanced AI controls")
+		return
 	var panel = app.ai_panel
 	var unlimited = app.find_child("AIUnlimitedLocal", true, false)
 	if unlimited == null or unlimited.button_pressed:

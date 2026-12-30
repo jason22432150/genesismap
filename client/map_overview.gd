@@ -27,6 +27,7 @@ var raster_size := Vector2i.ZERO
 var picked := INVALID
 var hovered := INVALID
 var texture: ImageTexture
+var _weather_tint := Color.WHITE
 var cached_image: Image
 var texture_updates := 0
 var _source: Object
@@ -168,12 +169,17 @@ func pixel_at(tile: Vector2i) -> Color:
 	sampled = sampled.clamp(Vector2i.ZERO, raster_size - Vector2i.ONE)
 	return cached_image.get_pixelv(sampled)
 
+func set_weather_tint(tint: Color) -> void:
+	if not _weather_tint.is_equal_approx(tint):
+		_weather_tint = tint
+		queue_redraw()
+
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color("#142a26"))
 	var fitted := fit_rect()
 	if texture == null or not fitted.has_area():
 		return
-	draw_texture_rect(texture, fitted, false)
+	draw_texture_rect(texture, fitted, false, _weather_tint)
 	draw_rect(fitted.grow(1), Color("#98b69f"), false, 1.0)
 	for camp in _camps:
 		var center := tile_center(camp)
