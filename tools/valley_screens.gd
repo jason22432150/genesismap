@@ -56,20 +56,41 @@ func _run() -> void:
 		scene._run_tick()
 		var tick := int(scene.ui_snapshot.tick)
 		if tick == 18:
+			# Open the real page rail before showing resident details.
+			if scene.hud_expand.is_visible_in_tree():
+				scene.hud_expand.pressed.emit()
 			scene._show_hud_section("residents")
 			scene._follow_choice(1)
+			for _frame in range(4):
+				await process_frame
+			if not scene.hud_scroll.is_visible_in_tree() or not scene.resident_controls.is_visible_in_tree():
+				push_error("Resident details are not visible in the expanded control panel")
+				quit(1)
+				return
 			await _shot("02-resident-life.png")
 		if tick == 60 or tick == 120:
 			scene._show_hud_section("observe")
+			# Return to the approved three-pane observation layout.
+			if scene.hud_collapse.is_visible_in_tree():
+				scene.hud_collapse.pressed.emit()
 			scene.follow_id = 0
 			scene.world_atlas.focus_tile(Vector2i(28, 22), true, 22.0)
-			for _frame in range(4):
+			for _frame in range(8):
 				await process_frame
-			scene.hud_scroll.ensure_control_visible(panel.story)
-			if not panel.story.is_visible_in_tree() or not scene.hud_scroll.get_global_rect().intersects(panel.story.get_global_rect()):
-				push_error("Field notes are not visible in the observer drawer")
+			var journal: Control = scene.valley_journal
+			var map_rect: Rect2 = scene.map_stage.get_global_rect()
+			var journal_rect: Rect2 = journal.get_global_rect()
+			var expected_rounds: int = 1 if tick == 60 else 2
+			if not scene.hud_expand.is_visible_in_tree() or not scene.map_stage.is_visible_in_tree() or not scene.observation_layout.divider.is_visible_in_tree() or not journal.is_visible_in_tree() or journal_rect.position.x < map_rect.end.x + 1.0 or journal.filtered_rounds.size() != expected_rounds:
+				push_error("Field notes, real season history and map are not visible side by side")
 				quit(1)
 				return
+			for row_index in range(expected_rounds):
+				var row: Control = journal.rows.get_child(row_index)
+				if not row.is_visible_in_tree() or not journal.scroll.get_global_rect().encloses(row.get_global_rect()):
+					push_error("Actual season row is clipped or hidden")
+					quit(1)
+					return
 			await _shot("03-first-harvest.png" if tick == 60 else "04-second-council.png")
 		if i % 4 == 0:
 			await create_timer(0.025).timeout
