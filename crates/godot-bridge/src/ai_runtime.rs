@@ -4,8 +4,8 @@ use genesis_ai::{
     AgentConfig, AgentId, DecisionTiming, Fallback, ScheduleError, Scheduler, Ticket,
 };
 use genesis_ai_provider::{
-    complete_for_scope_before, delete_api_key, store_api_key, Completion, Profile, ProposalScope,
-    ProviderCompatibility, ProviderError,
+    complete_for_scope_before, delete_api_key, discover_models, store_api_key, Completion, Profile,
+    ProposalScope, ProviderCompatibility, ProviderError,
 };
 use genesis_core::{Event, Simulation};
 use godot::prelude::GString;
@@ -14,7 +14,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{channel, Receiver, Sender},
+        mpsc::{channel, Receiver, Sender, TryRecvError},
         Arc,
     },
     time::{Duration, Instant},
@@ -52,6 +52,7 @@ struct Finished {
 }
 
 pub struct AiRuntime {
+    catalog_worker: Option<Receiver<Result<Vec<String>, ProviderError>>>,
     scheduler: Scheduler,
     profiles: BTreeMap<String, Connection>,
     usage: BTreeMap<String, Usage>,
@@ -93,6 +94,7 @@ impl AiRuntime {
         let (tx, rx) = channel();
         Self {
             scheduler: Scheduler::new(),
+            catalog_worker: None,
             profiles: BTreeMap::new(),
             usage: BTreeMap::new(),
             profile_revision: 0,
@@ -190,6 +192,62 @@ impl AiRuntime {
             },
         );
         Ok(())
+    }
+
+    /// Catalog reads are isolated from scheduler counters, always explicit,
+    /// and only one worker can exist; never send world state or prompt.
+    pub fn begin_catalog(
+        &mut self,
+        id: &str,
+        endpoint: &str,
+        require_key: bool,
+        tailnet: bool,
+        key: zeroize::Zeroizing<String>,
+    ) -> Result<(), String> {
+        if self.catalog_worker.is_some() {
+            return Err("catalog_pending".into());
+        }
+        if id.eq_ignore_ascii_case("local") || id.len() > 32 {
+            return Err("invalid_profile".into());
+        }
+        // Wizard drafts must supply their own secret; never look up an existing alias.
+        if require_key && key.is_empty() {
+            return Err("credential_missing".into());
+        }
+        let profile =
+            Profile::new_with_tailscale_http(id, endpoint, "catalog", require_key, 5_000, tailnet)
+                .map_err(|e| e.kind())?;
+        profile.verify_tailscale_route().map_err(|e| e.kind())?;
+        let (tx, rx) = channel();
+        std::thread::Builder::new()
+            .name("genesis-model-catalog".into())
+            .spawn(move || {
+                let entered = (!key.is_empty()).then_some(key.as_str());
+                let result = discover_models(&profile, entered);
+                let _ = tx.send(result);
+            })
+            .map_err(|_| "unavailable")?;
+        self.catalog_worker = Some(rx);
+        Ok(())
+    }
+
+    pub fn poll_catalog(&mut self) -> String {
+        let Some(worker) = self.catalog_worker.as_ref() else {
+            return json!({"state":"idle"}).to_string();
+        };
+        let result = match worker.try_recv() {
+            Ok(v) => v,
+            Err(TryRecvError::Empty) => return json!({"state":"pending"}).to_string(),
+            Err(TryRecvError::Disconnected) => Err(ProviderError::Unavailable),
+        };
+        self.catalog_worker = None;
+        match result {
+            Ok(models) => json!({"state":"ok","models":models}).to_string(),
+            Err(ProviderError::HttpStatus(code)) => {
+                json!({"state":"error","error":"http_status","status":code}).to_string()
+            }
+            Err(error) => json!({"state":"error","error":error.kind()}).to_string(),
+        }
     }
 
     pub fn set_key(&self, id: &str, key: &str) -> Result<(), String> {

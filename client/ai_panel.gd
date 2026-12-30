@@ -425,6 +425,7 @@ func _save_profile() -> void:
 			"Tailscale HTTP requires a literal IPv4 address and the full /v1/chat/completions path, with no key. Check the profile ID, model and limit too.") if tailnet else app._tr("無法儲存：請檢查連線 ID、端點、模型與連線數量。", "Could not save. Check the profile ID, URL, model and profile limit.")
 	_profile_note(translated)
 	refresh()
+	app._refresh_ai_profile_choices(app._read_ai_status())
 
 func _store_key() -> void:
 	if _blocks_key():

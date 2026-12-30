@@ -83,6 +83,22 @@ pub(super) fn request(
     )
 }
 
+#[cfg(not(target_os = "windows"))]
+pub(super) fn request_models(_: Target, _: Instant) -> Result<Vec<u8>, ProviderError> {
+    Err(ProviderError::TailnetUnsupported)
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn request_models(target: Target, deadline: Instant) -> Result<Vec<u8>, ProviderError> {
+    only_verified(
+        || platform::verified_route(*target.0.ip()),
+        |route| {
+            let stream = platform::connect(route, target.0, deadline)?;
+            exchange_inner(stream, &target.0.to_string(), None, deadline)
+        },
+    )
+}
+
 // The production caller is fixed above, never selectable from a Profile or
 // test flag. Failure to establish route identity never attempts a socket.
 #[cfg(any(target_os = "windows", test))]
@@ -129,6 +145,16 @@ fn exchange(
     payload: Vec<u8>,
     deadline: std::time::Instant,
 ) -> Result<Vec<u8>, ProviderError> {
+    exchange_inner(stream, host, Some(payload), deadline)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn exchange_inner(
+    stream: std::net::TcpStream,
+    host: &str,
+    payload: Option<Vec<u8>>,
+    deadline: std::time::Instant,
+) -> Result<Vec<u8>, ProviderError> {
     use crate::MAX_HTTP_RESPONSE;
     use bytes::Bytes;
     use http_body_util::{BodyExt, Full};
@@ -157,13 +183,15 @@ fn exchange(
                 .await
                 .map_err(|_| E::Unavailable)?;
             tokio::spawn(connection);
-            let request = Request::post(PATH)
-                .header(header::HOST, host)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::ACCEPT, "application/json")
-                .header(header::CONNECTION, "close")
-                .body(Full::new(Bytes::from(payload)))
-                .map_err(|_| E::InvalidRequest)?;
+            let request = match &payload {
+                Some(_) => Request::post(PATH).header(header::CONTENT_TYPE, "application/json"),
+                None => Request::get("/v1/models"),
+            }
+            .header(header::HOST, host)
+            .header(header::ACCEPT, "application/json")
+            .header(header::CONNECTION, "close")
+            .body(Full::new(Bytes::from(payload.unwrap_or_default())))
+            .map_err(|_| E::InvalidRequest)?;
             let response = sender
                 .send_request(request)
                 .await

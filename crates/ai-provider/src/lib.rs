@@ -1,5 +1,5 @@
 //! One bounded Chat Completions request to an explicitly configured profile.
-//! No discovery, redirects, proxies, tools, raw logs, or plaintext key fallback.
+//! Explicit catalog reads only; no scans, redirects, proxies, tools, raw logs, or plaintext key fallback.
 use reqwest::{blocking::Client, header, redirect, Url};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -522,9 +522,132 @@ fn complete_inner(
     Ok(completed)
 }
 
+/// Expand a user-entered service base without choosing a host or transport.
+/// Profile validation still decides whether any request is allowed.
+pub fn wizard_chat_endpoint(base: &str) -> Result<String, ProviderError> {
+    use ProviderError::InvalidProfile;
+    let base = base.trim();
+    if base.len() > MAX_ENDPOINT
+        || base.bytes().any(|b| {
+            b.is_ascii_whitespace()
+                || b.is_ascii_control()
+                || matches!(b, b'\\' | b'%' | b'?' | b'#' | b'@')
+        })
+    {
+        return Err(InvalidProfile);
+    }
+    let (scheme, rest) = base.split_once("://").ok_or(InvalidProfile)?;
+    if !matches!(scheme, "http" | "https") || rest.is_empty() {
+        return Err(InvalidProfile);
+    }
+    let parsed = Url::parse(base).map_err(|_| InvalidProfile)?;
+    if parsed.host_str().is_none() || rest.split('/').any(|p| matches!(p, "." | "..")) {
+        return Err(InvalidProfile);
+    }
+    let base = base.trim_end_matches('/');
+    let result = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else if base.contains("/chat/completions/") {
+        return Err(InvalidProfile);
+    } else if base.ends_with("/v1") {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    };
+    if result.len() > MAX_ENDPOINT {
+        return Err(InvalidProfile);
+    }
+    Ok(result)
+}
+
+/// Single explicit GET of the known profile's OpenAI model catalog.
+/// A successful result does not prove inference works. No observations sent.
+pub fn discover_models(
+    profile: &Profile,
+    entered_key: Option<&str>,
+) -> Result<Vec<String>, ProviderError> {
+    use ProviderError as E;
+    let deadline = attempt_deadline(profile, None);
+    if entered_key.is_some_and(|key| !profile.uses_api_key() || !valid_key(key)) {
+        return Err(E::InvalidKey);
+    }
+    let stored = if profile.uses_api_key() && entered_key.is_none() {
+        Some(credentials::get(profile)?)
+    } else {
+        None
+    };
+    let key = entered_key.or(stored.as_deref().map(String::as_str));
+    if key.is_some_and(|k| profile.endpoint().contains(k)) {
+        return Err(E::InvalidRequest);
+    }
+    let body = if let Some(target) = profile.tailnet {
+        if key.is_some() {
+            return Err(E::InvalidProfile);
+        }
+        tailnet::request_models(target, deadline)?
+    } else {
+        let mut url = profile.endpoint.clone();
+        let prefix = url
+            .path()
+            .strip_suffix("/chat/completions")
+            .ok_or(E::InvalidProfile)?;
+        let path = format!("{prefix}/models");
+        url.set_path(&path);
+        standard_exchange(profile, url, None, key, deadline)?
+    };
+    remaining(deadline)?;
+    decode_model_catalog(body, key)
+}
+fn decode_model_catalog(body: Vec<u8>, secret: Option<&str>) -> Result<Vec<String>, ProviderError> {
+    use ProviderError as E;
+    #[derive(Deserialize)]
+    struct Catalog {
+        data: Vec<Model>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        id: String,
+    }
+    let body = Zeroizing::new(body);
+    let catalog: Catalog = serde_json::from_slice(&body).map_err(|_| E::InvalidResponse)?;
+    if catalog.data.is_empty() || catalog.data.len() > 128 {
+        return Err(E::InvalidResponse);
+    }
+    let mut models = Vec::new();
+    for p in catalog.data {
+        if p.id.trim().is_empty()
+            || p.id.len() > 160
+            || p.id.chars().any(char::is_control)
+            || secret.is_some_and(|k| p.id.contains(k))
+        {
+            return Err(E::InvalidResponse);
+        }
+        if !models.contains(&p.id) {
+            models.push(p.id);
+        }
+    }
+    Ok(models)
+}
+
 fn standard_request(
     profile: &Profile,
     chat: &ChatRequest<'_>,
+    secret: Option<&str>,
+    deadline: Instant,
+) -> Result<Vec<u8>, ProviderError> {
+    standard_exchange(
+        profile,
+        profile.endpoint.clone(),
+        Some(chat),
+        secret,
+        deadline,
+    )
+}
+
+fn standard_exchange(
+    profile: &Profile,
+    url: Url,
+    chat: Option<&ChatRequest<'_>>,
     secret: Option<&str>,
     deadline: Instant,
 ) -> Result<Vec<u8>, ProviderError> {
@@ -544,7 +667,10 @@ fn standard_request(
         builder = builder.resolve("localhost", SocketAddr::from(([127, 0, 0, 1], 0)));
     }
     let client = builder.build().map_err(|_| E::Unavailable)?;
-    let mut request = client.post(profile.endpoint.clone()).json(chat);
+    let mut request = match chat {
+        Some(chat) => client.post(url).json(chat),
+        None => client.get(url).header(header::ACCEPT, "application/json"),
+    };
     if let Some(secret) = secret {
         let bearer = Zeroizing::new(format!("Bearer {secret}"));
         let mut auth = header::HeaderValue::from_str(&bearer).map_err(|_| E::InvalidKey)?;

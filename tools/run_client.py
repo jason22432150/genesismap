@@ -17,6 +17,7 @@ from pathlib import Path
 from valley_probe import exercise_valley
 from chronicle_probe import exercise_chronicle
 from battle_probe import exercise_battle
+from wizard_probe import exercise_wizard
 from resident_ai_activity_probe import run_resident_ai_activity_probe
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -233,6 +234,7 @@ def main():
             ["--headless", "--script", str(ROOT / "tools" / "battle_game.gd"), "--", *ports],
             "GENESIS_BATTLE_REAL_MODELS_OK",
         ))
+        exercise_wizard(engine, CLIENT)
         run_resident_ai_activity_probe(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",
                         str(tmp / "playable-test.sqlite")], "GENESIS_PLAYABLE_NATIVE_OK")

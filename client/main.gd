@@ -25,6 +25,7 @@ const ResidentialSmoke = preload("res://residential_expansion_smoke.gd")
 const FootprintSmoke = preload("res://building_footprints_smoke.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
+const AIWorldWizard = preload("res://ai_world_wizard.gd")
 const AISmoke = preload("res://ai_smoke.gd")
 const TailnetProviderSmoke = preload("res://tailnet_provider_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
@@ -161,6 +162,7 @@ var valley_panel: ValleyPanel
 var chronicle_panel: ChroniclePanel
 var tribes_panel: TribePanel
 var ai_panel: AIPanel
+var ai_world_wizard: AIWorldWizard
 var campaign_panel: CampaignPanel
 var guard_button: CheckButton
 var auto_enabled := true
@@ -293,7 +295,8 @@ func _row(parent: Container) -> HBoxContainer:
 
 func _options(parent: Container, values: Array, name_id: String) -> OptionButton:
 	var field := OptionButton.new()
-	field.name = name_id
+	if not name_id.is_empty():
+		field.name = name_id
 	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	field.fit_to_longest_item = false
 	field.clip_text = true
@@ -306,7 +309,8 @@ func _options(parent: Container, values: Array, name_id: String) -> OptionButton
 func _number(parent: Container, label: String, least: int, most: int, value: int, name_id: String) -> SpinBox:
 	parent.add_child(_label(label, 14, MUTED))
 	var field := SpinBox.new()
-	field.name = name_id
+	if not name_id.is_empty():
+		field.name = name_id
 	field.min_value = least
 	field.max_value = most
 	field.value = value
@@ -383,6 +387,9 @@ func _make_layout() -> void:
 	header_row.add_child(full_map_button)
 	header_row.add_child(detail_map_button)
 	header_row.add_child(_button(_tr("文明紀事", "Chronicle"), func(): chronicle_panel.toggle(), "ChronicleToggle"))
+	var wizard_entry := _button(_tr("開始 AI 世界", "Start AI World"), func(): ai_world_wizard.open(), "StartAIWorld")
+	HudShell.style_button(wizard_entry, "selected")
+	header_row.add_child(wizard_entry)
 	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -466,6 +473,9 @@ func _make_layout() -> void:
 	chronicle_panel.setup(self)
 	_make_tile_context()
 	_build_sidebar()
+	ai_world_wizard = AIWorldWizard.new()
+	add_child(ai_world_wizard)
+	ai_world_wizard.setup(self)
 	resized.connect(_resize_hud)
 	_resize_hud()
 
@@ -1708,6 +1718,15 @@ func _poll_ai_status(refresh_panel := true) -> void:
 		_update_readout()
 	if refresh_panel and ai_panel != null:
 		ai_panel.refresh(state)
+		_refresh_ai_profile_choices(state)
+
+func _refresh_ai_profile_choices(state: Dictionary) -> void:
+	if is_instance_valid(valley_panel):
+		valley_panel.refresh_profiles(state)
+	if is_instance_valid(chronicle_panel):
+		chronicle_panel.refresh_profiles(state)
+	if is_instance_valid(ai_world_wizard):
+		ai_world_wizard.profiles_changed(state)
 
 func _selected_resident() -> Dictionary:
 	if mode == Mode.EDITOR or tribes_panel.is_choosing_footprint():
@@ -2118,6 +2137,11 @@ func _redo() -> void:
 		_report_edit(world.redo_edit())
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if is_instance_valid(ai_world_wizard) and ai_world_wizard.visible:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+			ai_world_wizard.close()
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		if selection_card.visible and not tile_context.visible and not spawn_species_menu.visible:
 			_dismiss_map_selection()

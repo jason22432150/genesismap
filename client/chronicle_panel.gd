@@ -198,23 +198,27 @@ func _start() -> void:
 	show_tab("history")
 	show()
 
-func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
-	_view = view
-	_ai = ai
+func refresh_profiles(ai: Dictionary) -> void:
 	var next: Array[String] = ["local"]
-	_profiles = {"local": _tr("離線規則","Offline")}
+	var names := {"local": _tr("離線規則","Offline")}
 	for p: Dictionary in ai.get("profiles", []):
 		var alias := str(p.get("id",""))
 		next.append(alias)
-		_profiles[alias] = "%s · %s" % [alias, str(p.get("model",""))]
+		names[alias] = "%s · %s" % [alias, str(p.get("model",""))]
 	for pick in picks:
 		var before := aliases[pick.selected] if pick.selected >= 0 and pick.selected < aliases.size() else "local"
-		if aliases != next or pick.item_count != next.size():
+		if aliases != next or _profiles != names or pick.item_count != next.size():
 			pick.clear()
 			for n in next:
-				pick.add_item(_profiles[n])
+				pick.add_item(names[n])
 			pick.select(maxi(0,next.find(before)))
 	aliases = next
+	_profiles = names
+
+func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
+	_view = view
+	_ai = ai
+	refresh_profiles(ai)
 	refresh_controls()
 	if app.tutorial_active:
 		hide()

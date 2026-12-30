@@ -465,3 +465,84 @@ fn scheduler_deadline_also_bounds_a_started_response_body() {
     assert!(matches!(result, Err(ProviderError::Timeout)));
     worker.join().unwrap();
 }
+
+#[test]
+fn wizard_normalizes_address_without_trusting_or_scanning_other_destinations() {
+    assert_eq!(
+        wizard_chat_endpoint("http://127.0.0.1:8080").unwrap(),
+        "http://127.0.0.1:8080/v1/chat/completions"
+    );
+    assert_eq!(
+        wizard_chat_endpoint("https://example.net/openai/v1/").unwrap(),
+        "https://example.net/openai/v1/chat/completions"
+    );
+    assert_eq!(
+        wizard_chat_endpoint("http://127.0.0.1:8080/v1/chat/completions").unwrap(),
+        "http://127.0.0.1:8080/v1/chat/completions"
+    );
+    for bad in [
+        "127.0.0.1:8080",
+        "http://a@localhost",
+        "http://localhost?a=b",
+        "https://example.net/#frag",
+        "ftp://localhost",
+        "http://localhost/../v1",
+        "http://localhost/other%2fpath",
+        "http://localhost/v1/chat/completions/more",
+    ] {
+        assert_eq!(
+            wizard_chat_endpoint(bad),
+            Err(ProviderError::InvalidProfile),
+            "{bad}"
+        );
+    }
+    let remote = wizard_chat_endpoint("http://192.168.0.1:1234").unwrap();
+    assert!(matches!(
+        Profile::new("a", &remote, "model", true, 1000),
+        Err(ProviderError::InvalidProfile)
+    ));
+}
+
+#[test]
+fn wizard_catalog_uses_only_get_and_returns_bounded_sanitized_models() {
+    let (url, worker) = server(|mut stream| {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut heads = Vec::new();
+        let mut byte = [0];
+        while !heads.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            heads.push(byte[0]);
+        }
+        let headers = String::from_utf8(heads).unwrap();
+        assert!(headers.starts_with("GET /v1/models HTTP/1.1\r\n"));
+        assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+        respond(
+            &mut stream,
+            "200 OK",
+            r#"{"data":[{"id":"model-z"},{"id":"model-a"},{"id":"model-z"}]}"#,
+        );
+    });
+    let profile = Profile::new("fixture", &url, "manual", false, 3000).unwrap();
+    assert_eq!(
+        discover_models(&profile, None).unwrap(),
+        vec!["model-z".to_string(), "model-a".to_string()]
+    );
+    worker.join().unwrap();
+    assert_eq!(
+        decode_model_catalog(
+            br#"{"data":[{"id":"very-secret"}]}"#.to_vec(),
+            Some("secret")
+        ),
+        Err(ProviderError::InvalidResponse)
+    );
+    assert_eq!(
+        decode_model_catalog(br#"{"data":[{"id":"invalid\nname"}]}"#.to_vec(), None),
+        Err(ProviderError::InvalidResponse)
+    );
+    assert_eq!(
+        decode_model_catalog(br#"{"data":[]}"#.to_vec(), None),
+        Err(ProviderError::InvalidResponse)
+    );
+}
