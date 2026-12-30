@@ -837,6 +837,66 @@ impl GenesisWorld {
         true
     }
 
+    /// A human-confirmed wizard candidate, validated and fully constructed
+    /// before any existing simulation or its agents are replaced.
+    #[func]
+    fn begin_configured_world(
+        &mut self,
+        scenario: i64,
+        map: i64,
+        seed: i64,
+        dimensions: Vector2i,
+        species_codes: PackedInt32Array,
+        counts: PackedInt32Array,
+    ) -> bool {
+        use genesis_core::{MapPreset, Scenario, VillageSpec, WorldSetup};
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let scenario = match scenario {
+            0 => Scenario::Valley,
+            1 => Scenario::Civilization,
+            _ => return false,
+        };
+        let map = match map {
+            0 => MapPreset::Plain,
+            1 => MapPreset::Valley,
+            2 => MapPreset::WoodedHills,
+            _ => return false,
+        };
+        let (Ok(seed), Ok(width), Ok(height)) = (
+            u64::try_from(seed),
+            u32::try_from(dimensions.x),
+            u32::try_from(dimensions.y),
+        ) else {
+            return false;
+        };
+        if species_codes.len() != counts.len() || !(2..=3).contains(&counts.len()) {
+            return false;
+        }
+        let mut villages = Vec::new();
+        for (&code, &count) in species_codes.as_slice().iter().zip(counts.as_slice()) {
+            let (Some(species), Ok(count)) = (species(i64::from(code)), u16::try_from(count))
+            else {
+                return false;
+            };
+            villages.push(VillageSpec { species, count });
+        }
+        let setup = WorldSetup {
+            scenario,
+            map,
+            seed,
+            width,
+            height,
+            villages,
+        };
+        let Ok(sim) = Simulation::configured_world(&setup) else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
     #[func]
     fn begin_civilization_demo(&mut self) -> bool {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {

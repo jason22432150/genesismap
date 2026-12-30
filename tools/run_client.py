@@ -261,6 +261,7 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "world_atmosphere_integration_probe.gd")], "GENESIS_WORLD_ATMOSPHERE_INTEGRATION_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "three_pane_probe.gd")], "GENESIS_THREE_PANE_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "control_window_probe.gd")], "GENESIS_CONTROL_WINDOW_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "world_setup_wizard_probe.gd")], "GENESIS_WORLD_SETUP_WIZARD_OK")
         exercise_wizard(engine, CLIENT)
         exercise_preset(engine, CLIENT, tmp)
         exercise_transcript(engine, CLIENT, tmp)

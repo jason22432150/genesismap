@@ -35,8 +35,7 @@ func _process(_dt: float) -> bool:
 			wizard.open()
 			wizard.scenario_pick.select(1)
 			wizard.scenario_pick.item_selected.emit(1)
-			wizard.next.pressed.emit()
-			wizard.next.pressed.emit()
+			for i in range(4): wizard.next.pressed.emit()
 		"wizard_close": scene.ai_world_wizard.close()
 		"off": server.toggle.button_pressed=false
 		"on":

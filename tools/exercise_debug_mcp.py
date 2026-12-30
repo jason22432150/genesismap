@@ -120,6 +120,12 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert all(wizard_ids[f"WizardRole{i}"]["type"]=="human_only" for i in range(6))
                 assert wizard_ids["WizardBudget"]["type"]=="human_only"
                 assert wizard_ids["WizardUnlimitedLocal"]["type"]=="human_only"
+                setup_ids = ['WizardMapPreset', 'WizardMapSize', 'WizardMapSeed', 'WizardMapReroll', 'WizardVillageSpecies0', 'WizardVillageSpecies1', 'WizardVillageSpecies2', 'WizardVillagePopulation0', 'WizardVillagePopulation1', 'WizardVillagePopulation2']
+                assert all(wizard_ids[ident]["type"]=="human_only" for ident in setup_ids)
+                for ident in setup_ids:
+                    action("get",False,id=ident)
+                    action("invoke",False,id=ident)
+                    action("set",False,id=ident,value=0)
                 assert next(x for x in rows if x["id"]=="AIUnlimitedLocal")["type"]=="human_only"
                 for i in range(12):
                     assert next(x for x in rows if x["id"]==f"ValleyJournalRow{i}")["type"]=="human_only"

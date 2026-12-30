@@ -14,14 +14,16 @@
 
 ## 快速開始
 
-上方「設定」或左側「更多」會開啟獨立設定中心（一般、顯示、操作、世界、AI 模型、存檔、進階、教學）。地圖不被內容寬度推動，模擬繼續原本的執行／暫停狀態；離開用「返回遊戲」或 Esc。AI 四步嚮導由上方直接開啟，或於設定中心的 AI 模型頁開始。手動連線／憑證與預算仍在進階 AI 設定；離開設定會清掉未儲存 API Key，不變更已儲存金鑰。MCP 配對移至「設定 → 進階」。世界替換或載入須經真人明確確認。
+上方「設定」或左側「更多」會開啟獨立設定中心（一般、顯示、操作、世界、AI 模型、存檔、進階、教學）。地圖不被內容寬度推動，模擬繼續原本的執行／暫停狀態；離開用「返回遊戲」或 Esc。AI 六步嚮導由上方直接開啟，或於設定中心的 AI 模型頁開始。手動連線／憑證與預算仍在進階 AI 設定；離開設定會清掉未儲存 API Key，不變更已儲存金鑰。MCP 配對移至「設定 → 進階」。世界替換或載入須經真人明確確認。
 
-### 使用「開始 AI 世界」四步嚮導
+### 使用「開始 AI 世界」六步嚮導
 
-1. 選擇雙谷糧約（16 位居民／2 位議會代理）或文明紀事（36 位居民／6 位議會與人物代理）。
-2. 有現成模型可跳過。新增時填服務位址（例如 `http://127.0.0.1:8080`），自動補全 Chat Completions 端點。按「測試 API／讀取模型清單」才送出清單請求（無推論）；失敗可手填模型。明確儲存的連線僅限本次工作階段。
-3. 每位參與者選已儲存的模型或「離線規則」。選單立即反映連線變動，不需推進遊戲時間。文明紀事可設定每位代理的外部請求次數。
-4. 核對人口、代理、決策與請求上限，再按「開始觀察」才替換目前未儲存的世界。不覆寫任何存檔；兩種情境均沿用既有「暫停自動存檔」規則，內容需手動儲存。
+1. 選情境：雙谷糧約（兩村、兩位議會代理）或文明紀事（三村、六位議會與人物代理）。
+2. 選地圖：開闊平原、河谷、林地丘陵是真實原生地形；每次開啟嚮導提供新隨機種子，可重新抽選或手填。尺寸可用情境原始大小（64×48 或 80×64）、128×96、256×192。相同設定與種子可重現初始世界，外部模型後續決策未必相同。選「原始示範」則保留以前固定種子、尺寸與角色。
+3. 選種族與人口：各村可為人類、精靈、矮人、獸人，種族實際影響居民生命週期與消耗；雙谷每村 4–12 人（預設8）、文明紀事 6–24 人（預設12）。人口較多可能加重糧食壓力，兩個情境的模型代理數量仍是2／6。「原始示範」使用固定人口及種族。
+4. AI 連線：已有模型可跳過。新增時填服務位址（例如 `http://127.0.0.1:8080`），自動補全 Chat Completions 端點。按「測試 API／讀取模型清單」才送出清單請求（無推論）；失敗可手填模型。明確儲存的連線僅限本次工作階段。
+5. 分配模型：每位參與者選已儲存的模型或「離線規則」。選單立即反映連線變動，不需推進遊戲時間。文明紀事可設定每位代理的外部請求次數。
+6. 核對種子、尺寸、種族、總人口、代理、決策與請求上限，再按「開始觀察」才替換目前未儲存的世界。建立失敗時原世界不變。不覆寫任何存檔；兩種情境均沿用既有「暫停自動存檔」規則，內容需手動儲存。
 
 「已設定」不等於 API 可用；「API／清單測試成功」也不等於模型推論或遊戲決策成功。開始之後才會依既有安全與預算規則送出遊戲決策。Mac/Linux 遠端 HTTP 需手動 SSH 轉送到本機迴圈，或使用需要 API Key 的遠端 HTTPS；Windows Tailscale HTTP 保留既有驗證與明確同意，不能傳 API Key。進階控制仍可使用。取消不替換世界，保持暫停以避免意外啟動外部代理。
 
@@ -36,7 +38,7 @@ GENESIS_AI_MODEL=your-local-model
 GENESIS_AI_LLAMA_CPP=true
 ```
 
-重新開啟遊戲，「開始 AI 世界」第 2 步與進階 AI 設定會預填並標記 `.env` 來源。只支援 `127.0.0.1`、`localhost`、`[::1]` 的本機無金鑰連線；遠端 HTTPS/Tailscale 仍走既有手動設定。請核對模型後按「儲存此連線」；未保存不建立連線，未主動測試不讀取模型清單，不自行推論、建立 SSH 或開始世界。雙谷新分配可預選剛確認的同一連線，仍可自由更改並按最後「開始觀察」。不限次數仍須真人每次確認，不能從 `.env` 開啟。`API Key`、Token 等禁止加入；須用系統安全憑證儲存。未知、重複、展開、URL 夾帶憑證等不合法內容會整份忽略，回到手動填寫。
+重新開啟遊戲，「開始 AI 世界」第 4 步與進階 AI 設定會預填並標記 `.env` 來源。只支援 `127.0.0.1`、`localhost`、`[::1]` 的本機無金鑰連線；遠端 HTTPS/Tailscale 仍走既有手動設定。請核對模型後按「儲存此連線」；未保存不建立連線，未主動測試不讀取模型清單，不自行推論、建立 SSH 或開始世界。雙谷新分配可預選剛確認的同一連線，仍可自由更改並按最後「開始觀察」。不限次數仍須真人每次確認，不能從 `.env` 開啟。`API Key`、Token 等禁止加入；須用系統安全憑證儲存。未知、重複、展開、URL 夾帶憑證等不合法內容會整份忽略，回到手動填寫。
 
 `.env` 是 Git 忽略的本機檔案，不能提交；只有不含個人資料的 `.env.example` 進入版本控制。源碼版只從自身專案根讀取，不搜尋執行目錄；正式預覽包不包含、不讀此檔。既有存檔與已運行的世界不受影響。
 
@@ -75,7 +77,7 @@ GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立
 
 ## 自架 llama.cpp 不限次數
 
-1. 「開始 AI 世界」第 2 步，或「設定 → AI 模型 → 進階 AI 設定」的連線設定，選 llama.cpp 相容模式、關閉 API Key，填寫本人控制的本機迴環連線（含你自行建立的 SSH 轉送）或 Windows 已驗證 Tailnet HTTP。
+1. 「開始 AI 世界」第 4 步，或「設定 → AI 模型 → 進階 AI 設定」的連線設定，選 llama.cpp 相容模式、關閉 API Key，填寫本人控制的本機迴環連線（含你自行建立的 SSH 轉送）或 Windows 已驗證 Tailnet HTTP。
 2. **只有確認是自己管理、非付費代理的 llama.cpp**，才手動勾「自架 llama.cpp：不限次數」，再儲存連線並指派角色。預設有限；更改身分、端點、模型、憑證／信任或相容模式會撤銷草稿勾選，重新儲存不勾選即回有限模式。僅本執行階段有效；不能由 MCP 啟用或代為儲存不限連線。URL 和相容勾選不代表已確認服務所有權。HTTPS 遠端付費服務、需金鑰連線均保持有限額度。
 3. 觀察畫面可見每位代理實際嘗試數、連線實際派發數、有限用量與上限、暫停原因。有限模式耗用的額度獨立於不限模式，不會因更換 alias 的設定、重開世界或在兩模式間切換而補回連線或全階段額度。單一世界的角色額度與舊版一致。
 4. 不限次數只解除累計配額（角色、連線、工作階段）；仍受每位代理間隔、每次決策最多兩次、12 秒請求／27 秒決策、四個實體並行工作、128 輸出 token、安全傳輸與結構化提案驗證限制。逾時或服務失敗仍按原備援設定執行。暫停代理和暫停世界是不同狀態。
@@ -206,7 +208,7 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 
 以下是文明分支本版逐項審閱的穩定 ID；工具會重新查詢目前畫面並檢查可見、可編輯狀態。未列入的新控制項預設拒絕，僅以類型與未審閱個數列出，不回傳文字內容。
 
-四步 AI 世界嚮導另有明確的人員限定 ID：`StartAIWorld`、`WizardScenario`、`WizardAlias`、`WizardAddress`、`WizardRequiresKey`、`WizardTailnet`、`WizardLlama`、`WizardKey`、`WizardProbe`、`WizardCatalog`、`WizardModel`、`WizardSaveProfile`、`WizardRole0` 至 `WizardRole5`、`WizardBudget`、`WizardCancel`、`WizardBack`、`WizardNext`、`WizardFinish`。另含 `WizardUnlimitedLocal`。這些控制不透過 MCP 讀取、執行或截圖；動態角色 ID 僅在對應頁面建立，仍保留固定分類。原有進階設定 ID 與權限不變。設定中心安全頁籤可透過既有 More 按鈕或新增 SettingsGeneral、SettingsDisplay、SettingsControls、SettingsAdvanced、SettingsCenterClose 導覽；SettingsStartWizard、SettingsCancelAction、SettingsConfirmAction 只允許人工操作。
+六步 AI 世界嚮導另有明確的人員限定 ID：`StartAIWorld`、`WizardScenario`、`WizardMapPreset`、`WizardMapSize`、`WizardMapSeed`、`WizardMapReroll`、`WizardVillageSpecies0` 至 `WizardVillageSpecies2`、`WizardVillagePopulation0` 至 `WizardVillagePopulation2`、`WizardAlias`、`WizardAddress`、`WizardRequiresKey`、`WizardTailnet`、`WizardLlama`、`WizardKey`、`WizardProbe`、`WizardCatalog`、`WizardModel`、`WizardSaveProfile`、`WizardRole0` 至 `WizardRole5`、`WizardBudget`、`WizardCancel`、`WizardBack`、`WizardNext`、`WizardFinish`。另含 `WizardUnlimitedLocal`。這些控制不透過 MCP 讀取、執行或截圖；動態角色 ID 僅在對應頁面建立，仍保留固定分類。原有進階設定 ID 與權限不變。設定中心安全頁籤可透過既有 More 按鈕或新增 SettingsGeneral、SettingsDisplay、SettingsControls、SettingsAdvanced、SettingsCenterClose 導覽；SettingsStartWizard、SettingsCancelAction、SettingsConfirmAction 只允許人工操作。
 
 ### BUTTONS (104)
 
@@ -228,9 +230,9 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 
 `Seed`, `AIModel`, `AIProfileID`, `AIEndpoint`
 
-### PROTECTED (46)
+### PROTECTED (56)
 
-`ValleyJournalRow0`, `ValleyJournalRow1`, `ValleyJournalRow2`, `ValleyJournalRow3`, `ValleyJournalRow4`, `ValleyJournalRow5`, `ValleyJournalRow6`, `ValleyJournalRow7`, `ValleyJournalRow8`, `ValleyJournalRow9`, `ValleyJournalRow10`, `ValleyJournalRow11`, `AIUnlimitedLocal`, `WizardUnlimitedLocal`, `AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`, `StartAIWorld`, `WizardCancel`, `WizardBack`, `WizardNext`, `WizardFinish`, `WizardScenario`, `WizardAlias`, `WizardAddress`, `WizardRequiresKey`, `WizardTailnet`, `WizardLlama`, `WizardKey`, `WizardProbe`, `WizardCatalog`, `WizardModel`, `WizardSaveProfile`, `WizardRole0`, `WizardRole1`, `WizardRole2`, `WizardRole3`, `WizardRole4`, `WizardRole5`, `WizardBudget`, `SettingsStartWizard`, `SettingsCancelAction`, `SettingsConfirmAction`
+`ValleyJournalRow0`, `ValleyJournalRow1`, `ValleyJournalRow2`, `ValleyJournalRow3`, `ValleyJournalRow4`, `ValleyJournalRow5`, `ValleyJournalRow6`, `ValleyJournalRow7`, `ValleyJournalRow8`, `ValleyJournalRow9`, `ValleyJournalRow10`, `ValleyJournalRow11`, `AIUnlimitedLocal`, `WizardUnlimitedLocal`, `AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`, `StartAIWorld`, `WizardCancel`, `WizardBack`, `WizardNext`, `WizardFinish`, `WizardScenario`, `WizardMapPreset`, `WizardMapSize`, `WizardMapSeed`, `WizardMapReroll`, `WizardVillageSpecies0`, `WizardVillageSpecies1`, `WizardVillageSpecies2`, `WizardVillagePopulation0`, `WizardVillagePopulation1`, `WizardVillagePopulation2`, `WizardAlias`, `WizardAddress`, `WizardRequiresKey`, `WizardTailnet`, `WizardLlama`, `WizardKey`, `WizardProbe`, `WizardCatalog`, `WizardModel`, `WizardSaveProfile`, `WizardRole0`, `WizardRole1`, `WizardRole2`, `WizardRole3`, `WizardRole4`, `WizardRole5`, `WizardBudget`, `SettingsStartWizard`, `SettingsCancelAction`, `SettingsConfirmAction`
 
 `ControlWindowToggle`／`ControlWindowDock` 與三個 `ControlWindowControls`／`ControlWindowJournal`／`ControlWindowChronicle` 安全導覽只操作本程式內既有 UI；不支援獨立原生窗時不允許開啟；副窗被主窗設定或人工確認封鎖時不能以 MCP 繞過。MCP 截圖仍只擷取主遊戲 viewport。`HudCollapse`／`HudExpand` 與 `ValleyJournalMapToggle` 僅切換介面、不前進遊戲或呼叫模型。分隔線由人員拖曳；MCP 不合成任意滑鼠輸入。上述嚮導、設定中心及手札明細位置皆為人員限定；手札明細位置會隨最新紀錄或篩選變動，僅供人工操作。
 

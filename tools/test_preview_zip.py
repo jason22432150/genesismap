@@ -73,7 +73,10 @@ class PreviewArchiveTests(unittest.TestCase):
             "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
             "DebugMcpToggle", "DebugMcpPair", "AIUnlimitedLocal", "WizardUnlimitedLocal",
             "StartAIWorld", "WizardCancel", "WizardBack", "WizardNext", "WizardFinish",
-            "WizardScenario", "WizardAlias", "WizardAddress", "WizardRequiresKey",
+            "WizardScenario", "WizardMapPreset", "WizardMapSize", "WizardMapSeed", "WizardMapReroll",
+            *(f"WizardVillageSpecies{i}" for i in range(3)),
+            *(f"WizardVillagePopulation{i}" for i in range(3)),
+            "WizardAlias", "WizardAddress", "WizardRequiresKey",
             "WizardTailnet", "WizardLlama", "WizardKey", "WizardProbe", "WizardCatalog",
             "WizardModel", "WizardSaveProfile", "WizardBudget", "SettingsStartWizard",
             "SettingsCancelAction", "SettingsConfirmAction",
@@ -85,7 +88,7 @@ class PreviewArchiveTests(unittest.TestCase):
         self.assertTrue({"ControlWindowToggle", "ControlWindowDock", "ControlWindowControls", "ControlWindowJournal", "ControlWindowChronicle"}.issubset(native["BUTTONS"]), "native control window navigation floor changed")
         self.assertTrue({"AITranscriptToggle", "AITranscriptClose"}.issubset(native["BUTTONS"]), "transcript navigation missing")
         self.assertEqual({x for x in seen if x.startswith("AITranscript")}, {"AITranscriptToggle","AITranscriptClose"}, "private transcript leaked into MCP registry")
-        self.assertGreaterEqual(len(seen), 210, "stable inventory lost existing controls")
+        self.assertGreaterEqual(len(seen), 220, "stable inventory lost existing controls")
 
     def test_packs_consolidated_ai_guide_and_complete_mcp_inventory(self):
         from package_preview import ROOT, copy_mcp_payload
@@ -123,7 +126,7 @@ class PreviewArchiveTests(unittest.TestCase):
         changed_registry = registry.replace('const BUTTONS := "', 'const BUTTONS := "AIUnlimitedLocal ', 1)
         changed_registry = changed_registry.replace(" AIUnlimitedLocal WizardUnlimitedLocal", " WizardUnlimitedLocal", 1)
         changed_guide = re.sub(r"### BUTTONS \((\d+)\)\n\n", lambda m: f"### BUTTONS ({int(m.group(1))+1})\n\n`AIUnlimitedLocal`, ", guide, count=1)
-        changed_guide = changed_guide.replace("### PROTECTED (46)", "### PROTECTED (45)", 1)
+        changed_guide = re.sub(r"### PROTECTED \((\d+)\)", lambda m: f"### PROTECTED ({int(m.group(1))-1})", changed_guide, count=1)
         changed_guide = changed_guide.replace("`AIUnlimitedLocal`, `WizardUnlimitedLocal`", "`WizardUnlimitedLocal`", 1)
         with self.assertRaisesRegex(AssertionError, "human-only safety floor changed"):
             self.assert_inventory_matches_registry(changed_registry, changed_guide)

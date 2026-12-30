@@ -198,15 +198,18 @@ func _start() -> void:
 	if not app.world.begin_civilization_demo():
 		notice.text = _tr("建立世界失敗，原世界不變。","Cannot create the world.")
 		return
+	complete_start(chosen, int(budget.value))
+
+func complete_start(chosen: Array[String], attempts: int) -> void:
 	app._after_world_change()
 	var failed := false
 	for side in range(3):
 		var tribe_id := side + 1
-		if not app.world.configure_ai_agent(0, tribe_id, chosen[2 * side], 60, int(budget.value)).is_empty():
+		if not app.world.configure_ai_agent(0, tribe_id, chosen[2 * side], 60, attempts).is_empty():
 			failed = true
 		for p in app.ui_snapshot.residents:
 			if p.get("tribe_id") != null and int(p.tribe_id) == tribe_id:
-				if not app.world.configure_ai_agent(1, int(p.id), chosen[2 * side + 1], 60, int(budget.value)).is_empty():
+				if not app.world.configure_ai_agent(1, int(p.id), chosen[2 * side + 1], 60, attempts).is_empty():
 					failed = true
 				break
 	app.world_title_code = "civilization"

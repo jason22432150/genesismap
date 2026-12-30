@@ -47,6 +47,9 @@ func _start() -> void:
 		chosen.append(aliases[pick.selected])
 	if not app.world.begin_valley_demo():
 		return
+	complete_start(chosen)
+
+func complete_start(chosen: Array[String]) -> void:
 	app._after_world_change()
 	var failed := false
 	for i in range(2):
@@ -56,7 +59,9 @@ func _start() -> void:
 	app._sync_autosave_note()
 	app._set_mode(app.Mode.OBSERVER)
 	app._show_hud_section("observe")
-	app.world_atlas.focus_tile(Vector2i(28, 22), true, 22.0)
+	var camps: Array = app.ui_snapshot.tribes
+	var center := Vector2i(roundi((float(camps[0].x) + float(camps[1].x)) / 2.0), roundi((float(camps[0].y) + float(camps[1].y)) / 2.0))
+	app.world_atlas.focus_tile(center, true, 22.0)
 	app._set_paused(false)
 	app.message = app._tr("代理指派未完成，未接上的村落採離線規則。", "An assignment failed; unassigned villages use offline rules.") if failed else app._tr("觀察開始。每 60 Tick 收成一次，看看誰會在鄰居缺糧時伸出援手。", "Watch each 60-tick harvest. Who helps when the other village runs short?")
 	app._update_readout()

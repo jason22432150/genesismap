@@ -105,9 +105,9 @@ func _run() -> void:
 		await check_stable(expected, str(dimensions)+" short footer status")
 		app.ai_world_wizard.open()
 		await check_stable(expected, str(dimensions)+" wizard opened")
-		for page in [1, 2, 3, 0]:
+		for page in [1, 2, 3, 4, 5, 0]:
 			app.ai_world_wizard._show_step(page)
-			if page == 2:
+			if page == 4:
 				for pick in app.ai_world_wizard.role_picks:
 					pick.select(1)
 					pick.item_selected.emit(1)

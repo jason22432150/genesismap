@@ -55,7 +55,7 @@ func _run() -> void:
 	check(app._read_ai_status().get("profiles", []).is_empty(), "startup must not save profile")
 	app.ai_world_wizard.open()
 	var wizard = app.ai_world_wizard
-	wizard.next.pressed.emit()
+	for i in range(3): wizard.next.pressed.emit()
 	check(wizard.alias.text == "fixture-local" and wizard.address.text == base and wizard.model.text == "fixture/model-v1", "wizard loaded draft")
 	check(wizard.llama.button_pressed and not wizard.requires_key.button_pressed and not wizard.unlimited_local.button_pressed and wizard.key.text.is_empty(), "safe defaults and explicit unlimited")
 	check(wizard.feedback.text.contains(".env"), "wizard source visible")
@@ -74,7 +74,7 @@ func _run() -> void:
 	check(app.debug_world_generation == generation, "confirmation must not auto-start")
 	wizard.close()
 	app.ai_world_wizard.open()
-	wizard.next.pressed.emit()
+	for i in range(3): wizard.next.pressed.emit()
 	check(wizard.alias.text == "fixture-local", "reopen prefill")
 	wizard.close()
 	var panel = app.ai_panel

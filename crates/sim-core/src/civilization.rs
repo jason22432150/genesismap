@@ -628,7 +628,7 @@ impl Simulation {
         self.civilization.as_ref()
     }
     pub fn civilization_demo() -> Result<Self, String> {
-        let mut s = Self::with_ecology(971, 80, 64).map_err(|_| "dimensions")?;
+        let mut s = Self::with_scenario_ecology(971, 80, 64).map_err(|_| "dimensions")?;
         // Connected fictional playfield keeps village encounters observable.
         for operation in [
             EditOperation::SetTerrain(Terrain::Grassland),
@@ -645,11 +645,21 @@ impl Simulation {
             })
             .map_err(|_| "playfield")?;
         }
-        for (species, x, y) in [
-            (Species::Human, 20, 22),
-            (Species::Elf, 40, 22),
-            (Species::Dwarf, 30, 41),
-        ] {
+        Self::start_civilization(
+            s,
+            &[
+                (Species::Human, 12, 20, 22),
+                (Species::Elf, 12, 40, 22),
+                (Species::Dwarf, 12, 30, 41),
+            ],
+        )
+    }
+
+    pub(crate) fn start_civilization(
+        mut s: Self,
+        camps: &[(Species, u16, u32, u32)],
+    ) -> Result<Self, String> {
+        for &(species, count, x, y) in camps {
             for operation in [
                 EditOperation::SetTerrain(Terrain::Grassland),
                 EditOperation::SetElevation(1),
@@ -702,7 +712,7 @@ impl Simulation {
             }
             s.queue(Command::FoundTribe {
                 species,
-                count: 12,
+                count,
                 x,
                 y,
             })?;

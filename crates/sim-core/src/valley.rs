@@ -175,7 +175,7 @@ impl Simulation {
         self.valley.as_ref()
     }
     pub fn valley_demo() -> Result<Self, String> {
-        let mut s = Self::with_ecology(81, 64, 48).map_err(|_| "dimensions")?;
+        let mut s = Self::with_scenario_ecology(81, 64, 48).map_err(|_| "dimensions")?;
         for operation in [
             EditOperation::SetTerrain(Terrain::Grassland),
             EditOperation::SetElevation(1),
@@ -191,7 +191,14 @@ impl Simulation {
             })
             .map_err(|_| "fields")?;
         }
-        for (species, x) in [(Species::Human, 20), (Species::Elf, 35)] {
+        Self::start_valley(s, &[(Species::Human, 8, 20, 22), (Species::Elf, 8, 35, 22)])
+    }
+
+    pub(crate) fn start_valley(
+        mut s: Self,
+        camps: &[(Species, u16, u32, u32)],
+    ) -> Result<Self, String> {
+        for &(species, count, x, y) in camps {
             for (dx, dy, res, amount) in [
                 (0, 2, Resource::Food, 45),
                 (2, 2, Resource::Food, 40),
@@ -201,7 +208,7 @@ impl Simulation {
                 s.edit(MapEdit {
                     area: EditArea::Brush {
                         x: (x as i32 + dx) as u32,
-                        y: (22 + dy) as u32,
+                        y: (y as i32 + dy) as u32,
                         radius: 0,
                     },
                     operation: EditOperation::SetDeposit(Some(Deposit {
@@ -213,9 +220,9 @@ impl Simulation {
             }
             s.queue(Command::FoundTribe {
                 species,
-                count: 8,
+                count,
                 x,
-                y: 22,
+                y,
             })?;
         }
         s.step();

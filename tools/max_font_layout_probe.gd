@@ -70,9 +70,15 @@ func _run() -> void:
 			await settle()
 			app.ai_world_wizard.open()
 			await settle()
-			for page in [0,1,2,3]:
+			for page in [0,1,2,3,4,5]:
 				app.ai_world_wizard._show_step(page)
 				await settle()
+				if page == 1:
+					for field in [app.ai_world_wizard.map_pick,app.ai_world_wizard.map_size,app.ai_world_wizard.map_seed,app.ai_world_wizard.find_child("WizardMapReroll",true,false)]:
+						await reachable(field,"wizard map "+str([zh,dims,field.name]))
+				if page == 2:
+					for field in app.ai_world_wizard.species_picks+app.ai_world_wizard.population_picks:
+						await reachable(field,"wizard race "+str([zh,dims,field.name]))
 				for button in [app.ai_world_wizard.cancel,app.ai_world_wizard.back,app.ai_world_wizard.next,app.ai_world_wizard.finish]:
 					if button.is_visible_in_tree(): await reachable(button,"wizard "+str([zh,dims,page,button.name]))
 			app.ai_world_wizard.close()

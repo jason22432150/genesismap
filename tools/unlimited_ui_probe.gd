@@ -84,7 +84,7 @@ func _run() -> void:
 	app.settings_center.close()
 	await process_frame
 	app.ai_world_wizard.open()
-	app.ai_world_wizard.next.pressed.emit()
+	for i in range(3): app.ai_world_wizard.next.pressed.emit()
 	var wizard = app.ai_world_wizard
 	var wizard_opt = wizard.find_child("WizardUnlimitedLocal", true, false)
 	if wizard_opt == null or wizard_opt.button_pressed:

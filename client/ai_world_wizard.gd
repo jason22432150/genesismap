@@ -15,6 +15,23 @@ var preset_hint: Label
 var _preset_roles_id := ""
 var summary: Label
 var scenario_pick: OptionButton
+const SCENARIO_STEP := 0
+const MAP_STEP := 1
+const VILLAGE_STEP := 2
+const CONNECTION_STEP := 3
+const ASSIGNMENT_STEP := 4
+const CONFIRM_STEP := 5
+var map_pick: OptionButton
+var map_size: OptionButton
+var map_seed: LineEdit
+var map_custom: VBoxContainer
+var map_note: Label
+var seed_feedback: Label
+var villages_box: VBoxContainer
+var village_note: Label
+var species_picks: Array[OptionButton] = []
+var population_picks: Array[SpinBox] = []
+var finish_feedback: Label
 var alias: LineEdit
 var address: LineEdit
 var model: LineEdit
@@ -50,6 +67,9 @@ var _key_needed := false
 var _active_generation := 0
 var _outside_focus := {}
 var _return_focus: WeakRef
+var _interface_chinese := true
+var _translations: Dictionary = {}
+var unlimited_hint: Label
 
 # A full-screen mouse shield alone does not isolate keyboard focus. Save
 # the underlying focus modes and suspend them while setup is visible.
@@ -88,7 +108,7 @@ func _focus_step() -> void:
 	_focusable_controls(pages[step], controls)
 	if not controls.is_empty():
 		controls[0].grab_focus()
-	elif step == 3:
+	elif step == CONFIRM_STEP:
 		# Final confirmation is never focused by default.
 		back.grab_focus()
 	else:
@@ -123,6 +143,7 @@ func _input(event: InputEvent) -> void:
 
 func setup(owner: Control) -> void:
 	app = owner
+	_interface_chinese = app.chinese
 	name = "AIWorldWizard"
 	color = Color(0.02, 0.04, 0.03, 0.92)
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -140,16 +161,20 @@ func setup(owner: Control) -> void:
 	body.add_child(scroll)
 	var stack := app._column(scroll) as VBoxContainer
 	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for i in range(4):
+	for i in range(6):
 		var page := app._column(stack) as VBoxContainer
 		page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pages.append(page)
 	_build_scenarios()
+	_build_map()
+	_build_villages()
 	_build_connections()
-	roles_box = app._column(pages[2])
-	_hint(pages[2], _tr("每個角色必須選定一個已設定模型或離線規則；其他居民仍會自主生活。", "Assign every role a configured model or offline rules. Everyone else lives autonomously."))
-	summary = _hint(pages[3], "")
-	_hint(pages[3], _tr("⚠ 開始會替換目前未儲存的世界，不覆寫現有手動或自動存檔。兩種情境均暫停自動存檔，如要保留請手動儲存。", "Starting replaces the current unsaved world, not existing saves. Autosave is disabled for both scenarios; save manually to keep the new world."))
+	roles_box = app._column(pages[ASSIGNMENT_STEP])
+	_hint(pages[ASSIGNMENT_STEP], _tr("每個角色必須選定一個已設定模型或離線規則；其他居民仍會自主生活。", "Assign every role a configured model or offline rules. Everyone else lives autonomously."))
+	_hint(pages[CONFIRM_STEP], _tr("⚠ 開始會替換目前未儲存的世界，不覆寫現有手動或自動存檔。兩種情境均暫停自動存檔，如要保留請手動儲存。", "Starting replaces the current unsaved world, not existing saves. Autosave is disabled for both scenarios; save manually to keep the new world."))
+	finish_feedback = _hint(pages[CONFIRM_STEP], "")
+	finish_feedback.hide()
+	summary = _hint(pages[CONFIRM_STEP], "")
 	var controls := HFlowContainer.new()
 	body.add_child(controls)
 	cancel = app._button(_tr("取消", "Cancel"), close)
@@ -172,7 +197,49 @@ func setup(owner: Control) -> void:
 	set_process(false)
 
 func _tr(zh: String, en: String) -> String:
+	# Remember only hard-coded translations, not field values, provider model
+	# names or credentials. Existing controls retain the draft on language change.
+	_translations[zh] = [zh, en]
+	_translations[en] = [zh, en]
 	return app._tr(zh, en)
+
+func _translated_label(value: String) -> String:
+	if not _translations.has(value): return value
+	return str(_translations[value][0 if app.chinese else 1])
+
+func _translate_controls(node: Node) -> void:
+	if node is OptionButton:
+		# The catalog and role list may contain arbitrary model identifiers;
+		# never translate those. Role captions are rebuilt from role IDs.
+		if node != catalog and not role_picks.has(node):
+			for i in range(node.item_count):
+				node.set_item_text(i, _translated_label(node.get_item_text(i)))
+	elif node is Label or node is Button:
+		node.text = _translated_label(node.text)
+	for child in node.get_children():
+		_translate_controls(child)
+
+func _localize() -> void:
+	if app.chinese == _interface_chinese: return
+	_interface_chinese = app.chinese
+	var old_preset := preset_hint.text
+	var preset_status := feedback.text == old_preset and not old_preset.is_empty()
+	_translate_controls(panel)
+	unlimited_local.tooltip_text = BudgetDisplay.consent(app)
+	unlimited_hint.text = BudgetDisplay.consent(app)
+	preset_hint.text = LocalAIPreset.hint(app, app.local_ai_preset)
+	preset_hint.visible = not preset_hint.text.is_empty()
+	if preset_status: feedback.text = preset_hint.text
+	var endpoint: String = app.world.wizard_chat_endpoint(address.text)
+	endpoint_label.text = _tr("完整端點：", "Endpoint: ") + (endpoint if not endpoint.is_empty() else "—")
+	_refresh_map_draft()
+	# Dynamic pages derive captions from their preserved IDs/draft rather
+	# than translating user-entered values or clearing an active probe.
+	if visible:
+		if step == CONFIRM_STEP:
+			role_caption = _role_names()
+			available = _profile_options(app._read_ai_status())
+		_show_step(step)
 
 func _hint(parent: Container, text: String) -> Label:
 	var label := app._panel_hint(parent, text) as Label
@@ -203,16 +270,120 @@ func _resize() -> void:
 	panel.position = (size - panel.size) * 0.5
 
 func _build_scenarios() -> void:
-	_hint(pages[0], _tr("先選你想觀察的故事。完成四步以前，不建立或替換世界。", "Choose the story to observe. No world is created or replaced until the final step."))
-	scenario_pick = app._options(pages[0], [_tr("雙谷糧約 · 16 人 / 2 代理", "Two-Valley · 16 residents / 2 agents"), _tr("文明紀事 · 36 人 / 三村 / 6 代理", "Living Chronicle · 36 residents / 3 villages / 6 agents")], "WizardScenario")
+	_hint(pages[0], _tr("先選你想觀察的故事。完成六步以前，不建立或替換世界。", "Choose the story to observe. No world is created or replaced until the final step."))
+	scenario_pick = app._options(pages[0], [_tr("雙谷糧約 · 2 村 / 2 代理", "Two-Valley · 2 villages / 2 agents"), _tr("文明紀事 · 3 村 / 6 代理", "Living Chronicle · 3 villages / 6 agents")], "WizardScenario")
 	_hint(pages[0], _tr("雙谷糧約：觀察兩村的糧食壓力、合作與人情帳。", "Two-Valley: observe food scarcity, aid and obligations."))
 	_hint(pages[0], _tr("文明紀事：觀察議會、個別人物、家庭、信仰、外交與實際奇幻事件。", "Chronicle: observe councils, residents, families, beliefs, diplomacy and fictional events."))
 	scenario_pick.item_selected.connect(func(index: int):
-		scenario = index
-		role_ids.clear())
+		if scenario != index:
+			scenario = index
+			role_ids.clear()
+			_reset_scenario_draft())
+
+func _map_names() -> Array[String]:
+	return [_tr("原始示範（固定地圖與角色）", "Original demo (fixed map and residents)"), _tr("開闊平原", "Open plain"), _tr("河谷", "River valley"), _tr("林地丘陵", "Wooded hills")]
+
+func _base_size() -> Vector2i:
+	return Vector2i(64, 48) if scenario == 0 else Vector2i(80, 64)
+
+func _original_seed() -> int:
+	return 81 if scenario == 0 else 971
+
+func _map_dimensions() -> Vector2i:
+	return [_base_size(), Vector2i(128, 96), Vector2i(256, 192)][map_size.selected]
+
+func _roll_seed() -> void:
+	map_seed.text = str(randi())
+	_refresh_map_draft()
+
+func _seed_valid() -> bool:
+	var raw := map_seed.text.strip_edges()
+	return raw.is_valid_int() and raw.to_int() >= 0 and raw == str(raw.to_int())
+
+func _valid_map() -> bool:
+	return map_pick.selected == 0 or (map_pick.selected in [1, 2, 3] and map_size.selected in [0, 1, 2] and _seed_valid())
+
+func _refresh_map_draft() -> void:
+	var original := map_pick.selected == 0
+	map_custom.visible = not original
+	var base := _base_size()
+	map_note.text = _tr("原始示範：%d × %d，種子 %d。保留固定種族、人口和故事背景。", "Original demo: %d × %d, seed %d. Fixed races, populations and story.") % [base.x, base.y, _original_seed()] if original else _tr("每次開啟嚮導預填隨機種子。相同地圖設定和種子可重現世界。", "A fresh seed is generated when opening the wizard. Identical settings and seed reproduce the world.")
+	seed_feedback.text = "" if original or _seed_valid() else _tr("請輸入 0–9223372036854775807 的整數，不可有前導零。", "Use an integer 0–9223372036854775807, without leading zeroes.")
+	if step == MAP_STEP and is_instance_valid(next): next.disabled = not _valid_map()
+	if is_instance_valid(village_note): _refresh_villages()
+
+func _build_map() -> void:
+	var page := pages[MAP_STEP]
+	_hint(page, _tr("選擇真正影響世界的地形。原始示範可重現之前的固定故事。", "Choose the actual world terrain. Original demo reproduces the previous fixed story."))
+	map_pick = app._options(page, _map_names(), "WizardMapPreset")
+	map_note = _hint(page, "")
+	map_custom = app._column(page)
+	_hint(map_custom, _tr("尺寸", "Map size"))
+	map_size = app._options(map_custom, ["", "128 × 96", "256 × 192"], "WizardMapSize")
+	map_seed = _field(map_custom, _tr("世界種子（相同種子可重現）", "World seed (reproducible)"), 19)
+	map_seed.name = "WizardMapSeed"
+	var roll := app._button(_tr("重新隨機種子", "Roll a new seed"), _roll_seed, "WizardMapReroll") as Button
+	map_custom.add_child(roll)
+	seed_feedback = _hint(map_custom, "")
+	map_pick.item_selected.connect(func(_index: int): _refresh_map_draft())
+	map_size.item_selected.connect(func(_index: int): _refresh_map_draft())
+	map_seed.text_changed.connect(func(_value: String): _refresh_map_draft())
+
+func _village_names() -> Array[String]:
+	if scenario == 0:
+		return [_tr("西谷", "West"), _tr("東谷", "East")]
+	return [_tr("晨曦谷", "Dawn Valley"), _tr("翠林城", "Greenwood"), _tr("石脊堡", "Stone Ridge")]
+
+func _species_names() -> Array[String]:
+	return [_tr("人類", "Human"), _tr("精靈", "Elf"), _tr("矮人", "Dwarf"), _tr("獸人", "Orc")]
+
+func _build_villages() -> void:
+	var page := pages[VILLAGE_STEP]
+	_hint(page, _tr("每村種族影響真實生存與生命週期。人口越多，糧食壓力也可能越大。", "Each race has real survival and lifetime differences. More residents can increase food pressure."))
+	village_note = _hint(page, "")
+	villages_box = app._column(page)
+
+func _rebuild_village_draft() -> void:
+	app._clear_children(villages_box)
+	species_picks.clear()
+	population_picks.clear()
+	var names := _village_names()
+	for i in range(names.size()):
+		_hint(villages_box, names[i])
+		var pick := app._options(villages_box, _species_names(), "WizardVillageSpecies%d" % i) as OptionButton
+		pick.select(i)
+		species_picks.append(pick)
+		population_picks.append(app._number(villages_box, _tr("初始居民數", "Initial residents"), 4 if scenario == 0 else 6, 12 if scenario == 0 else 24, 8 if scenario == 0 else 12, "WizardVillagePopulation%d" % i))
+
+func _refresh_villages() -> void:
+	var original := map_pick.selected == 0
+	villages_box.visible = not original
+	village_note.text = _tr("原始示範使用固定角色：", "Original demo uses fixed residents:") + "\n" + _village_summary() if original else _tr("調整每村的種族與初始人口；模型分配於稍後設定。", "Choose each village's race and initial population; model assignments come later.")
+
+func _reset_scenario_draft() -> void:
+	var base := _base_size()
+	map_size.set_item_text(0, "%d × %d" % [base.x, base.y])
+	map_size.select(0)
+	map_pick.select(2 if scenario == 0 else 3)
+	_rebuild_village_draft()
+	_refresh_map_draft()
+
+func _village_summary() -> String:
+	var lines := PackedStringArray()
+	var names := _village_names()
+	var races := _species_names()
+	var total := 0
+	for i in range(names.size()):
+		var fixed := map_pick.selected == 0
+		var race := i if fixed else species_picks[i].selected
+		var count := (8 if scenario == 0 else 12) if fixed else int(population_picks[i].value)
+		total += count
+		lines.append(_tr("%s：%s，%d 人", "%s: %s, %d residents") % [names[i], races[race], count])
+	lines.append(_tr("總人口：%d 人", "Total population: %d") % total)
+	return "\n".join(lines)
 
 func _build_connections() -> void:
-	var page := pages[1]
+	var page := pages[CONNECTION_STEP]
 	_hint(page, _tr("已有連線或想完全離線？直接下一步即可。新增請先填服務位址，主動測試清單或手填模型。", "Already configured or prefer offline? Continue. To add a connection, enter its base, explicitly read the catalog or type a model."))
 	preset_hint = _hint(page, "")
 	alias = _field(page, _tr("連線名稱（英數、-、_）", "Connection alias"), 32)
@@ -247,7 +418,7 @@ func _build_connections() -> void:
 	unlimited_local = _check(page, _tr("自架 llama.cpp：不限次數", "Self-hosted llama.cpp: unlimited attempts"))
 	unlimited_local.name = "WizardUnlimitedLocal"
 	unlimited_local.tooltip_text = BudgetDisplay.consent(app)
-	_hint(page, BudgetDisplay.consent(app))
+	unlimited_hint = _hint(page, BudgetDisplay.consent(app))
 	unlimited_local.toggled.connect(_toggle_unlimited)
 	llama.toggled.connect(func(_enabled: bool):
 		_reset_unlimited()
@@ -323,6 +494,7 @@ func _allowed() -> bool:
 func open() -> void:
 	if visible or app.tutorial_active or not app.debug_mcp.pending.is_empty():
 		return
+	_localize()
 	app.tutorial_panel.hide()
 	app._set_paused(true)
 	app._set_mode(app.Mode.GOD)
@@ -332,6 +504,8 @@ func open() -> void:
 	scenario = 0
 	scenario_pick.select(0)
 	role_ids.clear()
+	_reset_scenario_draft()
+	_roll_seed()
 	address.text = ""
 	model.text = ""
 	_clear_key()
@@ -415,6 +589,7 @@ func _probe() -> void:
 	probe_button.disabled = true
 
 func _process(_delta: float) -> void:
+	if visible: _localize()
 	if visible and not _allowed():
 		close()
 		return
@@ -544,7 +719,7 @@ func _build_roles() -> void:
 		budget = null
 
 func profiles_changed(state: Dictionary) -> void:
-	if visible and step == 2 and available != _profile_options(state):
+	if visible and step == ASSIGNMENT_STEP and available != _profile_options(state):
 		_build_roles()
 		next.disabled = not _valid_roles()
 
@@ -557,45 +732,73 @@ func _valid_roles() -> bool:
 func _show_step(index: int) -> void:
 	step = index
 	for i in range(pages.size()): pages[i].visible = i == step
-	heading.text = _tr("開始 AI 世界 · %d / 4", "Start AI World · %d / 4") % (step+1) + "\n" + [_tr("選擇情境","Scenario"),_tr("連接 AI","Connections"),_tr("分配角色","Assignments"),_tr("確認並開始","Confirm")][step]
+	heading.text = _tr("開始 AI 世界 · %d / 6", "Start AI World · %d / 6") % (step+1) + "\n" + [_tr("選擇情境","Scenario"),_tr("地圖","Map"),_tr("種族與人口","Race & population"),_tr("連接 AI","Connections"),_tr("分配模型","Assignments"),_tr("確認並開始","Confirm")][step]
 	scroll.scroll_vertical = 0
 	back.visible = step > 0
-	next.visible = step < 3
-	finish.visible = step == 3
-	if step == 2: _build_roles()
-	next.disabled = step == 2 and not _valid_roles()
-	if step == 3:
+	next.visible = step < CONFIRM_STEP
+	finish.visible = step == CONFIRM_STEP
+	if step == MAP_STEP: _refresh_map_draft()
+	if step == VILLAGE_STEP: _refresh_villages()
+	if step == ASSIGNMENT_STEP: _build_roles()
+	next.disabled = (step == MAP_STEP and not _valid_map()) or (step == ASSIGNMENT_STEP and not _valid_roles())
+	if step == CONFIRM_STEP:
 		var lines := PackedStringArray()
 		lines.append(scenario_pick.get_item_text(scenario))
+		var original := map_pick.selected == 0
+		var dims := _base_size() if original else _map_dimensions()
+		lines.append(_tr("地圖：%s · %d × %d · 種子 %s", "Map: %s · %d × %d · seed %s") % [map_pick.get_item_text(map_pick.selected), dims.x, dims.y, str(_original_seed()) if original else map_seed.text.strip_edges()])
+		lines.append(_village_summary())
+		finish_feedback.text = ""
+		finish_feedback.hide()
 		lines.append(_tr("每 60 Tick 決策；有限模式每位最多 %d 次、連線 40 次、工作階段有限請求 100 次。標記不限次數的自架模型不受上述次數限制。", "Decide every 60 ticks; limited mode: %d per agent, 40 per profile, 100 limited attempts per session. Confirmed self-hosted unlimited models are exempt from these attempt caps.") % (8 if scenario == 0 else int(budget.value)))
 		for i in range(role_caption.size()): lines.append("%s：%s" % [role_caption[i], available.get(role_ids[i], "?")])
 		lines.append(_tr("已設定不等於推論成功；世界開始後才由核心驗證決策。", "Configured does not mean inference succeeded; decisions are validated after the world starts."))
 		summary.text = "\n".join(lines)
-		finish.disabled = not _valid_roles()
+		finish.disabled = not _valid_roles() or not _valid_map()
 	_focus_step()
 
 func _next() -> void:
-	if not _allowed() or (step == 2 and not _valid_roles()): return
-	if step < 3: _show_step(step+1)
+	if not _allowed() or (step == MAP_STEP and not _valid_map()) or (step == ASSIGNMENT_STEP and not _valid_roles()): return
+	if step < CONFIRM_STEP: _show_step(step+1)
 
 func _back() -> void:
 	if step > 0: _show_step(step-1)
 
 func _finish() -> void:
-	if not _allowed() or not _valid_roles() or step != 3: return
+	if not _allowed() or not _valid_roles() or not _valid_map() or step != CONFIRM_STEP: return
 	var state: Dictionary = app._read_ai_status()
 	app._refresh_ai_profile_choices(state)
 	if available != _profile_options(state):
-		_show_step(2)
+		_show_step(ASSIGNMENT_STEP)
 		return
 	var target: Control = app.valley_panel if scenario == 0 else app.chronicle_panel
 	for i in range(role_ids.size()):
 		var index: int = target.aliases.find(role_ids[i])
 		if index < 0:
-			_show_step(2)
+			_show_step(ASSIGNMENT_STEP)
 			return
-		target.picks[i].select(index)
-	if scenario == 1: target.budget.value = budget.value
-	var before: int = app.debug_world_generation
-	target.start.pressed.emit()
-	if app.debug_world_generation != before: close()
+	var chosen := role_ids.duplicate()
+	var created := false
+	if map_pick.selected == 0:
+		created = app.world.begin_valley_demo() if scenario == 0 else app.world.begin_civilization_demo()
+	else:
+		var races := PackedInt32Array()
+		var counts := PackedInt32Array()
+		for i in range(species_picks.size()):
+			races.append(species_picks[i].selected)
+			counts.append(int(population_picks[i].value))
+		var dims := _map_dimensions()
+		created = app.world.begin_configured_world(scenario, map_pick.selected - 1, map_seed.text.strip_edges().to_int(), dims, races, counts)
+	if not created:
+		finish_feedback.text = _tr("無法建立世界，原世界不變。請返回檢查設定。", "Could not create the world; the current world is unchanged. Go back and check settings.")
+		finish_feedback.show()
+		scroll.scroll_vertical = 0
+		return
+	for i in range(chosen.size()):
+		target.picks[i].select(target.aliases.find(chosen[i]))
+	if scenario == 0:
+		target.complete_start(chosen)
+	else:
+		target.budget.value = budget.value
+		target.complete_start(chosen, int(budget.value))
+	close()

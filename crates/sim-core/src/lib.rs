@@ -12,8 +12,10 @@ mod life;
 mod map;
 mod tribe;
 mod valley;
+mod world_setup;
 pub use civilization::*;
 pub use valley::{Council, GranaryChoice, Mandate, Valley, COUNCIL_PERIOD};
+pub use world_setup::{MapPreset, Scenario, VillageSpec, WorldSetup};
 
 pub use authority::{Capability, Role};
 pub use behavior::Navigation;

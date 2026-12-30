@@ -55,6 +55,13 @@ func _run() -> void:
 	if w.step != 1:
 		fail("Scenario flow did not advance")
 		return
+	w.map_pick.select(0)
+	w.map_pick.item_selected.emit(0)
+	w.next.pressed.emit()
+	w.next.pressed.emit()
+	if w.step != 3:
+		fail("Map and race pages did not advance to connection")
+		return
 	var args := OS.get_cmdline_user_args()
 	var fixture := "http://127.0.0.1:"+args[0]
 	w.requires_key.button_pressed = true
@@ -94,7 +101,7 @@ func _run() -> void:
 		fail("Valley models did not refresh before first tick")
 		return
 	w.next.pressed.emit()
-	if w.step != 2 or w.role_picks.size() != 2 or not w.next.disabled:
+	if w.step != 4 or w.role_picks.size() != 2 or not w.next.disabled:
 		fail("Each role needs explicit choice")
 		return
 	w.role_picks[0].select(2)
@@ -102,7 +109,7 @@ func _run() -> void:
 	w.role_picks[1].select(1)
 	w.role_picks[1].item_selected.emit(1)
 	w.next.pressed.emit()
-	if w.step != 3 or app.world.view_json() != before:
+	if w.step != 5 or app.world.view_json() != before:
 		fail("Summary changed world before final confirmation")
 		return
 	await press_key(KEY_ESCAPE)
@@ -112,6 +119,10 @@ func _run() -> void:
 	# Cancel a live, delayed catalog read. Changing player mode must not
 	# leave the probe button disabled or expose abandoned model results.
 	start.pressed.emit()
+	w.next.pressed.emit()
+	w.map_pick.select(0)
+	w.map_pick.item_selected.emit(0)
+	w.next.pressed.emit()
 	w.next.pressed.emit()
 	w.address.text = fixture
 	w.probe_button.pressed.emit()
@@ -127,6 +138,10 @@ func _run() -> void:
 	await create_timer(0.4).timeout
 	start.pressed.emit()
 	w.next.pressed.emit()
+	w.map_pick.select(0)
+	w.map_pick.item_selected.emit(0)
+	w.next.pressed.emit()
+	w.next.pressed.emit()
 	w.address.text = fixture
 	w.probe_button.pressed.emit()
 	if not w._busy:
@@ -140,6 +155,10 @@ func _run() -> void:
 		return
 	await create_timer(0.4).timeout
 	start.pressed.emit()
+	w.next.pressed.emit()
+	w.map_pick.select(0)
+	w.map_pick.item_selected.emit(0)
+	w.next.pressed.emit()
 	w.next.pressed.emit()
 	w.address.text = fixture
 	w.probe_button.pressed.emit()
@@ -175,6 +194,10 @@ func _run() -> void:
 	start.pressed.emit()
 	w.scenario_pick.select(1)
 	w.scenario_pick.item_selected.emit(1)
+	w.next.pressed.emit()
+	w.map_pick.select(0)
+	w.map_pick.item_selected.emit(0)
+	w.next.pressed.emit()
 	w.next.pressed.emit()
 	w.next.pressed.emit()
 	if w.role_picks.size() != 6 or not w.next.disabled:
