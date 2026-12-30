@@ -37,6 +37,18 @@ class PreviewArchiveTests(unittest.TestCase):
             for name, data in runtime.items():
                 self.assertEqual((game / name).read_bytes(), data)
 
+    def test_packs_consolidated_ai_guide_and_complete_mcp_inventory(self):
+        from package_preview import copy_mcp_payload
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            copy_mcp_payload(root)
+            guide = (root / "mcp" / "AI-GUIDE.md").read_text(encoding="utf-8")
+            self.assertIn('name="debug-mcp"', guide)
+            self.assertIn('name="debug-mcp-inventory"', guide)
+            self.assertIn("GENESIS_MCP_PAIR", guide)
+            self.assertIn("PROTECTED (6)", guide)
+            self.assertTrue((root / "mcp" / "genesismap_mcp.py").is_file())
+
     def test_timestamp_normalized_preserving_every_byte(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "GenesisMap-preview"

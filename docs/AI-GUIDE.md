@@ -1,0 +1,205 @@
+# GenesisMap AI 與 MCP 指南
+
+分清兩種 AI：遊戲居民／部落的模型連線，以及玩家授權的本機查修 MCP。預設離線；MCP 預設關閉，配對碼及模型憑證不可分享。後續相容性與授權規則保留於各章。此指南也隨遊戲預覽包附在 mcp 目錄。末尾 MCP 原始計畫的分支限制屬歷史紀錄；本次文件整理後，功能納入 main，安全與授權要求不變。
+
+## 目錄
+
+- [P05 多 AI](#p05-ai)
+- [llama.cpp 相容模式](#llama-cpp-compatibility)
+- [Windows 透過 Tailscale 連線到 llama.cpp](#tailscale-llama)
+- [給 AI 查修 GenesisMap：本機 MCP](#debug-mcp)
+- [P07-T08 本機 MCP：遊戲控制對照表](#debug-mcp-inventory)
+- [P07-T08：本機查修 MCP（使用者已同意）](#debug-mcp-plan)
+
+## 快速開始
+
+### 在完全離線或自訂模型間切換
+
+預設完全離線，部落及居民使用本機傳統規則。啟動雙部落示範後可切「上帝」，打開「更多 → AI」指定一個部落或重要人物；選 `local` 不發網路請求。外部連線只在你建立連線並指派 Agent 後使用，詳見 [P05 模型設定與限制](#p05-ai)。 Windows 上，不需要 API Key 的 llama.cpp 也可明確設定為 [透過 Tailscale 連線](#tailscale-llama)，不用另外開 SSH。
+
+
+<a name="p05-ai"></a>
+
+## P05 多 AI
+
+### 試用
+
+GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立或連接任何服務。切到「上帝」後開啟 AI 管理：
+
+1. 試用雙部落示範。用部落或重要人物的 ID 綁定 `local`，可在不連網、不付費的情況看狀態。處理提案與讀取結果在固定 Tick 邊界。
+2. 若你要使用 OpenAI-compatible API，給連線一個別名，填入完整的 `.../chat/completions` HTTPS 網址及模型名稱。非 loopback 的 HTTPS 連線需要 API Key；本機無金鑰伺服器可用 `http://127.0.0.1:<port>/v1/chat/completions`。唯一非本機例外是本預覽的 [Windows Tailscale HTTP 選項](#tailscale-llama)；任何其他 HTTP 主機都會拒絕，不使用代理或跟隨重新導向。不是所有名為「兼容」的服務都回傳此版所需欄位；沒有宣稱測過真實帳戶。
+3. 需要 API Key 時，勾選後由金鑰欄寫入系統安全儲存。macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service。無法使用或被鎖定時不改用明文。輸入框清空，不提供讀回金鑰，勿把密鑰貼到網址、專案、聊天室或遊戲名稱。連線與綁定目前只保留在這次執行；重新啟動後請用相同別名及端點重新建立連線以使用已保存的金鑰。端點改變時不自動搬移原金鑰。
+4. 觀察者只能讀取經過刪減的狀態、公開處理結果與 Provider 回報的用量；上帝才能連線、綁定、要求下一次決策或編輯憑證。這是本機模式，不是遠端登入機制。
+
+### 邊界
+
+派發時只有所在部落或人物的結構化遊戲資料。模型沒有 shell、SQL、檔案、瀏覽、金鑰及任意網路工具；輸出只有有限 JSON 動作，不能指定其他人的 ID。錯誤欄位、跨角色動作、過時觀察、失敗或逾時會取消；合法動作依然由 Rust 規則決定，不以「入列」當已執行。網路工作與 Tick 分離，無資料或超限會退回原有本機規則，或依設定暫停外部顧問。暫停外部顧問不代表停掉整個世界。
+
+同一世界最多 32 個外部或本機顧問、同時 4 個外部工作；決策週期 10–3,600 Tick；每個 Agent 最多 1–100 次外部嘗試、每個連線 40、單次執行總量 100。失敗重試會計入。存讀世界不補回連線／全域額度。這是請求次數與輸出限制，不是費用保證或 Provider 帳單核對；Provider 沒回報 Token 時，畫面不能把未知當成零費用。API 請求的真實計費請依服務商規則。
+
+### 驗證
+
+`cargo test --locked --workspace` 驗證資料範圍、事件和週期、延遲及上限、跨目標或格式錯誤、回退、傳輸逾時和回應限制。Godot 4.4.1 的 `python3 tools/run_client.py --fetch-engine --smoke` 額外用唯一本機合成 API 回傳測試資料，不使用實際憑證、費用、網站或帳戶，並保留先前地圖、生存與部落回歸。Windows 用 `py -3`。系統資料庫實際解鎖及各服務商帳戶授權需另以你的裝置驗證；此階段沒有 P06 外交／戰鬥、實機效能或新發行。
+
+
+---
+
+<a name="llama-cpp-compatibility"></a>
+
+## llama.cpp 相容模式
+
+供確實支援 OpenAI 相容 Chat Completions 與 JSON Schema 的 llama.cpp 伺服器使用。只改該連線送出的遊戲決策格式，其他服務預設不變。
+
+1. 切到上帝模式，開啟「更多 → AI → AI 設定 → 連線設定」。
+2. 輸入服務的完整 `/v1/chat/completions`，以及伺服器列出的完整模型 ID。若使用 Windows 已驗證的 Tailscale HTTP 路由，另勾「允許 Tailscale HTTP（此連線）」並保持 API Key 關閉。如果走 HTTPS 或本機，沿用原本的連線規則。
+3. 勾選「llama.cpp 相容模式」，儲存此連線，再把部落或居民的模型設定指向該連線。這項選擇只存在本次執行的連線，不寫入遊戲存檔；切換連線時請重新核對設定。
+
+### 功能界線
+
+- 相容模式傳送關閉思考的樣板選項與嚴格 JSON Schema：部落可等待、提出已支援建造、製造和基本政策；居民只可等待或休息。提議仍須通過遊戲現行權限、狀態和成本驗證。沒有工具、任意命令、歷史／存檔或憑證存取。
+- 只有正常結束的結果才能驗證。模型先把額度用在思考、輸出截斷、拒答或回傳不合規資料時，不會猜測行動或放寬規則，改走原先指定的本地規則／暫停備援。
+- 一般連線每次至多 5 秒；相容模式每次至多 12 秒、同一次決策總上限 27 秒；維持原有最多兩次及每次 128 個輸出 token。失效的工作若底層仍未返回，保留其既定的最多四個並行槽之一，不重複派出同一角色的請求。此期限不是要求所有模型都能在時限內完成。
+- 私人 Tailscale HTTP 仍限 Windows 的原生路由驗證，禁止 API Key、代理及重新導向；沒有新增明文遠端通道。失敗分類不存放原始回應或推理內容。
+
+
+---
+
+<a name="tailscale-llama"></a>
+
+## Windows 透過 Tailscale 連線到 llama.cpp
+
+GenesisMap 預設離線、使用本機規則。在 Windows 預覽，若你的無金鑰 llama.cpp 伺服器只能由同一個 Tailnet 存取，可明確允許該條模型連線走 Tailscale HTTP，而不用自己先開 SSH。普通區域網路、其他 VPN、公開 HTTP、主機名稱（含 MagicDNS）、使用者名稱、金鑰、查詢字串及重新導向均不適用這個例外。
+
+### 開始前
+
+- Windows 電腦與模型主機都需登入同一個 Tailnet，且允許這台 Windows 電腦存取模型服務連接埠。Windows PowerShell 執行 `tailscale status`，對照模型主機名稱和 Tailscale IPv4。請勿把 Tailnet 裝置清單張貼出去。
+- 模型服務只應接受你在 Tailnet 內授權的裝置。不要為了免金鑰連線而在路由器開啟轉發、公開服務，或取消需要的防火牆限制。若服務原本要求 API Key，保留其驗證，改用 **HTTPS**。
+- 用模型伺服器實際提供的模型 ID 或啟動時設定的別名。遊戲不會自動掃描或探測模型主機。
+
+### 遊戲設定
+
+1. 上方切「上帝模式」，開啟左側「更多 → AI」。
+2. 在模型連線填別名（例如 `llama-tailnet`）、完整網址（例如 `http://100.100.1.2:8080/v1/chat/completions`，替換成你在 Tailscale 看到的實際位址與連接埠）、模型 ID。
+3. 勾「允許 Tailscale HTTP（此連線）」。遊戲會停用「此連線需要 API Key」和金鑰欄。按「儲存連線（僅本次工作階段）」，再依 [AI 操作](#p05-ai) 指派部落或重要人物並讓時間前進。儲存設定不等於模型已成功回覆；請看 AI 提案的實際狀態。
+4. 連線與此同意只保留在本次執行。重新啟動要重新設定；在表單變更網址等資料時也要重新確認。
+
+### 安全邊界及疑難排解
+
+Windows 必須實際選到已啟用的 Tailscale 通道；僅符合 `100.64.0.0/10` 的 IP 並不足以允許連線。程式儲存設定時只查 Windows 本機路由，不傳資料。真的要送出模型請求時，會再次確認 Windows 選出的路由、已啟用且符合官方 Tailscale Tunnel 身分的介面、來源 IPv4 和具體的節點網段路由（不接受 exit node 單純提供的預設路由）。之後將一條 TCP 連線綁定到該介面與來源位址，連上後再次核對來源、目的及目前路由，全部符合才送模型請求。沒有代理、重新導向、API Key 或驗證標頭，也沒有平行嘗試其他網路。模型只看到既有的結構化遊戲觀察；它的提案仍需通過原生白名單和遊戲規則。
+
+- 顯示無法驗證 Tailscale 通道：檢查 Windows Tailscale 已連線、IP 正確、路由確實經過 Tailscale；不要改用其他 HTTP 主機。使用者空間代理模式或無法驗證成官方 Windows 介面的自訂安裝亦會拒絕。
+- 已有有效路由但逾時：檢查模型伺服器正在運作、連接埠正確、Tailnet 權限與主機防火牆。Windows 的路由檢查不證明伺服器接受連線或模型 ID 正確。
+- macOS、Linux 或目前沒有可驗證 Windows 通道：改用有 API Key 的 HTTPS 端點，或先自行建立 SSH 本機轉送，再在既有設定使用 `http://127.0.0.1:<本機轉送埠>/v1/chat/completions`。不會靜默降級成直接 HTTP。
+- 對已授權的模型主機，Tailscale 保護 Tailnet 傳輸；HTTP 本身沒有 TLS，也不驗證模型服務身分。不要用此模式傳 API Key；需要 HTTP 層的金鑰或服務身分驗證時選 HTTPS。
+
+參考：[Tailscale IPv4 位址與範圍](https://tailscale.com/docs/concepts/tailscale-ip-addresses)、[CGNAT 路由衝突](https://tailscale.com/docs/reference/troubleshooting/network-configuration/cgnat-conflicts)、[Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli)、[Windows IP socket 選項](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options)。
+
+
+---
+
+<a name="debug-mcp"></a>
+
+## 給 AI 查修 GenesisMap：本機 MCP
+
+這是**控制你眼前這一場遊戲**的開發工具，不是居民使用的模型連線。預設關閉；不修改存檔格式、不開區網服務、不啟動外部模型。建議先開測試世界，並只配對信任的本機 MCP 用戶端。只需安裝 Python 3.9+；不需要安裝 pip 套件。
+
+### 第一次使用（Windows / Linux）
+
+1. 完整解壓同版遊戲，照 START-HERE 開啟。**設定 → 啟用本機 AI 查修（本次遊戲）→ 複製本次配對碼**。這是暫時性密鑰，包含埠號。不要貼到 AI 對話、Issue 或版本庫。
+2. 用戶端設定中填入解壓後的 `mcp/genesismap_mcp.py` **絕對路徑**，以及本次 `GENESIS_MCP_PAIR`。用戶端與遊戲必須執行在同一台電腦及同一個網路命名空間。雲端代理不能直接連你的本機遊戲。
+3. 在用戶端重新載入該 MCP，請 AI「列出 GenesisMap 的工具，讀取目前 tick」。成功時 `state` 回傳眼前的數字。若只見工具清單但無法讀取世界，表示 stdio 已啟動但遊戲尚未配對。
+4. 關閉遊戲或取消勾選立即撤銷舊碼。下次使用請複製新碼並更新用戶端設定；避免將含環境變數的設定檔加入 Git。端口只監聽 127.0.0.1。跨機、透過 SSH、公網部署與 HTTP transport 皆不支援。
+
+**Cursor／Claude Desktop**：在本機 MCP servers 設定中加入以下項目。Windows 用已安裝的 `python.exe` 絕對路徑；如果只安裝 Python Launcher，改 `command` 為 `py`，並把 `-3` 放在 args 第一項：
+
+```json
+{
+  "mcpServers": {
+    "genesismap": {
+      "command": "C:\\Python313\\python.exe",
+      "args": ["C:\\Games\\GenesisMap\\mcp\\genesismap_mcp.py"],
+      "env": { "GENESIS_MCP_PAIR": "<只貼在這裡的本次配對碼>" }
+    }
+  }
+}
+```
+
+**Codex**：在使用者自己的 `~/.codex/config.toml` 加入（路徑及配對值均須替換）：
+
+```toml
+[mcp_servers.genesismap]
+command = "python3"
+args = ["/home/me/Games/GenesisMap/mcp/genesismap_mcp.py"]
+env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
+```
+
+### 從 AI 開始一次實際查修
+
+「先讀 state；切到地圖編輯模式，打開地圖分類，選塗繪工具；把座標 (4,3) 設成森林，讀回地形並拍遊戲畫面。不要呼叫模型或覆寫存檔。」
+
+1. `set {id:"Mode",value:1}`、`invoke {id:"TabMap"}`。
+2. `set {id:"Tool",value:2}`、`set {id:"Terrain",value:1}`。選單索引由 0 開始；可先用 `get` 查目前選項。
+3. `map {action:"edit",x:4,y:3}`，看 `terrain` 與遊戲訊息。用 `screenshot {}` 看該視窗。無實際顯示器（headless）不能截圖。
+4. 要復原：`invoke {id:"Undo"}`。地圖選格不會幫你暗中畫地；繪圖模式下請先切回「檢視」再 select。
+5. AI 提交 Save、Load、建立世界、觸發模型、多格地圖覆寫／復原，或可能間接消耗外部模型預算的指令（含已連外模型的執行中加速），會先收到 `pending / ticket`。你在遊戲確認、拒絕或等待逾時。AI 用 `approval_status` 查結果；**不能自行批准**。情境若改變，請先暫停再重送。確認畫面不會出現在 MCP 截圖中。`dispatched` 只表示送到原有遊戲邏輯，世界是否接受／排隊請讀回狀態與事件。
+
+### 工具與涵蓋範圍
+
+| 工具 | 用途 |
+| --- | --- |
+| inventory / get | 依穩定 ID 列出控制項、種類、可見與可用狀態；get 提供選項及範圍 |
+| set / invoke | 經過檢核，沿用設定欄／按鈕原有操作；先開對應面板及模式，不能跳過遊戲規則 |
+| state / map | 暫停、速度、模式、時間、地圖與角色統計；指定 tile 檢視、對焦、生成、畫地形、矩形選取 |
+| diagnostics | entities 用 kind=resident + resident_id；events 為近期原生事件；ai 為連線、計數、最近錯誤與已驗證的決策；audit 為最近 64 次 MCP 操作，不記入參數或憑證 |
+| screenshot | 遊戲 viewport PNG（最長 960×720），不拍桌面或其他應用程式 |
+| save_slots / backup | 檢查手動、自動及查修備份槽是否存在。暫停後用 backup(create/restore/restore_previous) 在專用槽輪替備份；不是異地備份。原遊戲的 Save/Load/Previous/AutoLoad/AutoPrevious 保持原有行為 |
+| approval_status | 用短效 ticket 讀取本次人工授權結果 |
+
+遊戲設定群包含時間、七區導覽、視角、地形／資源／筆刷、居民、部落建築／製造／交易、外交、教學、雙谷與文明六個角色、角色決策預算、模型設定與遊戲顯示。具體 ID 見 [逐項清單](#debug-mcp-inventory)。AI 連線頁可編輯端點草稿、模型與 profile ID，選角色、分配已存設定、調整間隔及上限。提交／替換 profile 及送出模型決策必須人工同意。已存在的連線只公開 Rust 明確列出的資訊，**不回傳已儲存 URL、金鑰、提示詞、模型原始回應或私有推理**。MCP 不能設定或移除 OS keychain；Tailscale HTTP 信任勾選只能由你自己操作。
+
+不提供任意腳本、SQL、磁碟路徑、OS 滑鼠鍵盤、系統日誌、彈窗確定鍵或其他程序的截圖。不取代 GPU profiler／IDE 程式碼除錯器。配對不是作業系統安全邊界：若有人能讀你的用戶端環境、剪貼簿或帳號，請關閉配對並換碼。
+
+
+---
+
+<a name="debug-mcp-inventory"></a>
+
+## P07-T08 本機 MCP：遊戲控制對照表
+
+以下是文明分支本版逐項審閱的穩定 ID；工具會重新查詢目前畫面並檢查可見、可編輯狀態。未列入的新控制項預設拒絕，僅以類型與未審閱個數列出，不回傳文字內容。
+
+### BUTTONS (78)
+
+`Settings`, `TabObserve`, `TabMap`, `TabResidents`, `TabBuild`, `TabTribes`, `TabMore`, `TribeEconomy`, `TribeDiplomacy`, `MoreWorld`, `MoreSave`, `MoreAI`, `MoreHelp`, `RunPause`, `Step`, `FullMap`, `DetailMap`, `FitDetail`, `Rotate`, `ZoomIn`, `ZoomOut`, `PanLeft`, `PanRight`, `PanUp`, `PanDown`, `CloseSelectionCard`, `FocusObject`, `SelectionCardDetails`, `ChronicleToggle`, `CloseChronicle`, `ChronicleHistory`, `ChroniclePeople`, `ChronicleNations`, `ChronicleBattle`, `ChronicleSetup`, `ChronicleFollow`, `ChronicleBattleFocus`, `CivilizationSetup`, `ApplySelection`, `ClearSelection`, `Undo`, `Redo`, `Spawn`, `Generate`, `ActivateEcology`, `EcologyDemo`, `ResidentialDemo`, `SurvivalDemo`, `TribalDemo`, `PlayableDemo`, `StartCivilization`, `StartValley`, `LocateTribe`, `FoundTribe`, `SendTribeOrder`, `Pact`, `DeclareWar`, `Betray`, `Peace`, `Save`, `Load`, `Previous`, `AutoLoad`, `AutoPrevious`, `BeginnerTutorial`, `TutorialStart`, `TutorialLocate`, `TutorialPlaceFood`, `TutorialStep`, `TutorialObserve`, `TutorialFinish`, `TutorialRestart`, `TutorialSkip`, `Language`, `DisplayResolutionReset`, `AIProfileSave`, `AIAssign`, `AITrigger`
+
+### OPTIONS (32)
+
+`Mode`, `Speed`, `Tool`, `Terrain`, `Species`, `Follow`, `Deposit`, `DisplayResolution`, `HudTextSize`, `TribeRoster`, `TribeSpecies`, `TribeAction`, `HarvestResource`, `Building`, `TradeTarget`, `TradeGive`, `TradeReceive`, `NationPolicy`, `DiplomacyActor`, `DiplomacyTarget`, `AIActorType`, `AIActor`, `AIAgentProfile`, `ChronicleResident`, `ChronicleProfile0`, `ChronicleProfile1`, `ChronicleProfile2`, `ChronicleProfile3`, `ChronicleProfile4`, `ChronicleProfile5`, `ValleyProfile0`, `ValleyProfile1`
+
+### NUMBERS (14)
+
+`Radius`, `Elevation`, `Amount`, `Density`, `WorldWidth`, `WorldHeight`, `TribePopulation`, `HarvestAmount`, `CraftBatches`, `TradeGiveAmount`, `TradeReceiveAmount`, `AIPeriod`, `AIBudget`, `ChronicleBudget`
+
+### TOGGLES (11)
+
+`Grid`, `GuardDuty`, `CombatRule`, `NewWorldEcology`, `AutosaveEnabled`, `HudLargeText`, `AIToggle`, `AIRequiresKey`, `AILlamaCppCompatibility`, `AIPauseOnFailure`, `ChronicleModelsOnly`
+
+### FIELDS (4)
+
+`Seed`, `AIModel`, `AIProfileID`, `AIEndpoint`
+
+### PROTECTED (6)
+
+`AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`
+
+PROTECTED 僅能在遊戲內手動操作。3D／2D 地圖互動以 map 工具及 Pan、Zoom、Rotate、FullMap、FitDetail 對應，不合成滑鼠事件；右鍵角色生成也用 map spawn。物件操作保持原有遊戲規則。系統視窗、剪貼簿內容、憑證與未審閱擴充不屬於遊戲查修控制。
+
+
+---
+
+<a name="debug-mcp-plan"></a>
+
+## P07-T08：本機查修 MCP（使用者已同意）
+遊戲內以原有控制項與核心操作為單一實作來源。只有使用者在設定啟用後才監聽 localhost，每次啟用重新配對，關閉即撤銷。MCP stdio 不讀遊戲存檔路徑或金鑰。先驗證拒絕，後驗證讀取、選項變更、地圖、時間、存檔、模型狀態與實際遊戲截圖。
+有副作用的覆寫、重設、載入及可能觸發外部模型的操作須在遊戲手動同意，綁定操作／當時的輸入。診斷只輸出授權的結構化欄位與目前遊戲畫面。原有主分支、文明實驗分支皆不變。
+交付：遊戲原生介面、零第三方相依 Python stdio 入口、對照表、Windows / Linux 測試及打包。

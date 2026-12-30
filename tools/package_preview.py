@@ -34,6 +34,14 @@ CLIENT_RESOURCE_SUFFIXES = frozenset({
 })
 
 
+def copy_mcp_payload(root):
+    """Copy the stdio client and consolidated operator guide into a preview."""
+    out = root / "mcp"
+    out.mkdir()
+    shutil.copy2(ROOT / "tools/genesismap_mcp.py", out / "genesismap_mcp.py")
+    shutil.copy2(ROOT / "docs/AI-GUIDE.md", out / "AI-GUIDE.md")
+
+
 def process(args, cwd=ROOT):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
@@ -198,10 +206,7 @@ def main():
         shutil.copy2(Path(metadata["target_directory"]) / "release" / dll, game / "bin" / dll)
         add_credits(root, metadata)
         install_launchers(root,host)
-        (root / "mcp").mkdir()
-        shutil.copy2(ROOT / "tools/genesismap_mcp.py",root / "mcp/genesismap_mcp.py")
-        for manual in ("DEBUG-MCP.md","DEBUG-MCP-INVENTORY.md"):
-            shutil.copy2(ROOT / "docs" / manual,root / "mcp" / manual)
+        copy_mcp_payload(root)
         (root / "BUILD.json").write_text(
             json.dumps({"commit":head,"target":args.target,"godot":RELEASE,"status":"preview"}, indent=2)+"\n",
             encoding="utf-8",
@@ -213,7 +218,7 @@ def main():
             "- Linux：執行 ./play-genesismap.sh。\n\n"
             "不需要 Rust、Python、另裝 Godot 或伺服器。這是 Actions 測試包，不是正式簽署發行。"
             "請從對應的 GitHub Actions Run 下載並核對外部 SHA-256 檔。\n\n"
-            "AI 查修請看 mcp/DEBUG-MCP.md：設定啟用並配對，未啟用不開服務。使用 MCP 才需要 Python 3.9+。\n\n"
+            "AI 查修請看 mcp/AI-GUIDE.md：設定啟用並配對，未啟用不開服務。使用 MCP 才需要 Python 3.9+。\n\n"
             "想先學操作，按「開始練習」；也可隨時從「更多 → 教學」開啟。"
             "練習不改動原世界或存檔。預設用離線規則，不需要模型 API Key。\n\n"
             "## Windows 自架模型\n\n"
