@@ -19,7 +19,7 @@ fn v13_payload() -> Value {
 }
 
 #[test]
-fn legacy_v13_load_preserves_bytes_then_canonically_saves_as_v14() {
+fn legacy_v13_load_preserves_bytes_then_canonically_saves_as_current() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("v13.sqlite");
     let old = serde_json::to_string(&v13_payload()).unwrap();
@@ -28,8 +28,8 @@ fn legacy_v13_load_preserves_bytes_then_canonically_saves_as_v14() {
     let decoded: Snapshot = serde_json::from_str(&load(&path, Slot::Current).unwrap()).unwrap();
     assert_eq!(decoded.version, 13);
     let actual = Simulation::restore(decoded).unwrap().snapshot();
-    assert_eq!(actual.version, 14);
-    assert_eq!(SNAPSHOT_VERSION, 14);
+    assert_eq!(actual.version, SNAPSHOT_VERSION);
+    assert_eq!(SNAPSHOT_VERSION, 15);
     assert_eq!(std::fs::read(&path).unwrap(), prior);
     assert_eq!(load(&path, Slot::Current).unwrap(), old);
     let current = serde_json::to_string(&actual).unwrap();
@@ -61,8 +61,9 @@ fn v14_with_food() -> Value {
 fn v14_food_knowledge_survives_sqlite_roundtrip() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("v14.sqlite");
-    let snapshot: Snapshot = serde_json::from_value(v14_with_food()).unwrap();
+    let mut snapshot: Snapshot = serde_json::from_value(v14_with_food()).unwrap();
     let mut original = Simulation::restore(snapshot.clone()).unwrap();
+    snapshot.version = SNAPSHOT_VERSION;
     assert_eq!(original.snapshot(), snapshot);
     let serialized = serde_json::to_string(&snapshot).unwrap();
     save(&path, &serialized).unwrap();

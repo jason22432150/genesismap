@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 14;
+pub const SNAPSHOT_VERSION: u32 = 15;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -1258,7 +1258,7 @@ impl Simulation {
         {
             return Err("disabled ecology contains autonomous settlement state".into());
         }
-        tribe::validate_all(&tribes, &map)?;
+        tribe::validate_all(&tribes, &map, snapshot.version)?;
         map.restore_ecology(snapshot.ecology, snapshot.tick)?;
         for tribe in &tribes {
             map.occupy_ecology_at(tribe.x, tribe.y);

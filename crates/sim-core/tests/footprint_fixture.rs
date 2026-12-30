@@ -85,8 +85,8 @@ fn legal_multi_cell_buildings_charge_once_and_cover_each_exact_tile() {
     sim.edit(at(8, 7, EditOperation::SetElevation(3))).unwrap();
     for (kind, x, y, width, height, elevation) in [
         (Building::Settlement, 7, 6, 2, 2, 3),
-        (Building::Warehouse, 5, 5, 2, 1, 1),
-        (Building::Workshop, 4, 6, 2, 2, 1),
+        (Building::Warehouse, 5, 7, 2, 2, 1),
+        (Building::Workshop, 4, 5, 2, 2, 1),
     ] {
         let before = sim.snapshot();
         let expected = PlacedBuilding {
@@ -368,4 +368,26 @@ fn v7_compact_buildings_keep_original_home_and_reject_new_actions() {
     }])
     .unwrap();
     assert!(Simulation::restore(serde_json::from_value::<Snapshot>(wire).unwrap()).is_err());
+}
+
+#[test]
+fn warehouse_bottom_row_cannot_cover_water_or_camp() {
+    let mut sim = world();
+    construct_settlement(&mut sim);
+    // Top row (5,7)-(6,7) is dry. Only the newly added lower row has water.
+    sim.edit(at(6, 8, EditOperation::SetTerrain(Terrain::River)))
+        .unwrap();
+    let before = sim.snapshot();
+    assert_eq!(
+        sim.check_build_at(1, Building::Warehouse, 5, 7),
+        Err(EconomyRejection::FootprintBlocked)
+    );
+    assert_eq!(sim.snapshot(), before);
+    sim.edit(at(6, 8, EditOperation::SetTerrain(Terrain::Grassland)))
+        .unwrap();
+    // The second row of an otherwise legal preview overlaps camp (6,6).
+    assert_eq!(
+        sim.check_build_at(1, Building::Warehouse, 5, 5),
+        Err(EconomyRejection::FootprintOverlap)
+    );
 }

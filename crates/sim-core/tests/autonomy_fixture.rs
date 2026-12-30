@@ -93,6 +93,17 @@ fn residents_build_live_housing_and_craft_only_abstract_inventory() {
         econ.placed.iter().any(|p| p.building == Building::Workshop),
         "{econ:?}"
     );
+    let warehouse = econ
+        .placed
+        .iter()
+        .find(|p| p.building == Building::Warehouse)
+        .expect("residents must autonomously build a native warehouse");
+    assert_eq!((warehouse.width, warehouse.height), (2, 2));
+    for y in warehouse.y..warehouse.y + 2 {
+        for x in warehouse.x..warehouse.x + 2 {
+            assert_eq!(sim.building_at(x, y), Some((tribes[0].id, *warehouse)));
+        }
+    }
     assert!(saw_initial_center);
     assert_eq!(
         usize::from(econ.lodging_capacity()),

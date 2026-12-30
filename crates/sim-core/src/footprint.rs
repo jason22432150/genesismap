@@ -72,7 +72,8 @@ fn foundation_height(
     plan: PlacedBuilding,
 ) -> Result<i16, EconomyRejection> {
     use EconomyRejection as E;
-    if (plan.width, plan.height) != plan.building.footprint()
+    if plan.width == 0
+        || plan.height == 0
         || plan.x >= map.width
         || plan.y >= map.height
         || plan.width > map.width - plan.x
@@ -293,10 +294,27 @@ pub(crate) fn check_ground(
     Ok(plan)
 }
 
-pub(crate) fn validate_layout(tribes: &[Tribe], map: &Map) -> Result<(), String> {
+pub(crate) fn validate_layout(
+    tribes: &[Tribe],
+    map: &Map,
+    snapshot_version: u32,
+) -> Result<(), String> {
     let mut occupied: BTreeSet<_> = tribes.iter().map(|tribe| (tribe.x, tribe.y)).collect();
     for tribe in tribes {
         for &placement in &tribe.economy.placed {
+            // v8 through v14 wrote the old two-cell warehouses. Preserve
+            // their exact extent in newer saves rather than reserving a new
+            // row that may already contain a building, camp or resources.
+            let extent = (placement.width, placement.height);
+            let valid_extent = match placement.building {
+                Building::Warehouse => {
+                    extent == (2, 1) || (snapshot_version >= 15 && extent == (2, 2))
+                }
+                building => extent == building.footprint(),
+            };
+            if !valid_extent {
+                return Err("invalid explicit building footprint: FootprintOutside".into());
+            }
             let elevation = foundation_height(map, tribe, placement)
                 .map_err(|reason| format!("invalid explicit building footprint: {reason:?}"))?;
             if elevation != placement.elevation {

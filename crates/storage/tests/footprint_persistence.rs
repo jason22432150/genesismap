@@ -142,7 +142,7 @@ fn placed_world(width: u32, height: u32) -> Simulation {
             tribe_id: 1,
             building: Building::Warehouse,
             x: 8,
-            y: 8,
+            y: 7,
         },
     })
     .unwrap();
@@ -164,7 +164,7 @@ fn placed_buildings_and_pending_placement_replay_unchanged_after_sqlite_reopen()
             tribe_id: 2,
             building: Building::Warehouse,
             x: 11,
-            y: 8,
+            y: 7,
         },
     })
     .unwrap();
@@ -360,7 +360,7 @@ fn an_old_home_can_gain_an_anchored_building_without_moving_its_legacy_settlemen
                 tribe_id: 1,
                 building: Building::Warehouse,
                 x: 8,
-                y: 8,
+                y: 7,
             },
         })
         .unwrap();
@@ -375,4 +375,72 @@ fn an_old_home_can_gain_an_anchored_building_without_moving_its_legacy_settlemen
     save(&path, &serde_json::to_string(&snap).unwrap()).unwrap();
     assert_eq!(open_sim(&path, Slot::Current).unwrap().snapshot(), snap);
     assert_eq!(load(&path, Slot::Previous).unwrap(), encoded);
+}
+
+#[test]
+fn v14_warehouse_keeps_two_tiles_when_resaved_and_new_warehouse_uses_four() {
+    use genesis_core::{Building, Command, TribeAction};
+    let original = placed_world(64, 48);
+    let mut legacy = original.snapshot();
+    legacy.version = 14;
+    let placement = legacy.tribes[0]
+        .economy
+        .placed
+        .iter_mut()
+        .find(|p| p.building == Building::Warehouse)
+        .unwrap();
+    placement.height = 1;
+    let old_warehouse = *placement;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("warehouse-v14.sqlite");
+    let old = serde_json::to_string(&legacy).unwrap();
+    save(&path, &old).unwrap();
+    let mut restored = open_sim(&path, Slot::Current).unwrap();
+    assert_eq!(load(&path, Slot::Current).unwrap(), old);
+    assert_eq!(restored.building_at(8, 7), Some((1, old_warehouse)));
+    assert_eq!(restored.building_at(9, 7), Some((1, old_warehouse)));
+    assert_eq!(restored.building_at(8, 8), None);
+    assert_eq!(restored.building_at(9, 8), None);
+    restored
+        .queue(Command::TribeAction {
+            action: TribeAction::BuildAt {
+                tribe_id: 2,
+                building: Building::Warehouse,
+                x: 11,
+                y: 7,
+            },
+        })
+        .unwrap();
+    restored.step();
+    let new_warehouse = restored.building_at(12, 8).unwrap().1;
+    assert_eq!((new_warehouse.width, new_warehouse.height), (2, 2));
+    for y in 7..9 {
+        for x in 11..13 {
+            assert_eq!(restored.building_at(x, y), Some((2, new_warehouse)));
+        }
+    }
+    let snap = restored.snapshot();
+    assert_eq!(snap.version, 15);
+    save(&path, &serde_json::to_string(&snap).unwrap()).unwrap();
+    assert_eq!(load(&path, Slot::Previous).unwrap(), old);
+    assert_eq!(open_sim(&path, Slot::Current).unwrap().snapshot(), snap);
+    assert_eq!(
+        open_sim(&path, Slot::Previous).unwrap().building_at(8, 8),
+        None
+    );
+    // Earlier schema cannot masquerade as containing a future 2×2 warehouse.
+    let mut forged = snap.clone();
+    forged.version = 14;
+    assert!(Simulation::restore(forged).is_err());
+    for (width, height) in [(3, 1), (1, 2), (2, 3), (0, 2)] {
+        let mut forged = snap.clone();
+        let p = forged.tribes[0]
+            .economy
+            .placed
+            .iter_mut()
+            .find(|p| p.building == Building::Warehouse)
+            .unwrap();
+        (p.width, p.height) = (width, height);
+        assert!(Simulation::restore(forged).is_err());
+    }
 }

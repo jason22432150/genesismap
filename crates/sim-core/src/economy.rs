@@ -99,10 +99,9 @@ pub enum Building {
 
 impl Building {
     pub const fn footprint(self) -> (u32, u32) {
-        match self {
-            Self::Settlement | Self::Workshop | Self::Residence => (2, 2),
-            Self::Warehouse => (2, 1),
-        }
+        // New buildings use a four-cell foundation. Historical warehouse
+        // dimensions are validated separately when restoring a snapshot.
+        (2, 2)
     }
 
     fn rank(self) -> u8 {

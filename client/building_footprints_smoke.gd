@@ -71,18 +71,27 @@ static func exercise(app: Control) -> String:
 	if panel.building_preview.get("error") != "footprint_overlap" or not panel.request.disabled:
 		return "new warehouse overlapped a built settlement: " + str(panel.building_preview)
 	UI._click(app, WAREHOUSE)
-	if panel.request.disabled or app.overview.preview_footprint != Rect2i(WAREHOUSE, Vector2i(2, 1)):
-		return "warehouse preview fails to account for its different size: " + str(panel.building_preview)
+	var warehouse := Rect2i(WAREHOUSE, Vector2i(2, 2))
+	if panel.request.disabled or app.overview.preview_footprint != warehouse:
+		return "warehouse preview did not reserve four cells: " + str(panel.building_preview)
 	await UI._button(app, "SendTribeOrder")
+	for y in range(warehouse.position.y, warehouse.end.y):
+		for x in range(warehouse.position.x, warehouse.end.x):
+			if app.occupied_buildings.get(Vector2i(x,y), {}).get("rect") != warehouse:
+				return "warehouse did not reserve all four native cells"
 	panel.building.select(2)
 	panel.building.item_selected.emit(2)
 	UI._click(app, WORKSHOP)
 	if panel.request.disabled or app.overview.preview_footprint != Rect2i(WORKSHOP, Vector2i(2, 2)):
 		return "workshop area invalid after harvest cleared supplies: " + str(panel.building_preview)
 	await UI._button(app, "SendTribeOrder")
-	if app.buildings.size() != 3 or app.occupied_buildings.size() != 10:
+	if app.buildings.size() != 3 or app.occupied_buildings.size() != 12:
 		return "three structures with genuine and distinct footprints were not stored: " + app.message
 	await UI._mode(app, 0)
+	var warehouse_corner := warehouse.end - Vector2i.ONE
+	UI._click(app, warehouse_corner)
+	if app.overview.selected_footprint != warehouse or not app.pick_label.text.contains("2×2"):
+		return "warehouse bottom-right tile did not select its four-cell structure"
 	var corner := house.end - Vector2i.ONE
 	UI._click(app, corner)
 	if app.selected != corner or app.overview.selected_footprint != house or app.build_preview.has_area():
@@ -100,13 +109,17 @@ static func exercise(app: Control) -> String:
 	UI._click(app, house.position + Vector2i(1, 0))
 	if app.world_atlas.selected_footprint != house:
 		return "3D alternate occupied cell could not select its whole footprint"
+	app.world_atlas.focus_tile(warehouse_corner, true, 8.0)
+	UI._click(app, warehouse_corner)
+	if app.world_atlas.selected_footprint != warehouse or layer.building_state(warehouse_corner).get("rect") != warehouse:
+		return "3D warehouse alternate corner did not resolve complete footprint"
 	await UI._mode(app, 1)
 	var before: String = world.snapshot_json()
 	if world.edit_brush(corner.x, corner.y, 0, 0, 3, 0).ok or world.deposit_brush(corner.x, corner.y, 0, 1, 50, 100).ok or world.snapshot_json() != before:
 		return "editing destroyed or modified an occupied footprint"
 	await UI._button(app, "Save")
 	await UI._button(app, "Load")
-	if world.snapshot_json() != before or app.occupied_buildings.size() != 10:
+	if world.snapshot_json() != before or app.occupied_buildings.size() != 12:
 		return "saved placements did not round-trip through the actual launcher"
 	UI._click(app, corner)
 	if app.overview.selected_footprint != house:

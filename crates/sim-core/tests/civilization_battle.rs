@@ -1,7 +1,12 @@
 use genesis_core::{
-    BattleKind, BattleStance, CivilizationChoice, CombatDuty, Command, EventKind, ModelAction,
-    Simulation, SocialChoice,
+    BattleKind, BattleStance, Building, CivilizationChoice, CombatDuty, Command, EventKind,
+    ModelAction, Simulation, SocialChoice,
 };
+
+// Synthetic demo exported at Tick 1 from the previous v14 bridge
+// (3e0deb1), never a player save. Preserve its original landscape and
+// warehouses so the established deterministic battle story remains tested.
+const LEGACY_CIVILIZATION: &str = include_str!("fixtures/civilization_v14_3e0deb1.json");
 
 fn decide(s: &mut Simulation, action: ModelAction) -> bool {
     s.queue(Command::ModelProposal { serial: 77, action })
@@ -113,8 +118,17 @@ fn model_can_guard_flee_and_withdraw_without_controlling_other_tribes() {
     );
 }
 #[test]
-fn offline_war_has_visible_combat_and_eventually_peace() {
-    let mut s = Simulation::civilization_demo().unwrap();
+fn legacy_offline_war_has_visible_combat_and_eventually_peace() {
+    let mut s = Simulation::restore(serde_json::from_str(LEGACY_CIVILIZATION).unwrap()).unwrap();
+    for tribe in s.tribes() {
+        let warehouse = tribe
+            .economy
+            .placed
+            .iter()
+            .find(|p| p.building == Building::Warehouse)
+            .unwrap();
+        assert_eq!((warehouse.width, warehouse.height), (2, 1));
+    }
     let mut engaged = false;
     let mut peace = false;
     let mut seen = std::collections::BTreeSet::new();
@@ -144,9 +158,49 @@ fn offline_war_has_visible_combat_and_eventually_peace() {
 }
 
 #[test]
+fn new_four_cell_demo_has_visible_combat_and_eventually_peace() {
+    let mut s = Simulation::civilization_demo().unwrap();
+    for tribe in s.tribes() {
+        let warehouse = tribe
+            .economy
+            .placed
+            .iter()
+            .find(|p| p.building == Building::Warehouse)
+            .unwrap();
+        assert_eq!((warehouse.width, warehouse.height), (2, 2));
+        for y in warehouse.y..warehouse.y + 2 {
+            for x in warehouse.x..warehouse.x + 2 {
+                assert_eq!(s.building_at(x, y), Some((tribe.id, *warehouse)));
+            }
+        }
+    }
+    let mut approached = false;
+    let mut engaged = false;
+    let mut peace = false;
+    for _ in 0..850 {
+        s.step();
+        let c = s.civilization().unwrap();
+        approached |= c.battles.iter().any(|b| b.kind == BattleKind::Approached);
+        engaged |= c.battles.iter().any(|b| b.kind == BattleKind::Engaged);
+        peace |= c
+            .history
+            .iter()
+            .any(|v| v.action == genesis_core::StoryAction::Peace);
+    }
+    // Fighting and negotiated peace still occur. A different valid map can
+    // yield a different natural casualty rate; exact casualty outcomes remain
+    // covered by the legacy fixture without altering combat mechanics.
+    assert!(approached && engaged && peace);
+    assert!(s.population() >= 12);
+    let snap = s.snapshot();
+    assert_eq!(Simulation::restore(snap.clone()).unwrap().snapshot(), snap);
+}
+
+#[test]
 fn old_v12_civilization_loads_with_neutral_battle_state_and_new_battle_is_not_legacy() {
-    let s = Simulation::civilization_demo().unwrap();
-    let mut value = serde_json::to_value(s.snapshot()).unwrap();
+    // A v12 snapshot must contain the historic two-cell dimensions, not
+    // the newly generated four-cell warehouse encoded under an old version.
+    let mut value: serde_json::Value = serde_json::from_str(LEGACY_CIVILIZATION).unwrap();
     value["version"] = 12.into();
     for resident in value["entities"].as_array_mut().unwrap() {
         resident.as_object_mut().unwrap().remove("food_knowledge");

@@ -17,7 +17,11 @@ pub struct Tribe {
     pub economy: Economy,
 }
 
-pub(crate) fn validate_all(tribes: &[Tribe], map: &Map) -> Result<(), String> {
+pub(crate) fn validate_all(
+    tribes: &[Tribe],
+    map: &Map,
+    snapshot_version: u32,
+) -> Result<(), String> {
     if tribes.len() > MAX_TRIBES {
         return Err("too many tribes".into());
     }
@@ -45,5 +49,5 @@ pub(crate) fn validate_all(tribes: &[Tribe], map: &Map) -> Result<(), String> {
             }
         }
     }
-    footprint::validate_layout(tribes, map)
+    footprint::validate_layout(tribes, map, snapshot_version)
 }
