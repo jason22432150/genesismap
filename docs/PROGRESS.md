@@ -323,3 +323,11 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - TDD：實際既有 Godot 場景缺監控入口 RED，新增後 GREEN；實際 native localhost provider 缺 pending ledger RED→GREEN；保留 pending、UTF-8 與容量、過期/重置/取消、錯誤與隱藏推理 canary 皆獨立測試。獨立 reviewer 發現憑證預檢尚未完成即擷取 alias/model 與 queued tracking 失效問題，修正後合成 active key canary 測試 RED→GREEN、原 provider/bridge 行為通過再審 GO。最後加強關閉篩選 metadata 回歸，前候選真實 smoke RED、精確終版 GREEN。
 - 精確終版本機 Rust fmt／workspace tests／Clippy -D warnings rc0：191 通過、0 失敗、5 原已忽略；獨立 reviewer 重跑 Provider 24/24、Bridge 19/19 皆通過。Godot 完整原生入口 57 個成功標記、0 SCRIPT／Parse Error、rc0；實際 MCP 210 stable IDs，headless 與渲染兩種均 rc0；Python／包裝 5/5。實際原生 Mac M2 Max 圖形與 headless 兩種探針、繁中／英文大字 1120×760 與 630×560 四組，原生關閉/重新開啟、主窗 map geometry、實際 wire 對照、篩選及模態均通過。合成遊戲 4 筆記錄（接受、拒絕、離線），fixture 確認正好 2 次 POST、0 GET；有效公開 JSON 與兩個實際 wire prompt／observation 完全符合，無效任意 prose 遮蔽。實際原生 1120×760 framebuffer PNG 作驗收示意（合成資料），不是使用者遊戲紀錄。
 - 驗證刻意使用隔離 client 副本、HOME 及合成 loopback fixture，未讀真實 .env、未開啟真模型、未替換使用者運行中的 client/bin 或真實存檔；並行手札修正維持未提交且未納入此驗收。獨立審查 GO。此任務只本機提交，不推送、未執行新的 Windows/Linux GitHub CI 或 Mac Origin。
+
+### P07-T21-R01 — 觀察手札完整文字與極短視窗捲動
+
+- 使用者回報手札的 AI 暫停原因、額度及季節糧倉文字遭裁切。根因：設定摘要以單行模式及 ellipsis、季節按鈕以 clip_text 呈現，多個欄位連成長字串時即使按加寬或拉動分隔線仍可能截字。
+- 保留現有摘要與每個原按鈕/MCP stable ID、文字大小、tooltip、點選明細和原生紀錄；改用 Godot 4.4 的 WORD_SMART + NO_TRIMMING，寬版自然還原單行，窄版依實際寬度換行。僅在極短副窗摘要佔用過多時限制摘要 viewport 高度並開啟獨立垂直捲動，保留至少一筆完整 collapsed 季節區域（可用尺寸足夠時），一般尺寸顯示完整摘要而無額外捲軸；摘要捲動不停止手札跟隨，地圖矩形與攝影機不因文字變更而變動。不變更模型、存檔、時間、資料來源、安全權限或控制 ID。
+- TDD：隔離 720/1120/1920 實際場景中舊版窄欄英文大字列高 33px、完整文字需要 60px，RED rc1；原生換行後 GREEN。次輪短副窗摘要 7 行壓縮季節區至 60px，單列加外框需 91px，RED rc1；自動摘要捲動後季節區 91px 完整一列，原生頭部能捲到最後一行且不影響跟隨。正常／大字、繁中／英文、並排／加寬共 288 列 headless，Mac 原生再含獨立寬／窄副窗、重新停駐共 324 列，皆 rc0；原有手札密度（普通1120 dock至少8筆，大字 desktop至少6筆）、篩選、原生12季、明細、輪滾、追蹤、淘汰、地圖幾何及三欄 probe 保持 rc0。寬1920×1080與窄1120×720實際 framebuffer 圖，12筆為隔離雙谷原生資料，AI狀態為明確合成 fixture，不宣稱真模型用量。
+- 本機既有專案分支，與 P07-T20-R01 `47ed1a9` 分離提交；未碰正在運行的遊戲或實際存檔／模型。新增 `journal_readability_probe.gd` 並納入既有 Foundation headless smoke runner，維持原驗收條件；未觸發遠端 CI 或 Origin 打包。
+- 精確 T20+T21 整合重驗：Rust workspace 191 通過、0 失敗、5 既有 ignored、fmt/Clippy rc0；Godot 完整 smoke 58 成功標記 rc0、0 SCRIPT/Parse Error（含新手札 probe、原監控 UI、wire 正好 2 次 synthetic POST）；Mac 實際 324 列 native rc0，MCP 210 IDs headless 與 graphical rc0，Python/封裝 5/5。兩檔獨立 reviewer GO 後未再改；既有本機 client/bin SHA-256 不變，沒有外部模型或使用者存檔存取。

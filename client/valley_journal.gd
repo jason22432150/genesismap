@@ -8,6 +8,11 @@ var app: Control
 var scroll: ScrollContainer
 var rows: VBoxContainer
 var summary: Label
+var _summary_scroll: ScrollContainer
+var _body: VBoxContainer
+var _top: HFlowContainer
+var _filters: HFlowContainer
+var _summary_layout_pending := false
 var filter_key := "all"
 var following := true
 var wide := false
@@ -38,8 +43,10 @@ func setup(owner: Control) -> void:
 	clip_contents = true
 	add_theme_stylebox_override("panel", Shell.panel_style())
 	var body: VBoxContainer = app._column(self)
+	_body = body
 	body.add_theme_constant_override("separation", 4)
 	var top := HFlowContainer.new()
+	_top = top
 	top.add_theme_constant_override("h_separation", 4)
 	top.add_theme_constant_override("v_separation", 3)
 	body.add_child(top)
@@ -50,11 +57,23 @@ func setup(owner: Control) -> void:
 	_dock = _button(top, "ValleyJournalDock", func(): set_wide(false))
 	_wide_button = _button(top, "ValleyJournalWide", func(): set_wide(true))
 	_close_button = _button(top, "ValleyJournalClose", close)
-	summary = app._panel_hint(body, "")
+	# On an unusually short/wide-split window, cap only the summary
+	# viewport, not the text or the season list. Normal layouts show the
+	# entire header without an extra scrollbar.
+	_summary_scroll = ScrollContainer.new()
+	_summary_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_summary_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_summary_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_child(_summary_scroll)
+	summary = app._panel_hint(_summary_scroll, "")
+	summary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	summary.name = "ValleyJournalSummary"
-	summary.autowrap_mode = TextServer.AUTOWRAP_OFF
-	summary.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	# Status and quota are important information, not decorative text.
+	# Wrap to the actual host width (including detached/narrow layouts).
+	summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	summary.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	var filters := HFlowContainer.new()
+	_filters = filters
 	filters.add_theme_constant_override("h_separation", 4)
 	filters.add_theme_constant_override("v_separation", 3)
 	body.add_child(filters)
@@ -87,7 +106,11 @@ func setup(owner: Control) -> void:
 		row.add_theme_constant_override("separation", 2)
 		var entry := _button(row, "ValleyJournalRow%d" % i, _expand.bind(i))
 		entry.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		entry.clip_text = true
+		# Fit the full season summary to the row's real width rather
+		# than silently clipping the stock and aid details.
+		entry.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		entry.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+		entry.clip_text = false
 		entry.custom_minimum_size.y = 30
 		entry.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_row_buttons.append(entry)
@@ -100,8 +123,33 @@ func setup(owner: Control) -> void:
 	scroll.get_v_scroll_bar().value_changed.connect(_scroll_changed)
 	scroll.gui_input.connect(_scroll_input)
 	scroll.get_v_scroll_bar().gui_input.connect(_scroll_input)
+	for control in [body, top, filters, summary, _row_buttons[0]]:
+		control.resized.connect(_queue_summary_layout)
+		control.minimum_size_changed.connect(_queue_summary_layout)
 	_localize()
+	_queue_summary_layout()
 	hide()
+
+func _queue_summary_layout() -> void:
+	if _summary_layout_pending: return
+	_summary_layout_pending = true
+	_layout_summary.call_deferred()
+
+func _layout_summary() -> void:
+	_summary_layout_pending = false
+	if not is_instance_valid(_body) or _body.size.y <= 0: return
+	var row_height := 60.0
+	if _row_buttons[0].is_visible_in_tree():
+		# Reserve at least one complete collapsed season's text, with the
+		# existing surrounding Panel margins; details can still scroll.
+		var first := rows.get_child(0) as PanelContainer
+		row_height = maxf(row_height, _row_buttons[0].get_combined_minimum_size().y + first.get_theme_stylebox("panel").get_minimum_size().y)
+	var empty_height := _empty.get_combined_minimum_size().y if _empty.visible else 0.0
+	var gaps := float(_body.get_theme_constant("separation")) * (4 if _empty.visible else 3)
+	var available := _body.size.y - _top.size.y - _filters.size.y - empty_height - gaps - row_height
+	var wanted := minf(summary.get_combined_minimum_size().y, maxf(44.0, available))
+	if absf(_summary_scroll.custom_minimum_size.y - wanted) > 0.5:
+		_summary_scroll.custom_minimum_size.y = wanted
 
 func _tr(zh: String, en: String) -> String:
 	return app._tr(zh, en)
@@ -291,6 +339,7 @@ func _render_rows(anchor: Dictionary) -> void:
 	_empty.visible = index == 0
 	_empty.text = _tr("尚無符合的收成紀錄。", "No matching harvest records.")
 	_update_count()
+	_queue_summary_layout()
 	_restore_scroll(anchor)
 
 func _agent_summary(id: int, ai: Dictionary, compact := true) -> String:
@@ -362,6 +411,7 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	var summary_text := _tr("下次收成 %d Tick · %s｜%s\n西谷 %d 人 · 糧 %d｜%s\n東谷 %d 人 · 糧 %d｜%s", "Harvest in %d ticks · %s | %s\nWest %d · food %d | %s\nEast %d · food %d | %s") % [60 - tick % 60, _village(donor), ledger, int(west.members), int(west.economy.stock.food), _agent_summary(1, ai), int(east.members), int(east.economy.stock.food), _agent_summary(2, ai)]
 	if summary.text != summary_text:
 		summary.text = summary_text
+		_queue_summary_layout()
 	var summary_tooltip := _tr("下次收成 %d Tick · %s｜%s\n西谷 %d 人 · 糧 %d｜%s\n東谷 %d 人 · 糧 %d｜%s", "Harvest in %d ticks · %s | %s\nWest %d living · food %d | %s\nEast %d living · food %d | %s") % [60 - tick % 60, _village(donor), ledger, int(west.members), int(west.economy.stock.food), _agent_summary(1, ai, false), int(east.members), int(east.economy.stock.food), _agent_summary(2, ai, false)]
 	if summary.tooltip_text != summary_tooltip:
 		summary.tooltip_text = summary_tooltip
