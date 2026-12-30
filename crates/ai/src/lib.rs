@@ -1,4 +1,4 @@
-//! Fixed-budget decisions. This crate performs no provider/network I/O.
+//! Budgeted decisions, with explicit host-authorized local exemption. This crate performs no provider/network I/O.
 //! The host dispatches each Request once and acknowledges its worker after it
 //! stops I/O, even after a logical timeout, reassignment, or world reset.
 //! Completion returns only typed actions.
@@ -321,6 +321,8 @@ pub struct Request {
     pub ticket: Ticket,
     pub agent: AgentId,
     pub profile: String,
+    /// The dispatcher must match the exact current profile policy.
+    pub unlimited: bool,
     pub observation: Observation,
     pub attempt: u8,
     /// Absolute deadline on the scheduler host's monotonically increasing
@@ -374,7 +376,10 @@ pub struct PublicAgent {
     pub in_flight: bool,
     /// Its result can no longer act, but its physical worker still owns a slot.
     pub waiting_for_worker: bool,
-    pub used_attempts: u32,
+    pub used_attempts: u64,
+    pub limited_attempts: u32,
+    pub unlimited: bool,
+    pub pause_reason: Option<&'static str>,
     pub attempt_budget: u32,
 }
 
@@ -418,6 +423,9 @@ struct Slot {
     followup: bool,
     revision: u64,
     used: u32,
+    total_used: u64,
+    unlimited: bool,
+    pause_reason: Option<&'static str>,
     paused: bool,
     work: Work,
 }
@@ -444,6 +452,7 @@ impl PendingReceipt {
 pub struct Scheduler {
     agents: BTreeMap<AgentId, Slot>,
     used_by_agent: BTreeMap<AgentId, u32>,
+    total_by_agent: BTreeMap<AgentId, u64>,
     reports: VecDeque<PublicReport>,
     awaiting: BTreeMap<u64, PendingReceipt>,
     // Physical reservations are independent of logical tickets and survive
@@ -469,6 +478,19 @@ impl Scheduler {
         config: AgentConfig,
         timing: DecisionTiming,
     ) -> Result<(), ScheduleError> {
+        self.configure_with_policy(config, timing, false)
+    }
+    /// The native host may exempt only a validated, explicitly approved local
+    /// provider. This crate has no connectivity or identity knowledge.
+    pub fn configure_with_policy(
+        &mut self,
+        config: AgentConfig,
+        timing: DecisionTiming,
+        unlimited: bool,
+    ) -> Result<(), ScheduleError> {
+        if unlimited && (timing != DecisionTiming::LlamaCpp || config.profile == LOCAL_PROFILE) {
+            return Err(ScheduleError::InvalidConfig);
+        }
         if config.id.subject() == 0
             || config.profile.is_empty()
             || config.profile.len() > MAX_PROFILE_LEN
@@ -486,6 +508,11 @@ impl Scheduler {
         }
         let used = self
             .used_by_agent
+            .get(&config.id)
+            .copied()
+            .unwrap_or_default();
+        let total_used = self
+            .total_by_agent
             .get(&config.id)
             .copied()
             .unwrap_or_default();
@@ -507,6 +534,9 @@ impl Scheduler {
                 followup: false,
                 revision,
                 used,
+                total_used,
+                unlimited,
+                pause_reason: None,
                 paused: false,
                 work: Work::Idle,
             },
@@ -540,6 +570,7 @@ impl Scheduler {
     pub fn clear_world(&mut self) {
         self.agents.clear();
         self.used_by_agent.clear();
+        self.total_by_agent.clear();
         self.reports.clear();
         self.awaiting.clear();
         self.cursor = None;
@@ -553,6 +584,12 @@ impl Scheduler {
     }
     pub fn total_attempts(&self) -> u32 {
         self.total_attempts
+    }
+    pub fn profile_attempts(&self, profile: &str) -> u32 {
+        self.profile_attempts
+            .get(profile)
+            .copied()
+            .unwrap_or_default()
     }
     pub fn public_reports(&self) -> Vec<PublicReport> {
         self.reports.iter().copied().collect()
@@ -606,7 +643,10 @@ impl Scheduler {
                     in_flight: flight.is_some(),
                     waiting_for_worker: flight
                         .is_some_and(|flight| flight.timed_out || flight.revoked),
-                    used_attempts: slot.used,
+                    used_attempts: slot.total_used,
+                    limited_attempts: slot.used,
+                    unlimited: slot.unlimited,
+                    pause_reason: slot.pause_reason,
                     attempt_budget: slot.config.budget,
                 }
             })
@@ -678,6 +718,19 @@ impl Scheduler {
             )
         {
             slot.paused = true;
+            if slot.pause_reason.is_none() {
+                slot.pause_reason = Some(match reason {
+                    ScheduleError::Budget => "budget",
+                    ScheduleError::Timeout => "timeout",
+                    ScheduleError::Stale => "stale",
+                    ScheduleError::InvalidProposal => "invalid_proposal",
+                    ScheduleError::Unauthorized => "unauthorized",
+                    ScheduleError::WorldQueueFull => "world_queue_full",
+                    ScheduleError::UnknownAgent => "unknown_agent",
+                    ScheduleError::Exhausted => "exhausted",
+                    _ => "provider_failure",
+                });
+            }
         }
         let outcome = if slot.config.fallback == Fallback::PauseAgent {
             PublicOutcome::Paused
@@ -891,17 +944,27 @@ impl Scheduler {
                 }
                 Work::Active(_) => unreachable!("active skipped"),
             };
-            if slot.used >= slot.config.budget
-                || self.total_attempts >= MAX_GLOBAL_ATTEMPTS
-                || self
+            if !slot.unlimited {
+                let reached = if slot.used >= slot.config.budget {
+                    Some("agent_budget")
+                } else if self.total_attempts >= MAX_GLOBAL_ATTEMPTS {
+                    Some("session_budget")
+                } else if self
                     .profile_attempts
                     .get(&slot.config.profile)
                     .copied()
                     .unwrap_or_default()
                     >= MAX_PROFILE_ATTEMPTS
-            {
-                self.fallback(id, tick, ScheduleError::Budget);
-                continue;
+                {
+                    Some("profile_budget")
+                } else {
+                    None
+                };
+                if let Some(reason) = reached {
+                    slot.pause_reason = Some(reason);
+                    self.fallback(id, tick, ScheduleError::Budget);
+                    continue;
+                }
             }
             let deadline_ms = now.saturating_add(decision.timing.attempt_ms()).min(
                 decision
@@ -926,17 +989,22 @@ impl Scheduler {
                 ticket,
                 agent: id,
                 profile: slot.config.profile.clone(),
+                unlimited: slot.unlimited,
                 observation: decision.observation.clone(),
                 attempt,
                 deadline_ms,
             };
-            self.total_attempts += 1;
-            slot.used += 1;
-            self.used_by_agent.insert(id, slot.used);
-            *self
-                .profile_attempts
-                .entry(slot.config.profile.clone())
-                .or_default() += 1;
+            slot.total_used = slot.total_used.saturating_add(1);
+            self.total_by_agent.insert(id, slot.total_used);
+            if !slot.unlimited {
+                self.total_attempts += 1;
+                slot.used += 1;
+                self.used_by_agent.insert(id, slot.used);
+                *self
+                    .profile_attempts
+                    .entry(slot.config.profile.clone())
+                    .or_default() += 1;
+            }
             slot.work = Work::Active(Live {
                 request: request.clone(),
                 decision,

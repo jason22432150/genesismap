@@ -1,4 +1,5 @@
 extends VBoxContainer
+const BudgetDisplay = preload("res://ai_budget_display.gd")
 ## All amounts and recorded outcomes come from the native simulation.
 var app: Control
 var picks: Array[OptionButton] = []
@@ -19,9 +20,10 @@ func setup(owner: Control, world_pane: Container) -> void:
 		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		picks.append(pick)
 	start = app._button(app._tr("開新世界並旁觀", "Start a new world and watch"), _start, "StartValley")
-	start.tooltip_text = app._tr("替換目前未儲存的世界；不覆蓋存檔。每個外部代理最多 8 次請求。", "Replaces the unsaved world, not your saves. Up to 8 attempts per external agent.")
+	start.tooltip_text = app._tr("替換目前未儲存的世界；不覆蓋存檔。每個有限模式代理最多 8 次請求；已確認的不限自架連線不受次數限制。", "Replaces the unsaved world, not your saves. Up to 8 attempts per limited agent; confirmed unlimited self-hosted profiles are exempt.")
 	world_pane.add_child(start)
-	app._panel_heading(self, app._tr("雙谷糧約 · 觀察手札", "Two-Valley field notes"))
+	app._panel_heading(self, app._tr("雙谷糧約 · 概況", "Two-Valley overview"))
+	add_child(app._button(app._tr("觀察手札", "Field notes"), func(): app.valley_journal.toggle(), "ValleyJournalToggle"))
 	story = app._panel_hint(self, "")
 	story.name = "ValleyJournal"
 	hide()
@@ -65,7 +67,7 @@ func refresh_profiles(ai: Dictionary) -> void:
 	for profile: Dictionary in ai.get("profiles", []):
 		var alias := str(profile.get("id", ""))
 		next.append(alias)
-		names[alias] = "%s · %s" % [alias, str(profile.get("model", ""))]
+		names[alias] = "%s · %s" % [alias, str(profile.get("model", ""))] + (" · " + BudgetDisplay.unlimited_label(app) if profile.get("unlimited", false) else "")
 	if next != aliases or names != profile_names:
 		for pick in picks:
 			var old := aliases[pick.selected] if pick.selected >= 0 and pick.selected < aliases.size() else "local"
@@ -95,21 +97,16 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 		for agent: Dictionary in ai.get("agents", []):
 			if agent.id.kind == "tribe" and int(agent.id.id) == side + 1 and agent.external:
 				label = str(names.get(agent.get("profile", ""), "?"))
+				# The usage text already carries the exact budget-mode label.
+				if agent.get("unlimited", false):
+					label = label.trim_suffix(" · " + BudgetDisplay.unlimited_label(app))
 				if agent.paused:
 					label += app._tr("（已暫停）", " (paused)")
 				elif agent.thinking:
 					label += app._tr("（決策中）", " (deciding)")
+				label += " · " + BudgetDisplay.agent_usage(app, agent)
 		lines.append(app._tr("%s｜%d 人 · 糧 %d｜%s", "%s | %d living · food %d | %s") % [_village(side + 1), int(camp.members), int(camp.economy.stock.food), label])
 	var balance := int(valley.balance)
 	if balance != 0:
 		lines.append(app._tr("人情帳：%s 已多給 %d 糧", "Favour ledger: %s has given %d more") % [_village(1 if balance > 0 else 2), absi(balance)])
-	var history: Array = valley.history
-	if history.is_empty():
-		lines.append(app._tr("第一季：西谷先收成，東谷的存糧會受潮。兩邊都在自行生活。", "First season: the west harvests first; damp threatens the east’s stores. Both villages live autonomously."))
-	for i in range(history.size() - 1, maxi(-1, history.size() - 4), -1):
-		var r: Dictionary = history[i]
-		var idx := int(r.donor) - 1
-		var origin: String = app._tr("模型", "Model") if r.model else app._tr("離線", "Local")
-		lines.append(app._tr("第 %d 季｜%s（%s）：%s", "Season %d | %s (%s): %s") % [int(r.round), _village(idx + 1), origin, _choice(r.choice)])
-		lines.append(app._tr("收成 +%d、鄰村受潮 −%d；援助 %d。糧倉 %d:%d → %d:%d", "Harvest +%d, neighbour spoilage −%d; gift %d. Stores %d:%d → %d:%d") % [int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])])
 	story.text = "\n".join(lines)

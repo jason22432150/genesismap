@@ -1,5 +1,6 @@
 extends ColorRect
 ## Explicit human-only setup. Existing game profile and simulation rules remain authoritative.
+const BudgetDisplay = preload("res://ai_budget_display.gd")
 const Shell = preload("res://hud_shell.gd")
 var app: Control
 var step := 0
@@ -18,6 +19,8 @@ var key: LineEdit
 var requires_key: CheckButton
 var tailnet: CheckButton
 var llama: CheckButton
+var unlimited_local: CheckButton
+var _unlimited_identity: Array = []
 var catalog: OptionButton
 var probe_button: Button
 var save_button: Button
@@ -227,9 +230,22 @@ func _build_connections() -> void:
 	catalog.name = "WizardCatalog"
 	catalog.item_selected.connect(func(i: int):
 		if i >= 0 and i < catalog.item_count:
-			model.text = catalog.get_item_text(i))
+			model.text = catalog.get_item_text(i)
+			_reset_unlimited()
+			_refresh_unlimited())
 	model = _field(page, _tr("模型名稱（可手填）", "Model name (manual fallback)"), 160)
 	model.name = "WizardModel"
+	unlimited_local = _check(page, _tr("自架 llama.cpp：不限次數", "Self-hosted llama.cpp: unlimited attempts"))
+	unlimited_local.name = "WizardUnlimitedLocal"
+	unlimited_local.tooltip_text = BudgetDisplay.consent(app)
+	_hint(page, BudgetDisplay.consent(app))
+	unlimited_local.toggled.connect(_toggle_unlimited)
+	llama.toggled.connect(func(_enabled: bool):
+		_reset_unlimited()
+		_refresh_unlimited())
+	model.text_changed.connect(func(_text: String):
+		_reset_unlimited()
+		_refresh_unlimited())
 	save_button = app._button(_tr("儲存此連線（本次工作階段）", "Save connection for this session"), _save)
 	save_button.name = "WizardSaveProfile"
 	page.add_child(save_button)
@@ -261,6 +277,7 @@ func _clear_key() -> void:
 		key.text = ""
 
 func _changed() -> void:
+	_reset_unlimited()
 	_draft_rev += 1
 	_tested_models.clear()
 	catalog.clear()
@@ -271,6 +288,25 @@ func _changed() -> void:
 	if not app.world.ai_tailscale_http_supported():
 		tailnet.set_pressed_no_signal(false)
 	tailnet.disabled = not app.world.ai_tailscale_http_supported()
+	_refresh_unlimited()
+
+func _unlimited_signature() -> Array:
+	return [alias.text.strip_edges(), address.text.strip_edges(), model.text.strip_edges(), requires_key.button_pressed, tailnet.button_pressed, llama.button_pressed]
+
+func _reset_unlimited() -> void:
+	unlimited_local.set_pressed_no_signal(false)
+	_unlimited_identity.clear()
+
+func _refresh_unlimited() -> void:
+	unlimited_local.disabled = not BudgetDisplay.eligible(address.text, requires_key.button_pressed, tailnet.button_pressed and app.world.ai_tailscale_http_supported(), llama.button_pressed)
+	if unlimited_local.disabled: _reset_unlimited()
+
+func _toggle_unlimited(enabled: bool) -> void:
+	_refresh_unlimited()
+	if enabled and not unlimited_local.disabled:
+		_unlimited_identity = _unlimited_signature()
+	else:
+		_reset_unlimited()
 
 func _allowed() -> bool:
 	return not app.tutorial_active and app.mode == app.Mode.GOD and app.paused and app.debug_world_generation == _active_generation
@@ -312,6 +348,7 @@ func open() -> void:
 func close() -> void:
 	if not visible and not _busy: return
 	_clear_key()
+	_reset_unlimited()
 	_draft_rev += 1
 	if _busy: _discard_probe()
 	hide()
@@ -328,6 +365,7 @@ func _discard_probe() -> void:
 
 func _probe_error(code: String, status := 0) -> String:
 	match code:
+		"unlimited_local_llama_required": return BudgetDisplay.consent(app)
 		"catalog_pending": return _tr("上一個測試尚未完成。", "Previous test still running.")
 		"invalid_profile": return _tr("位址或授權不符規則。僅允許需要 API Key 的遠端 HTTPS、本機迴圈或明確驗證的 Windows Tailscale HTTP。", "Invalid address or permissions. Use remote HTTPS with API key, loopback or explicitly verified Windows Tailnet HTTP.")
 		"credential_missing", "credential_unavailable", "invalid_key": return _tr("API Key 無法使用；請輸入有效金鑰或手填模型。", "API key unavailable. Enter a valid key or use manual model entry.")
@@ -383,6 +421,8 @@ func _process(_delta: float) -> void:
 		if not _tested_models.is_empty():
 			catalog.select(0)
 			model.text = str(_tested_models[0])
+			_reset_unlimited()
+			_refresh_unlimited()
 		feedback.text = _tr("API／清單測試成功：%d 個模型。尚未送出推論或驗證遊戲決策。", "API/catalog tested: %d models. Inference and decisions are not tested.") % _tested_models.size()
 	else:
 		feedback.text = _probe_error(str(data.get("error", "")), int(data.get("status", 0)))
@@ -405,7 +445,12 @@ func _save() -> void:
 		if requires_key.button_pressed and key.text.is_empty():
 			feedback.text = _tr("需要 API Key 時請輸入金鑰；已存在的金鑰請從進階設定管理。", "Enter the required API key. Existing credentials can be managed in advanced settings.")
 			return
-		var error: String = app.world.set_ai_profile_with_options(id, endpoint, model_name, requires_key.button_pressed, tailnet.button_pressed, llama.button_pressed)
+		var unlimited := unlimited_local.button_pressed
+		if unlimited and (_unlimited_identity != _unlimited_signature() or not BudgetDisplay.eligible(address.text, requires_key.button_pressed, tailnet.button_pressed and app.world.ai_tailscale_http_supported(), llama.button_pressed)):
+			_reset_unlimited()
+			feedback.text = BudgetDisplay.consent(app)
+			return
+		var error: String = app.world.set_ai_profile_with_budget_mode(id, endpoint, model_name, requires_key.button_pressed, tailnet.button_pressed, llama.button_pressed, true) if unlimited else app.world.set_ai_profile_with_options(id, endpoint, model_name, requires_key.button_pressed, tailnet.button_pressed, llama.button_pressed)
 		if not error.is_empty():
 			feedback.text = _probe_error(error)
 			return
@@ -427,6 +472,9 @@ func _save() -> void:
 	app._refresh_ai_profile_choices(app._read_ai_status())
 	var tested := model_name in _tested_models
 	feedback.text = _tr("連線已設定；%s；尚未送出推論。", "Connection configured; %s; no inference sent.") % (_tr("API／模型清單已測試", "API/catalog tested") if tested else _tr("API 未測試", "API not tested"))
+	if unlimited_local.button_pressed:
+		feedback.text += " · " + BudgetDisplay.unlimited_label(app)
+		_reset_unlimited()
 
 func _role_names() -> Array[String]:
 	if scenario == 0:
@@ -440,7 +488,7 @@ func _profile_options(state: Dictionary) -> Dictionary:
 	for p: Dictionary in state.get("profiles", []):
 		var id := str(p.id)
 		if _key_needed and id == _created_id: continue
-		options[id] = "%s · %s" % [id, str(p.model)]
+		options[id] = "%s · %s" % [id, str(p.model)] + (" · " + BudgetDisplay.unlimited_label(app) if p.get("unlimited", false) else "")
 	return options
 
 func _build_roles() -> void:
@@ -466,7 +514,7 @@ func _build_roles() -> void:
 			next.disabled = not _valid_roles())
 		role_picks.append(pick)
 	if scenario == 1:
-		budget = app._number(roles_box, _tr("每位最多外部請求次數", "Max requests per agent"), 1, 16, previous_budget, "WizardBudget")
+		budget = app._number(roles_box, _tr("每位有限模式最多請求次數", "Max limited attempts per agent"), 1, 16, previous_budget, "WizardBudget")
 	else:
 		budget = null
 
@@ -494,7 +542,7 @@ func _show_step(index: int) -> void:
 	if step == 3:
 		var lines := PackedStringArray()
 		lines.append(scenario_pick.get_item_text(scenario))
-		lines.append(_tr("每 60 Tick 決策；每位最多 %d 次外部嘗試，連線上限 40、全工作階段 100。", "Decide every 60 ticks; at most %d external attempts per agent, 40 per profile and 100 per session.") % (8 if scenario == 0 else int(budget.value)))
+		lines.append(_tr("每 60 Tick 決策；有限模式每位最多 %d 次、連線 40 次、工作階段有限請求 100 次。標記不限次數的自架模型不受上述次數限制。", "Decide every 60 ticks; limited mode: %d per agent, 40 per profile, 100 limited attempts per session. Confirmed self-hosted unlimited models are exempt from these attempt caps.") % (8 if scenario == 0 else int(budget.value)))
 		for i in range(role_caption.size()): lines.append("%s：%s" % [role_caption[i], available.get(role_ids[i], "?")])
 		lines.append(_tr("已設定不等於推論成功；世界開始後才由核心驗證決策。", "Configured does not mean inference succeeded; decisions are validated after the world starts."))
 		summary.text = "\n".join(lines)

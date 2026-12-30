@@ -1,12 +1,12 @@
 extends RefCounted
 ## Closed registry. Input can only address reviewed, stable controls, never a node path,
 ## method name or arbitrary input event. Re-resolve after HUD/language reconstruction.
-const BUTTONS := "Settings SettingsCenterClose SettingsGeneral SettingsDisplay SettingsControls SettingsAdvanced TabObserve TabMap TabResidents TabBuild TabTribes TabMore TribeEconomy TribeDiplomacy MoreWorld MoreSave MoreAI MoreHelp RunPause Step FullMap DetailMap FitDetail Rotate ZoomIn ZoomOut PanLeft PanRight PanUp PanDown CloseSelectionCard FocusObject SelectionCardDetails ChronicleToggle CloseChronicle ChronicleHistory ChroniclePeople ChronicleNations ChronicleBattle ChronicleSetup ChronicleFollow ChronicleBattleFocus CivilizationSetup ApplySelection ClearSelection Undo Redo Spawn Generate ActivateEcology EcologyDemo ResidentialDemo SurvivalDemo TribalDemo PlayableDemo StartCivilization StartValley LocateTribe FoundTribe SendTribeOrder Pact DeclareWar Betray Peace Save Load Previous AutoLoad AutoPrevious BeginnerTutorial TutorialStart TutorialLocate TutorialPlaceFood TutorialStep TutorialObserve TutorialFinish TutorialRestart TutorialSkip Language DisplayResolutionReset AIProfileSave AIAssign AITrigger"
+const BUTTONS := "ValleyJournalToggle ValleyJournalClose ValleyJournalDock ValleyJournalWide ValleyJournalAll ValleyJournalModel ValleyJournalLocal ValleyJournalAid ValleyJournalFollow ValleyJournalLatest Settings SettingsCenterClose SettingsGeneral SettingsDisplay SettingsControls SettingsAdvanced TabObserve TabMap TabResidents TabBuild TabTribes TabMore TribeEconomy TribeDiplomacy MoreWorld MoreSave MoreAI MoreHelp RunPause Step FullMap DetailMap FitDetail Rotate ZoomIn ZoomOut PanLeft PanRight PanUp PanDown CloseSelectionCard FocusObject SelectionCardDetails ChronicleToggle CloseChronicle ChronicleHistory ChroniclePeople ChronicleNations ChronicleBattle ChronicleSetup ChronicleFollow ChronicleBattleFocus CivilizationSetup ApplySelection ClearSelection Undo Redo Spawn Generate ActivateEcology EcologyDemo ResidentialDemo SurvivalDemo TribalDemo PlayableDemo StartCivilization StartValley LocateTribe FoundTribe SendTribeOrder Pact DeclareWar Betray Peace Save Load Previous AutoLoad AutoPrevious BeginnerTutorial TutorialStart TutorialLocate TutorialPlaceFood TutorialStep TutorialObserve TutorialFinish TutorialRestart TutorialSkip Language DisplayResolutionReset AIProfileSave AIAssign AITrigger"
 const OPTIONS := "Mode Speed Tool Terrain Species Follow Deposit DisplayResolution HudTextSize TribeRoster TribeSpecies TribeAction HarvestResource Building TradeTarget TradeGive TradeReceive NationPolicy DiplomacyActor DiplomacyTarget AIActorType AIActor AIAgentProfile ChronicleResident ChronicleProfile0 ChronicleProfile1 ChronicleProfile2 ChronicleProfile3 ChronicleProfile4 ChronicleProfile5 ValleyProfile0 ValleyProfile1"
 const NUMBERS := "Radius Elevation Amount Density WorldWidth WorldHeight TribePopulation HarvestAmount CraftBatches TradeGiveAmount TradeReceiveAmount AIPeriod AIBudget ChronicleBudget"
 const TOGGLES := "Grid GuardDuty CombatRule NewWorldEcology AutosaveEnabled HudLargeText AIToggle AIRequiresKey AILlamaCppCompatibility AIPauseOnFailure ChronicleModelsOnly"
 const FIELDS := "Seed AIModel AIProfileID AIEndpoint"
-const PROTECTED := "AICredential AIKeySave AIKeyRemove AITailnetHttp DebugMcpToggle DebugMcpPair StartAIWorld WizardCancel WizardBack WizardNext WizardFinish WizardScenario WizardAlias WizardAddress WizardRequiresKey WizardTailnet WizardLlama WizardKey WizardProbe WizardCatalog WizardModel WizardSaveProfile WizardRole0 WizardRole1 WizardRole2 WizardRole3 WizardRole4 WizardRole5 WizardBudget SettingsStartWizard SettingsCancelAction SettingsConfirmAction"
+const PROTECTED := "ValleyJournalRow0 ValleyJournalRow1 ValleyJournalRow2 ValleyJournalRow3 ValleyJournalRow4 ValleyJournalRow5 ValleyJournalRow6 ValleyJournalRow7 ValleyJournalRow8 ValleyJournalRow9 ValleyJournalRow10 ValleyJournalRow11 AIUnlimitedLocal WizardUnlimitedLocal AICredential AIKeySave AIKeyRemove AITailnetHttp DebugMcpToggle DebugMcpPair StartAIWorld WizardCancel WizardBack WizardNext WizardFinish WizardScenario WizardAlias WizardAddress WizardRequiresKey WizardTailnet WizardLlama WizardKey WizardProbe WizardCatalog WizardModel WizardSaveProfile WizardRole0 WizardRole1 WizardRole2 WizardRole3 WizardRole4 WizardRole5 WizardBudget SettingsStartWizard SettingsCancelAction SettingsConfirmAction"
 const APPROVE := "Generate EcologyDemo ResidentialDemo SurvivalDemo TribalDemo PlayableDemo StartCivilization StartValley Save Load Previous AutoLoad AutoPrevious AIProfileSave AIAssign AITrigger TutorialStart TutorialRestart TutorialSkip TutorialFinish Undo Redo"
 const CAN_TICK := "Step Spawn GuardDuty FoundTribe SendTribeOrder Pact DeclareWar Betray Peace CombatRule"
 var app
@@ -141,6 +141,10 @@ func consent_context(tool: String, args: Dictionary) -> Dictionary:
 		keys = ["Tool","Terrain","Deposit","Radius","Elevation","Amount","Density"]
 	elif id in ["RunPause","Speed","Step"]: keys = ["Speed","AutosaveEnabled"]
 	var draft := {}
+	var ai_state: Dictionary = app._read_ai_status()
+	var unlimited_aliases := {}
+	for profile: Dictionary in ai_state.get("profiles", []):
+		unlimited_aliases[str(profile.get("id", ""))] = bool(profile.get("unlimited", false))
 	for k: String in keys:
 		if nodes.get(k) == null:
 			continue
@@ -149,12 +153,23 @@ func consent_context(tool: String, args: Dictionary) -> Dictionary:
 		elif types[k] == "choice":
 			var n: OptionButton = nodes[k]
 			draft[k] = n.get_item_text(n.selected).left(80) if n.selected >= 0 else ""
+			var aliases: Array = []
+			if k.begins_with("ValleyProfile"):
+				aliases = app.valley_panel.aliases
+			elif k.begins_with("ChronicleProfile"):
+				aliases = app.chronicle_panel.aliases
+			elif k == "AIAgentProfile":
+				aliases = app.ai_panel.profile_ids
+			if n.selected >= 0 and n.selected < aliases.size():
+				# Never rely on a truncated display model label for budget consent.
+				var alias := str(aliases[n.selected])
+				draft[k + "Unlimited"] = bool(unlimited_aliases.get(alias, false))
 		else:
 			draft[k] = view(k,false).get("value")
 	var active_external := []
-	for agent in app._read_ai_status().get("agents",[]):
+	for agent in ai_state.get("agents",[]):
 		if bool(agent.get("external",false)):
-			active_external.append({"who":agent.get("id"),"profile":agent.get("profile"),"attempt_budget":agent.get("attempt_budget")})
+			active_external.append({"who":agent.get("id"),"profile":agent.get("profile"),"attempt_budget":agent.get("attempt_budget"),"unlimited":agent.get("unlimited",false)})
 	return {"tool":tool,"arguments":args,"draft":draft,"external_count":active_external.size(),"first_assignments":active_external.slice(0,6),"mode":app.mode,"paused":app.paused,
 		"selected":[app.selected.x,app.selected.y],"rectangle":[app.selection.position.x,app.selection.position.y,app.selection.size.x,app.selection.size.y],"world":str(app.ui_snapshot.get("seed",0)),
 		"may_send_model_requests":id in ["AITrigger","AIAssign","StartCivilization","StartValley"] or external_enabled()}
@@ -168,7 +183,7 @@ func consent_signature(tool: String, args: Dictionary) -> String:
 	if tool=="set" and args.get("id")=="Speed" and not app.paused:
 		var assignments := []
 		for agent in app._read_ai_status().get("agents",[]):
-			assignments.append([agent.get("id"),agent.get("assignment_id"),agent.get("profile"),agent.get("attempt_budget")])
+			assignments.append([agent.get("id"),agent.get("assignment_id"),agent.get("profile"),agent.get("attempt_budget"),agent.get("unlimited",false)])
 		d.assignments=assignments
 		return JSON.stringify(d)
 	d.tick = app.ui_snapshot.get("tick",0)
@@ -227,6 +242,8 @@ func run(tool: String, args: Dictionary, dry := false) -> Dictionary:
 	if not before.enabled or not before.visible: return failure("Control hidden or disabled; navigate using inventory first")
 	if tool == "invoke":
 		if types[id] != "button": return failure("Use set for editable controls")
+		if id=="AIProfileSave" and app.ai_panel.unlimited_local.button_pressed:
+			return failure("Unlimited self-hosted authorization and save require a human")
 		if id=="AIProfileSave" and not _safe_endpoint(app.ai_panel.endpoint.text):
 			return failure("For MCP profile edits use a credential-free canonical URL")
 		# Only approved game widgets; never simulate keyboard/mouse, signal by name
@@ -313,7 +330,7 @@ func diag(a: Dictionary) -> Dictionary:
 			var status: Dictionary = app._read_ai_status()
 			# Rust's *public* projection contains only typed outcomes and counters,
 			# never model text, thoughts, credentials, prompts or URLs.
-			return success({"profiles":status.get("profiles",[]),"agents":status.get("agents",[]).slice(0,100),"reports":status.get("reports",[]).slice(-60)})
+			return success({"profiles":status.get("profiles",[]),"agents":status.get("agents",[]).slice(0,100),"reports":status.get("reports",[]).slice(-60),"limited_attempts":status.get("limited_attempts",0),"attempt_limit":status.get("attempt_limit",100)})
 		"resident":
 			if not integer(a.get("resident_id")): return failure("Integer resident_id required")
 			for person in app.ui_snapshot.get("residents",[]):

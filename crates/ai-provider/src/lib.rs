@@ -219,6 +219,32 @@ impl Profile {
         self.tailnet.map_or(Ok(()), tailnet::verify)
     }
 
+    /// Unlimited means the user explicitly asserts ownership of a keyless
+    /// self-hosted llama.cpp endpoint. Never infer that assertion from its URL
+    /// or protocol alone. This only checks eligibility, not server ownership.
+    pub fn verify_unlimited_local_llama(&self) -> Result<(), ProviderError> {
+        if self.compatibility != ProviderCompatibility::LlamaCpp || self.use_api_key {
+            return Err(ProviderError::InvalidProfile);
+        }
+        if self.uses_tailscale_http() {
+            return self.verify_tailscale_route();
+        }
+        let host = self
+            .endpoint
+            .host_str()
+            .ok_or(ProviderError::InvalidProfile)?;
+        if host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        {
+            Ok(())
+        } else {
+            Err(ProviderError::InvalidProfile)
+        }
+    }
+
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms
     }

@@ -1007,3 +1007,96 @@ fn combat_intents_remain_closed_and_scenario_and_actor_bound() {
         );
     }
 }
+
+#[test]
+fn explicit_local_unlimited_does_not_consume_or_reset_finite_budgets() {
+    let mut world = setup();
+    let mut scheduler = Scheduler::new();
+    let id = AgentId::Tribe(1);
+    let mut now = 0;
+    // Spend the original finite process cap before starting self-hosted AI.
+    for (alias, count) in [("one", 40), ("two", 40), ("three", 20)] {
+        scheduler.clear_world();
+        scheduler.configure(config(id, alias, 100)).unwrap();
+        for _ in 0..count {
+            scheduler.trigger(id).unwrap();
+            let request = scheduler.poll(&world, now).pop().unwrap();
+            scheduler
+                .complete(&mut world, request.ticket, now + 1, r#"{"action":"wait"}"#)
+                .unwrap();
+            now += 250;
+        }
+    }
+    scheduler
+        .configure_with_policy(config(id, "selfhosted", 1), DecisionTiming::LlamaCpp, true)
+        .unwrap();
+    for _ in 0..105 {
+        scheduler.trigger(id).unwrap();
+        let request = scheduler.poll(&world, now).pop().unwrap();
+        scheduler
+            .complete(&mut world, request.ticket, now + 1, r#"{"action":"wait"}"#)
+            .unwrap();
+        now += 250;
+    }
+    let public = scheduler.public_agents()[0];
+    assert!(public.unlimited);
+    assert_eq!(public.used_attempts, 125);
+    assert_eq!(public.limited_attempts, 20);
+    assert_eq!(scheduler.total_attempts(), 100);
+    assert_eq!(scheduler.profile_attempts("selfhosted"), 0);
+    scheduler.configure(config(id, "selfhosted", 100)).unwrap();
+    scheduler.trigger(id).unwrap();
+    assert!(scheduler.poll(&world, now).is_empty());
+    assert_eq!(
+        scheduler.public_agents()[0].pause_reason,
+        Some("session_budget")
+    );
+}
+
+#[test]
+fn local_unlimited_preserves_finite_counts_across_mode_switch_and_retry_limits() {
+    let mut world = setup();
+    let mut scheduler = Scheduler::new();
+    let id = AgentId::Tribe(1);
+    let mut now = 0;
+    // Finite alias/agent budgets are not replenished by enabling exemption.
+    scheduler.configure(config(id, "same", 2)).unwrap();
+    for _ in 0..2 {
+        scheduler.trigger(id).unwrap();
+        let req = scheduler.poll(&world, now).pop().unwrap();
+        scheduler
+            .complete(&mut world, req.ticket, now + 1, r#"{"action":"wait"}"#)
+            .unwrap();
+        now += 250;
+    }
+    scheduler.trigger(id).unwrap();
+    assert!(scheduler.poll(&world, now).is_empty());
+    assert_eq!(
+        scheduler.public_agents()[0].pause_reason,
+        Some("agent_budget")
+    );
+    scheduler
+        .configure_with_policy(config(id, "same", 1), DecisionTiming::LlamaCpp, true)
+        .unwrap();
+    scheduler.trigger(id).unwrap();
+    let one = scheduler.poll(&world, now).pop().unwrap();
+    assert_eq!(one.deadline_ms, now + 12000);
+    assert!(scheduler.poll(&world, now + 1).is_empty());
+    scheduler.fail(&world, one.ticket, now + 1, true).unwrap();
+    let two = scheduler.poll(&world, now + 251).pop().unwrap();
+    assert_eq!(two.attempt, 2);
+    scheduler.fail(&world, two.ticket, now + 252, true).unwrap();
+    assert_eq!(
+        scheduler.public_reports().last().unwrap().outcome,
+        PublicOutcome::Fallback
+    );
+    assert_eq!(scheduler.total_attempts(), 2);
+    assert_eq!(scheduler.profile_attempts("same"), 2);
+    scheduler.configure(config(id, "same", 2)).unwrap();
+    scheduler.trigger(id).unwrap();
+    assert!(scheduler.poll(&world, now + 1000).is_empty());
+    assert_eq!(
+        scheduler.public_agents()[0].pause_reason,
+        Some("agent_budget")
+    );
+}

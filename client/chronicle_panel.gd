@@ -1,4 +1,5 @@
 extends PanelContainer
+const BudgetDisplay = preload("res://ai_budget_display.gd")
 ## Read-only observer dock except explicit new-world setup. All events are native outcomes.
 const Shell = preload("res://hud_shell.gd")
 var app: Control
@@ -100,9 +101,9 @@ func setup(owner: Control) -> void:
 	budget.min_value = 1
 	budget.max_value = 16
 	budget.value = 12
-	panes.setup.add_child(_text_unparented(_tr("每位代理最多外部請求次數", "Maximum external requests per agent"), 15))
+	panes.setup.add_child(_text_unparented(_tr("每位有限模式代理最多請求次數", "Maximum limited requests per agent"), 15))
 	panes.setup.add_child(budget)
-	_text(panes.setup, _tr("每 60 Tick 評估；每模型工作階段上限 40、總計上限 100 次。無模型／逾限時繼續使用離線規則。", "Decision cadence: 60 ticks; 40 per profile, 100 total per session. Offline rules continue when unavailable or exhausted."), 14)
+	_text(panes.setup, _tr("每 60 Tick 評估；有限模式每連線 40、工作階段 100 次。已確認的自架不限連線不受次數限制；無模型／逾限時繼續離線規則。", "Decision cadence: 60 ticks; limited mode 40 per profile, 100 per session. Confirmed self-hosted unlimited profiles are exempt; offline rules continue when unavailable or exhausted."), 14)
 	notice = _text(panes.setup, "", 14, Shell.GOLD)
 	start = app._button(_tr("建立新世界並旁觀", "Start new world and watch"), _start, "StartCivilization")
 	start.tooltip_text = _tr("會離開目前未存檔世界。不覆寫任何存檔。", "Leaves the current unsaved world; never overwrites saves.")
@@ -208,7 +209,7 @@ func refresh_profiles(ai: Dictionary) -> void:
 	for p: Dictionary in ai.get("profiles", []):
 		var alias := str(p.get("id",""))
 		next.append(alias)
-		names[alias] = "%s · %s" % [alias, str(p.get("model",""))]
+		names[alias] = "%s · %s" % [alias, str(p.get("model",""))] + (" · " + BudgetDisplay.unlimited_label(app) if p.get("unlimited", false) else "")
 	for pick in picks:
 		var before := aliases[pick.selected] if pick.selected >= 0 and pick.selected < aliases.size() else "local"
 		if aliases != next or _profiles != names or pick.item_count != next.size():
@@ -251,9 +252,7 @@ func _model(kind: String, id: int) -> String:
 	for a in _ai.get("agents",[]):
 		if a.id.kind == kind and int(a.id.id) == id and a.external:
 			var detail := _tr("思考中","Deciding") if a.thinking else (_tr("已暫停","Paused") if a.paused else _tr("已連結","Configured"))
-			if int(a.used_attempts) >= int(a.attempt_budget):
-				detail = _tr("額度用盡","Budget used")
-			return "%s · %s (%d/%d)" % [str(_profiles.get(str(a.get("profile","")),"?")), detail, int(a.used_attempts), int(a.attempt_budget)]
+			return "%s · %s · %s" % [str(_profiles.get(str(a.get("profile","")),"?")), detail, BudgetDisplay.agent_usage(app, a)]
 	return _profiles.get("local", "Offline")
 
 func _action(code: String) -> String:

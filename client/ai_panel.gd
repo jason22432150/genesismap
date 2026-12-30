@@ -1,6 +1,7 @@
 extends VBoxContainer
 ## Model connections are optional. Only Rust talks to a configured provider.
 ## This panel does not read back credentials or display provider response text.
+const BudgetDisplay = preload("res://ai_budget_display.gd")
 const MAX_REPORTS := 8
 const ROLE_TRIBE := 0
 const ROLE_RESIDENT := 1
@@ -21,6 +22,8 @@ var model: LineEdit
 var requires_key: CheckButton
 var tailnet_http: CheckButton
 var llama_cpp_compatibility: CheckButton
+var unlimited_local: CheckButton
+var _unlimited_identity: Array = []
 var pause_on_failure: CheckButton
 var credential: LineEdit
 var key_save: Button
@@ -93,6 +96,18 @@ func setup(owner_app: Control) -> void:
 	llama_cpp_help.name = "AILlamaCppCompatibilityHelp"
 	llama_cpp_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	settings_box.add_child(llama_cpp_help)
+	unlimited_local = CheckButton.new()
+	unlimited_local.name = "AIUnlimitedLocal"
+	unlimited_local.text = app._tr("自架 llama.cpp：不限次數", "Self-hosted llama.cpp: unlimited attempts")
+	unlimited_local.tooltip_text = BudgetDisplay.consent(app)
+	unlimited_local.toggled.connect(_toggle_unlimited)
+	settings_box.add_child(unlimited_local)
+	var unlimited_help: Label = app._label(BudgetDisplay.consent(app), 12, app.MUTED)
+	unlimited_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	settings_box.add_child(unlimited_help)
+	requires_key.toggled.connect(func(_enabled: bool):
+		_reset_unlimited()
+		_refresh_unlimited())
 	for field: LineEdit in [profile_id, endpoint, model]:
 		field.text_changed.connect(_profile_draft_changed)
 	settings_box.add_child(app._button(app._tr("儲存連線（僅本次工作階段）", "Save profile for this session"), _save_profile, "AIProfileSave"))
@@ -127,7 +142,7 @@ func setup(owner_app: Control) -> void:
 	var limits := _row()
 	period = app._number(limits, app._tr("間隔 Tick", "Ticks"), 10, 3600, 30, "AIPeriod")
 	budget = app._number(limits, app._tr("請求上限", "Requests"), 1, 100, 6, "AIBudget")
-	var note: Label = app._label(app._tr("限制是這次執行期間的外部請求次數，不是金額：每連線最多 40 次，全域最多 100 次。離線不發送請求。", "Session limits count external calls, not money: 40 per profile and 100 total. Offline sends no requests."), 12, app.MUTED)
+	var note: Label = app._label(app._tr("有限模式：每位代理依上方設定、每連線 40 次、工作階段有限請求共 100 次。已確認的自架不限連線不受次數上限影響；離線不發送請求。", "Limited mode: per-agent budget above, 40 per profile, 100 limited attempts per session. Explicitly confirmed self-hosted unlimited connections are exempt from attempt caps. Offline sends no requests."), 12, app.MUTED)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	settings_box.add_child(note)
 	pause_on_failure = CheckButton.new()
@@ -177,6 +192,7 @@ func _show_config(show_settings: bool) -> void:
 			profile_feedback.text = ""
 	_refresh_tailnet_controls()
 	llama_cpp_compatibility.disabled = not _is_god()
+	_refresh_unlimited()
 
 func refresh_controls() -> void:
 	config_toggle.visible = _is_god()
@@ -197,18 +213,21 @@ func refresh(public_state: Variant = null) -> void:
 	if not state is Dictionary:
 		status.text = app._tr("暫無 AI 狀態。", "No AI status available.")
 		return
-	_render_reports(state.get("reports", []), state.get("profiles", []), state.get("agents", []))
+	_render_reports(state.get("reports", []), state.get("profiles", []), state.get("agents", []), state)
 	if _is_god():
 		var valid_profiles: Array[String] = ["local"]
+		var option_labels: Array[String] = [app._tr("傳統 AI（離線）", "Traditional AI (offline)")]
 		var model_rows := PackedStringArray()
 		_saved_tailnet_profiles.clear()
 		for entry: Dictionary in state.get("profiles", []):
 			var id := str(entry.get("id", ""))
 			if not id.is_empty() and id != "local":
 				valid_profiles.append(id)
+				option_labels.append(id + (" · " + BudgetDisplay.unlimited_label(app) if entry.get("unlimited", false) else ""))
 				var model_name := str(entry.get("model", "")).strip_edges().replace("\n", " ").replace("\r", " ").left(54)
 				var row: String = app._tr("%s：%s，嘗試 %d 次", "%s: %s (%d attempts)") % [
 					id, model_name, int(entry.get("requests", 0))]
+				row += " · " + BudgetDisplay.profile_usage(app, entry)
 				if bool(entry.get("tailscale_http", false)):
 					_saved_tailnet_profiles[id] = true
 					row += app._tr(" · Tailscale HTTP（無金鑰）", " · Tailscale HTTP (no key)")
@@ -224,13 +243,14 @@ func refresh(public_state: Variant = null) -> void:
 		_refresh_tailnet_controls()
 		if settings_box.visible:
 			profile_status.text = "\n".join(model_rows) if not model_rows.is_empty() else app._tr("尚無外部連線。", "No external profiles.")
-		if profile_ids != valid_profiles:
+		var displayed: Array[String] = []
+		for i in range(profiles.item_count): displayed.append(profiles.get_item_text(i))
+		if profile_ids != valid_profiles or displayed != option_labels:
 			var current := _profile()
 			profile_ids = valid_profiles
 			profiles.clear()
-			profiles.add_item(app._tr("傳統 AI（離線）", "Traditional AI (offline)"))
-			for id in profile_ids.slice(1):
-				profiles.add_item(id)
+			for label in option_labels:
+				profiles.add_item(label)
 			profiles.select(maxi(0, profile_ids.find(current)))
 		_refresh_actors()
 
@@ -287,9 +307,11 @@ func _reset_tailnet_draft() -> void:
 	_tailnet_draft_identity.clear()
 
 func _reset_llama_cpp_draft() -> void:
+	_reset_unlimited()
 	llama_cpp_compatibility.set_pressed_no_signal(false)
 	_llama_cpp_draft_identity.clear()
 	llama_cpp_help.hide()
+	_refresh_unlimited()
 
 func _toggle_llama_cpp(enabled: bool) -> void:
 	if not enabled or not _is_god():
@@ -297,6 +319,25 @@ func _toggle_llama_cpp(enabled: bool) -> void:
 		return
 	_llama_cpp_draft_identity = _draft_identity()
 	llama_cpp_help.show()
+	_refresh_unlimited()
+
+func _unlimited_signature() -> Array:
+	return [_draft_identity(), requires_key.button_pressed, tailnet_http.button_pressed, llama_cpp_compatibility.button_pressed]
+
+func _reset_unlimited() -> void:
+	unlimited_local.set_pressed_no_signal(false)
+	_unlimited_identity.clear()
+
+func _refresh_unlimited() -> void:
+	unlimited_local.disabled = not _is_god() or not BudgetDisplay.eligible(endpoint.text, requires_key.button_pressed, tailnet_http.button_pressed and _tailnet_available(), llama_cpp_compatibility.button_pressed)
+	if unlimited_local.disabled: _reset_unlimited()
+
+func _toggle_unlimited(enabled: bool) -> void:
+	_refresh_unlimited()
+	if enabled and not unlimited_local.disabled:
+		_unlimited_identity = _unlimited_signature()
+	else:
+		_reset_unlimited()
 
 func _profile_draft_changed(_text: String) -> void:
 	_reset_tailnet_draft()
@@ -332,6 +373,7 @@ func _refresh_tailnet_controls() -> void:
 	tailnet_http.tooltip_text = warning
 
 func _toggle_tailnet(enabled: bool) -> void:
+	_reset_unlimited()
 	if enabled:
 		if not _is_god() or not _tailnet_available():
 			tailnet_http.set_pressed_no_signal(false)
@@ -345,6 +387,7 @@ func _toggle_tailnet(enabled: bool) -> void:
 		_tailnet_draft_identity.clear()
 	_clear_credential()
 	_refresh_tailnet_controls()
+	_refresh_unlimited()
 
 func _tailnet_error(code: String) -> String:
 	match code:
@@ -395,8 +438,15 @@ func _save_profile() -> void:
 		_profile_note(app._tr("連線資料已更改；如需相容模式，請重新勾選。",
 			"The profile changed. Select compatibility mode again if needed."))
 		return
+	var unlimited := unlimited_local.button_pressed
+	if unlimited and (_unlimited_signature() != _unlimited_identity or not BudgetDisplay.eligible(fields[1], requires_key.button_pressed, tailnet and _tailnet_available(), llama)):
+		_reset_unlimited()
+		_profile_note(BudgetDisplay.consent(app))
+		return
 	var error: String
-	if llama:
+	if unlimited:
+		error = app.world.set_ai_profile_with_budget_mode(fields[0], fields[1], fields[2], requires_key.button_pressed, tailnet, llama, true)
+	elif llama:
 		error = app.world.set_ai_profile_with_options(fields[0], fields[1], fields[2],
 			requires_key.button_pressed, tailnet, true)
 	else:
@@ -420,6 +470,11 @@ func _save_profile() -> void:
 				"llama.cpp compatibility profile saved for this session. No model request was sent.")
 		else:
 			translated = app._tr("連線已設定，尚未送出模型請求。", "Profile saved. No model request has been sent.")
+		if unlimited:
+			translated += " · " + BudgetDisplay.unlimited_label(app)
+			_reset_unlimited()
+	elif translated.is_empty() and unlimited:
+		translated = BudgetDisplay.consent(app)
 	elif translated.is_empty():
 		translated = app._tr("Tailscale HTTP 需要字面 IPv4 和完整 /v1/chat/completions 路徑，不能附金鑰。也請檢查連線 ID、模型及數量。",
 			"Tailscale HTTP requires a literal IPv4 address and the full /v1/chat/completions path, with no key. Check the profile ID, model and limit too.") if tailnet else app._tr("無法儲存：請檢查連線 ID、端點、模型與連線數量。", "Could not save. Check the profile ID, URL, model and profile limit.")
@@ -464,7 +519,7 @@ func _trigger() -> void:
 	feedback.text = app._tr("已要求決策；實際結果將由核心驗證。", "Decision requested; the core will validate the result.") if error.is_empty() else app._tr("未觸發：請先配置代理，並檢查限制或既有要求。", "Not triggered. Assign the agent first, then check the limit or pending request.")
 	refresh()
 
-func _render_reports(reports: Array, connections: Array, agents: Array) -> void:
+func _render_reports(reports: Array, connections: Array, agents: Array, state: Dictionary = {}) -> void:
 	var rows := PackedStringArray()
 	var calls := 0
 	var by_provider := 0
@@ -485,11 +540,12 @@ func _render_reports(reports: Array, connections: Array, agents: Array) -> void:
 			rows.append(app._tr("服務目前未回報 token 數。", "No token counts reported by the provider."))
 	else:
 		rows.append(app._tr("外部連線嘗試 0；傳統 AI 可離線運作。", "External attempts: 0. Traditional AI works offline."))
+	for connection: Dictionary in connections:
+		rows.append("%s · %s · %s" % [str(connection.get("id", "")), app._tr("已用 %d 次", "%d attempts") % int(connection.get("requests", 0)), BudgetDisplay.profile_usage(app, connection)])
 	var pending := 0
 	var paused := 0
 	var external := 0
-	var attempts := 0
-	var allowed := 0
+	var agent_rows := PackedStringArray()
 	for agent: Dictionary in agents:
 		if agent.get("in_flight", false) or agent.get("pending", false):
 			pending += 1
@@ -497,12 +553,13 @@ func _render_reports(reports: Array, connections: Array, agents: Array) -> void:
 			paused += 1
 		if agent.get("external", false):
 			external += 1
-		attempts += int(agent.get("used_attempts", 0))
-		allowed += int(agent.get("attempt_budget", 0))
+		if agent.get("external", false):
+			var actor: Dictionary = agent.get("id", {})
+			agent_rows.append("%s #%d · %s · %s" % [app._tr("部落", "Tribe") if actor.get("kind") == "tribe" else app._tr("居民", "Resident"), int(actor.get("id", 0)), str(agent.get("profile", "")), BudgetDisplay.agent_usage(app, agent)])
 	if not agents.is_empty():
 		rows.append(app._tr("代理 %d｜外部 %d｜等待 %d｜暫停 %d", "%d agents | %d external | %d pending | %d paused") % [agents.size(), external, pending, paused])
-		if attempts > 0:
-			rows.append(app._tr("代理使用次數 %d／配置總量 %d", "Agent attempts %d / %d assigned") % [attempts, allowed])
+		for row in agent_rows: rows.append(row)
+	rows.append(app._tr("工作階段有限請求 %d／%d", "Session limited attempts %d / %d") % [int(state.get("limited_attempts", 0)), int(state.get("attempt_limit", 100))])
 	var seen := {}
 	for i in range(reports.size() - 1, -1, -1):
 		var report: Dictionary = reports[i]

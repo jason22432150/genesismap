@@ -2,6 +2,7 @@
 //! returning text still must pass scoped scheduler and rules validation.
 use genesis_ai::{
     AgentConfig, AgentId, DecisionTiming, Fallback, ScheduleError, Scheduler, Ticket,
+    MAX_GLOBAL_ATTEMPTS, MAX_PROFILE_ATTEMPTS,
 };
 use genesis_ai_provider::{
     complete_for_scope_before, delete_api_key, discover_models, store_api_key, Completion, Profile,
@@ -28,16 +29,17 @@ struct Connection {
     profile: Profile,
     public_model: String,
     revision: u64,
+    unlimited: bool,
 }
 
 #[derive(Default)]
 struct Usage {
-    requests: u32,
+    requests: u64,
     prompt_tokens: u64,
     completion_tokens: u64,
     provider_total_tokens: u64,
-    with_usage: u32,
-    transport_errors: u32,
+    with_usage: u64,
+    transport_errors: u64,
     last_latency_ms: u64,
     last_error_kind: Option<&'static str>,
 }
@@ -113,6 +115,7 @@ impl AiRuntime {
         self.scheduler.reset_world();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_profile(
         &mut self,
         id: &str,
@@ -121,6 +124,7 @@ impl AiRuntime {
         require_key: bool,
         allow_tailscale_http: bool,
         llama_cpp_compatibility: bool,
+        unlimited: bool,
     ) -> Result<(), String> {
         if id.eq_ignore_ascii_case("local")
             || id.is_empty()
@@ -174,6 +178,15 @@ impl AiRuntime {
         .with_compatibility(compatibility);
         // Read-only OS route validation; saving a profile does not contact it.
         profile.verify_tailscale_route().map_err(|e| e.kind())?;
+        if unlimited {
+            profile.verify_unlimited_local_llama().map_err(|error| {
+                if matches!(error, ProviderError::InvalidProfile) {
+                    "unlimited_local_llama_required"
+                } else {
+                    error.kind()
+                }
+            })?;
+        }
         let revision = self
             .profile_revision
             .checked_add(1)
@@ -191,6 +204,7 @@ impl AiRuntime {
                 profile,
                 public_model: model.into(),
                 revision,
+                unlimited,
             },
         );
         Ok(())
@@ -319,8 +333,12 @@ impl AiRuntime {
             None if profile == "local" => DecisionTiming::Standard,
             None => return Err("profile not found".into()),
         };
+        let unlimited = self
+            .profiles
+            .get(profile)
+            .is_some_and(|connection| connection.unlimited);
         self.scheduler
-            .configure_with_timing(
+            .configure_with_policy(
                 AgentConfig {
                     id,
                     profile: profile.into(),
@@ -333,6 +351,7 @@ impl AiRuntime {
                     },
                 },
                 timing,
+                unlimited,
             )
             .map_err(|e| e.to_string())
     }
@@ -365,19 +384,20 @@ impl AiRuntime {
             match finished.result {
                 Ok(completion) => {
                     if let Some(n) = completion.prompt_tokens {
-                        u.prompt_tokens += u64::from(n);
+                        u.prompt_tokens = u.prompt_tokens.saturating_add(u64::from(n));
                     }
                     if let Some(n) = completion.completion_tokens {
-                        u.completion_tokens += u64::from(n);
+                        u.completion_tokens = u.completion_tokens.saturating_add(u64::from(n));
                     }
                     if let Some(n) = completion.total_tokens {
-                        u.provider_total_tokens += u64::from(n);
+                        u.provider_total_tokens =
+                            u.provider_total_tokens.saturating_add(u64::from(n));
                     }
                     if completion.total_tokens.is_some()
                         || completion.prompt_tokens.is_some()
                         || completion.completion_tokens.is_some()
                     {
-                        u.with_usage += 1;
+                        u.with_usage = u.with_usage.saturating_add(1);
                     }
                     if current {
                         let accepted = self.scheduler.complete(
@@ -402,7 +422,7 @@ impl AiRuntime {
                     }
                 }
                 Err(error) => {
-                    u.transport_errors += 1;
+                    u.transport_errors = u.transport_errors.saturating_add(1);
                     let acknowledged = if matches!(error, ProviderError::Timeout) {
                         self.scheduler
                             .fail_timeout(sim, finished.ticket, finished.completed_ms)
@@ -435,6 +455,12 @@ impl AiRuntime {
                 }
                 continue;
             };
+            // Profile revisions clear all scheduler assignments. Independently
+            // fail closed if a future refactor ever queues a stale policy.
+            if request.unlimited != connection.unlimited {
+                let _ = self.scheduler.fail(sim, request.ticket, now, false);
+                continue;
+            }
             let Ok(input) = serde_json::to_string(&request.observation) else {
                 let _ = self.scheduler.fail(sim, request.ticket, now, false);
                 continue;
@@ -492,7 +518,8 @@ impl AiRuntime {
                 });
             if spawn.is_ok() {
                 self.workers.insert(ticket.agent, (ticket, worker_running));
-                self.usage.entry(request.profile).or_default().requests += 1;
+                let usage = self.usage.entry(request.profile).or_default();
+                usage.requests = usage.requests.saturating_add(1);
             } else {
                 let _ = self.scheduler.fail(sim, request.ticket, now, false);
             }
@@ -505,6 +532,9 @@ impl AiRuntime {
             json!({"id":id, "model":p.public_model,
                 "tailscale_http":p.profile.uses_tailscale_http(),
                 "llama_cpp_compatibility":p.profile.compatibility() == ProviderCompatibility::LlamaCpp,
+                "unlimited":p.unlimited,
+                "limited_attempts":self.scheduler.profile_attempts(id),
+                "attempt_limit":(!p.unlimited).then_some(MAX_PROFILE_ATTEMPTS),
                 "last_error_kind":usage.and_then(|u| u.last_error_kind),
                 "requests":usage.map_or(0,|u|u.requests), "usage_reported":usage.map_or(0,|u|u.with_usage),
                 "prompt_tokens":usage.map_or(0,|u|u.prompt_tokens), "completion_tokens":usage.map_or(0,|u|u.completion_tokens),
@@ -529,7 +559,107 @@ impl AiRuntime {
                 row
             })
             .collect();
-        json!({"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports()})
+        json!({"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports(), "limited_attempts":self.scheduler.total_attempts(), "attempt_limit":MAX_GLOBAL_ATTEMPTS})
             .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_unlimited_alias_revokes_assignment_and_old_physical_flight() {
+        let local = "http://127.0.0.1:8080/v1/chat/completions";
+        let remote = "https://example.com/v1/chat/completions";
+        let mut runtime = AiRuntime::new();
+        let mut world = Simulation::valley_demo().unwrap();
+        runtime
+            .set_profile("mine", local, "fake", false, false, true, false)
+            .unwrap();
+        runtime
+            .configure(&world, 0, 1, "mine", 60, 2, false)
+            .unwrap();
+        let finite = runtime.scheduler.poll(&world, 1).pop().unwrap();
+        assert!(!finite.unlimited);
+        runtime
+            .scheduler
+            .complete(&mut world, finite.ticket, 2, r#"{"action":"wait"}"#)
+            .unwrap();
+        runtime
+            .set_profile("mine", local, "fake", false, false, true, true)
+            .unwrap();
+        runtime
+            .configure(&world, 0, 1, "mine", 60, 1, false)
+            .unwrap();
+        let old = runtime.scheduler.poll(&world, 3).pop().unwrap();
+        assert!(old.unlimited);
+        // Do not contact the network: retaining the actual scheduler reservation
+        // is enough to prove that alias replacement cannot start a second worker.
+        runtime
+            .set_profile("mine", remote, "fake", true, false, true, false)
+            .unwrap();
+        assert!(runtime.scheduler.public_agents().is_empty());
+        assert!(runtime.scheduler.poll(&world, 4).is_empty());
+        assert_eq!(runtime.scheduler.profile_attempts("mine"), 1);
+        assert_eq!(runtime.scheduler.total_attempts(), 1);
+        runtime
+            .configure(&world, 0, 1, "mine", 60, 1, false)
+            .unwrap();
+        assert!(runtime.scheduler.poll(&world, 5).is_empty());
+        assert_eq!(
+            runtime.scheduler.fail(&world, old.ticket, 6, false),
+            Err(ScheduleError::UnknownTicket)
+        );
+        let next = runtime.scheduler.poll(&world, 7).pop().unwrap();
+        assert!(!next.unlimited);
+        assert_eq!(runtime.scheduler.profile_attempts("mine"), 2);
+        runtime
+            .scheduler
+            .complete(&mut world, next.ticket, 8, r#"{"action":"wait"}"#)
+            .unwrap();
+        runtime.trigger(0, 1).unwrap();
+        assert!(runtime.scheduler.poll(&world, 257).is_empty());
+        assert_eq!(
+            runtime.scheduler.public_agents()[0].pause_reason,
+            Some("agent_budget")
+        );
+    }
+
+    #[test]
+    fn unlimited_is_explicit_and_revalidated_for_every_profile_revision() {
+        let mut runtime = AiRuntime::new();
+        let local = "http://127.0.0.1:8080/v1/chat/completions";
+        let remote = "https://example.com/v1/chat/completions";
+        runtime
+            .set_profile("mine", local, "fake", false, false, true, false)
+            .unwrap();
+        assert!(!runtime.profiles["mine"].unlimited);
+        assert!(runtime
+            .set_profile("mine", remote, "fake", true, false, true, true)
+            .is_err());
+        assert!(runtime
+            .set_profile("mine", local, "fake", true, false, true, true)
+            .is_err());
+        assert!(runtime
+            .set_profile("mine", local, "fake", false, false, false, true)
+            .is_err());
+        runtime
+            .set_profile("mine", local, "fake", false, false, true, true)
+            .unwrap();
+        assert!(runtime.profiles["mine"].unlimited);
+        let public: serde_json::Value = serde_json::from_str(&runtime.status()).unwrap();
+        assert_eq!(public["profiles"][0]["unlimited"], true);
+        assert!(public["profiles"][0]["attempt_limit"].is_null());
+        assert_eq!(public["attempt_limit"], 100);
+        assert!(!runtime.status().contains(local));
+        // Saving with the old API/default cannot implicitly carry a grant to another target.
+        runtime
+            .set_profile("mine", remote, "fake", true, false, true, false)
+            .unwrap();
+        assert!(!runtime.profiles["mine"].unlimited);
+        let public: serde_json::Value = serde_json::from_str(&runtime.status()).unwrap();
+        assert_eq!(public["profiles"][0]["attempt_limit"], 40);
+        assert!(!runtime.status().contains(remote));
     }
 }

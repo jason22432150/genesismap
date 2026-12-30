@@ -255,3 +255,17 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 八個獨立頁籤，桌面1060 logical px寬、左側導覽及右側內容，窄畫布單欄；文字與按鈕加大，長欄位可捲動。借用原設定元件與事件，不複製任何配置。MCP 舊 145 個穩定 ID 保留；嚮導新增 23、人員限定設定中心 3、安全導覽 5，共 176。
 - 實際 Godot 場景回歸覆蓋 1120×720、1920×1080，以及 720×720 logical 窄畫布：全部設定與原控制可達、地圖矩形/中心/zoom不變、模擬執行狀態不變，鍵鼠不穿透、世界動作明確確認／取消保留草稿。
 - CI #2 舊版 inventory 的四個 unreviewed 類型已重現並修正。原生 MCP E2E 使用 synthetic 本機服務，保留原同意機制；無外部 AI 呼叫。
+
+
+## P07-T13-R01 — 自架 llama.cpp 不限次數
+
+- 新分支 `feat/local-llama-unlimited` 基於 `06aeadc`；預設有限，真人明確同意的無金鑰自架 llama.cpp 使用獨立次數計數，原有限額度及所有 transport／決策安全邊界保留。工作階段狀態不寫入遊戲存檔。連線與角色用量及失敗／額度暫停原因可讀；AI 嚮導與進階頁皆可選。
+- 最終 Rust workspace 本機隔離驗證 169 通過、5 既有 ignored；fmt 與 Clippy -D warnings 通過。完整 Godot smoke rc0，49 個成功標記及 1 個顯示 metric；實際主場景配合 synthetic HTTP 104 次不限請求、1 次有限請求後暫停，正確原生驗證與設定，零外部付費流量。最終 MCP 實際通訊 E2E 通過（178 IDs）。MCP 新增兩個人員限定 ID，舊 ID 保留，共 178。獨立審查後，新增同 alias 替換撤銷原生 assignment 與舊工作槽回歸（單項通過），派工再比對原生模式，以防未來重構造成 stale policy；長模型名稱授權摘要另列原生不限布林值（實際 UI 單項通過）。
+- 尚未 commit、push、merge；尚未跑這版 Windows/Linux CI，不宣稱實體 llama.cpp 或家用伺服器測試。
+
+## P07-T14-R01 — 雙谷觀察手札獨立時間軸
+
+- 使用者已核准設計，整合至 `feat/local-llama-unlimited` 同一未提交成果（基礎 `06aeadc`）。原生最近 12 季保留容量和 v13 存檔不變，舊 UI 硬截三季改為顯示全部原生有效紀錄；右停駐及全寬閱讀區、固定摘要、全部／模型／離線／援助、點開詳情、停止跟隨及跳到最新。頁面／季節／篩選／展開不改地圖 viewport、攝影機中心和變焦；普通世界替換不保留舊手札。
+- TDD 舊版實際場景缺少獨立手札控制而失敗；首次整合 smoke 捕捉大字偏好時只顯示 4–5 列，以及英文長 alias 的暫停原因裁切。已合併跟隨／最新為同一篩選列、移除重複欄位且未縮小字體，長 alias 前優先顯示暫停原因與請求用量，完整文字留 tooltip。
+- 最終隔離驗證：Rust workspace 169 pass、5 既有 ignored、fmt 與 Clippy -D warnings rc0；完整 Godot smoke rc0、50 個成功標記及一筆顯示 metric，0 SCRIPT ERROR；1920×1080、1120×720 兩種閱讀模式一般字級 8 筆完整列、大字級 7 筆，720 窄畫布 12 筆。真實 12 季、下一季淘汰舊紀錄、捲動跟隨、篩選、展開、長 alias 繁中／英文字寬與攝影機幾何均通過。雙模型 synthetic fixture 測模型／原生離線／真實援助結果。實際 MCP E2E 200 IDs（新增 10 個安全導覽、12 個人工明細位置）；獨立審查及 probe GO、rc0。
+- Mac 原生 Apple M2 Max OpenGL/Metal Compatibility 自身 viewport 1920×1080 PNG：獨立遊戲 721 Tick、12 季（6 筆模型原生結果）、12 次 synthetic localhost 請求。截圖非示意或人工照片合成；只使用隔離世界和合成模型，不讀使用者的真實存檔、不送付費請求。尚未提交、推送、合併、Windows/Linux GitHub CI 或正式打包。

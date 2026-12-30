@@ -1220,6 +1220,29 @@ impl GenesisWorld {
         allow_tailscale_http: bool,
         llama_cpp_compatibility: bool,
     ) -> GString {
+        self.set_ai_profile_with_budget_mode(
+            id,
+            endpoint,
+            model,
+            require_key,
+            allow_tailscale_http,
+            llama_cpp_compatibility,
+            false,
+        )
+    }
+
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn set_ai_profile_with_budget_mode(
+        &mut self,
+        id: GString,
+        endpoint: GString,
+        model: GString,
+        require_key: bool,
+        allow_tailscale_http: bool,
+        llama_cpp_compatibility: bool,
+        unlimited: bool,
+    ) -> GString {
         if !self.session.allows_io() {
             return GString::from("tutorial uses local rules only");
         }
@@ -1233,6 +1256,7 @@ impl GenesisWorld {
             require_key,
             allow_tailscale_http,
             llama_cpp_compatibility,
+            unlimited,
         ))
     }
 

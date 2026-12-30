@@ -96,6 +96,14 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 wizard_ids = {x["id"]:x for x in wizard_rows if x["id"].startswith("Wizard")}
                 assert all(wizard_ids[f"WizardRole{i}"]["type"]=="human_only" for i in range(6))
                 assert wizard_ids["WizardBudget"]["type"]=="human_only"
+                assert wizard_ids["WizardUnlimitedLocal"]["type"]=="human_only"
+                assert next(x for x in rows if x["id"]=="AIUnlimitedLocal")["type"]=="human_only"
+                for i in range(12):
+                    assert next(x for x in rows if x["id"]==f"ValleyJournalRow{i}")["type"]=="human_only"
+                for name in ("Toggle","Close","Dock","Wide","All","Model","Local","Aid","Follow","Latest"):
+                    assert next(x for x in rows if x["id"]=="ValleyJournal"+name)["type"]=="button"
+                action("set",False,id="WizardUnlimitedLocal",value=True)
+                action("set",False,id="AIUnlimitedLocal",value=True)
                 for ident in ["WizardKey","WizardProbe","WizardFinish","WizardRole0","StartAIWorld"]:
                     action("get",False,id=ident)
                     action("invoke",False,id=ident)

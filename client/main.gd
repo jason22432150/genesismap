@@ -16,6 +16,7 @@ const ChroniclePanel = preload("res://chronicle_panel.gd")
 const BattleVisualSmoke = preload("res://battle_visual_smoke.gd")
 const ChronicleSmoke = preload("res://chronicle_smoke.gd")
 const ValleyPanel = preload("res://valley_panel.gd")
+const ValleyJournal = preload("res://valley_journal.gd")
 const TribePanel = preload("res://tribe_panel.gd")
 const Footprints = preload("res://building_footprints.gd")
 const ObjectLayer = preload("res://object_layer.gd")
@@ -160,6 +161,7 @@ var run_button: Button
 var step_button: Button
 var timeline: Timer
 var valley_panel: ValleyPanel
+var valley_journal: ValleyJournal
 var chronicle_panel: ChroniclePanel
 var tribes_panel: TribePanel
 var ai_panel: AIPanel
@@ -474,6 +476,9 @@ func _make_layout() -> void:
 	selection_card.grow_vertical = Control.GROW_DIRECTION_END
 	object_focus_button = selection_card.focus_button
 	HudShell.style_button(object_focus_button, "primary")
+	valley_journal = ValleyJournal.new()
+	map_stack.add_child(valley_journal)
+	valley_journal.setup(self)
 
 	var footer := PanelContainer.new()
 	footer.add_theme_stylebox_override("panel", HudShell.panel_style("status"))
@@ -1792,6 +1797,8 @@ func _poll_ai_status(refresh_panel := true) -> void:
 	if refresh_panel and ai_panel != null:
 		ai_panel.refresh(state)
 		_refresh_ai_profile_choices(state)
+	if is_instance_valid(valley_journal) and ui_snapshot.get("valley") is Dictionary:
+		valley_journal.refresh_sim(ui_snapshot, state)
 
 func _refresh_ai_profile_choices(state: Dictionary) -> void:
 	if is_instance_valid(valley_panel):
@@ -1857,6 +1864,7 @@ func _refresh() -> void:
 	ai_panel.refresh(ai_state)
 	campaign_panel.refresh()
 	valley_panel.refresh_sim(ui_snapshot, ai_state)
+	valley_journal.refresh_sim(ui_snapshot, ai_state)
 	chronicle_panel.refresh_sim(ui_snapshot, ai_state)
 	_update_readout()
 	_tutorial_sync()

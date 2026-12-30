@@ -48,6 +48,27 @@ func _run() -> void:
 				if not panel.story.text.contains("granary-west") or panel.story.text.length() < 100:
 					_fail("missing observer field notes")
 					return
+				var journal = scene.get("valley_journal")
+				if journal == null:
+					_fail("missing independent native history journal")
+					return
+				journal.set_filter("model")
+				if journal.filtered_rounds != [2,1]:
+					_fail("model filter lost validated synthetic provider outcomes")
+					return
+				journal.set_filter("local")
+				if journal.filtered_rounds != [3]:
+					_fail("local filter did not distinguish native fallback")
+					return
+				journal.set_filter("aid")
+				var expected_aid: Array[int] = []
+				var current_history: Array = scene.ui_snapshot.valley.history
+				for q in range(current_history.size()-1,-1,-1):
+					if int(current_history[q].gift)>0: expected_aid.append(int(current_history[q].round))
+				if journal.filtered_rounds != expected_aid:
+					_fail("aid filter did not reflect actual gifts")
+					return
+				journal.set_filter("all")
 				print("GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK")
 				quit(0)
 				return

@@ -53,7 +53,7 @@ def fetch_engine(tmp, host):
     return str(path)
 
 
-def mock_provider_process(check, *, llama_cpp=False):
+def mock_provider_process(check, *, llama_cpp=False, unlimited=False):
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -77,11 +77,11 @@ def mock_provider_process(check, *, llama_cpp=False):
                 if llama_cpp:
                     scope = json.loads(payload["messages"][1]["content"])["scope"]
                     validate_mock_llama(payload, scope)
-                    if model not in ("llama-resident", "llama-tribe", "llama-truncated") \
-                            or scope != ("tribe" if model == "llama-tribe" else "resident"):
+                    expected_models = ("llama-unlimited", "llama-finite") if unlimited else ("llama-resident", "llama-tribe", "llama-truncated")
+                    if model not in expected_models or scope != ("tribe" if model == "llama-tribe" else "resident"):
                         raise ValueError("wrong scoped integration fixture")
                     received.append(model)
-                    action = '{"action":"rest"}' if scope == "resident" else '{"action":"wait"}'
+                    action = '{"action":"rest"}' if scope == "resident" and not unlimited else '{"action":"wait"}'
                     finish = "length" if model == "llama-truncated" else "stop"
                 else:
                     if model != "fixture-model" or any(field in payload for field in (
@@ -115,7 +115,7 @@ def mock_provider_process(check, *, llama_cpp=False):
         finally:
             server.shutdown()
             background.join(timeout=5)
-        expected = ["llama-resident", "llama-tribe", "llama-truncated"] if llama_cpp else ["ok"]
+        expected = ["llama-finite"] + ["llama-unlimited"] * 104 if unlimited else (["llama-resident", "llama-tribe", "llama-truncated"] if llama_cpp else ["ok"])
         if sorted(received) != expected:
             raise RuntimeError("scoped loopback provider requests did not match their bounded fixtures")
 
@@ -222,6 +222,10 @@ def main():
             ["--headless", "--script", str(ROOT / "tools" / "llama_compat_probe.gd"), "--", str(port)],
             "GENESIS_LLAMA_CPP_RUNTIME_OK",
         ), llama_cpp=True)
+        mock_provider_process(lambda port: assert_process(
+            ["--headless", "--script", str(ROOT / "tools" / "unlimited_runtime_probe.gd"), "--", str(port)],
+            "GENESIS_LOCAL_UNLIMITED_RUNTIME_OK",
+        ), llama_cpp=True, unlimited=True)
         exercise_valley(lambda ports: assert_process(
             ["--headless", "--script", str(ROOT / "tools" / "valley_probe.gd"), "--", *ports],
             "GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK",
@@ -236,6 +240,8 @@ def main():
         ))
         assert_process(["--headless", "--script", str(ROOT / "tools" / "layout_probe.gd")], "GENESIS_HUD_LAYOUT_STABILITY_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_center_probe.gd")], "GENESIS_SETTINGS_CENTER_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "unlimited_ui_probe.gd")], "GENESIS_LOCAL_UNLIMITED_UI_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "valley_journal_probe.gd")], "GENESIS_VALLEY_JOURNAL_UI_OK")
         exercise_wizard(engine, CLIENT)
         run_resident_ai_activity_probe(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",

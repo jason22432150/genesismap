@@ -546,3 +546,54 @@ fn wizard_catalog_uses_only_get_and_returns_bounded_sanitized_models() {
         Err(ProviderError::InvalidResponse)
     );
 }
+
+#[test]
+fn unlimited_only_explicit_keyless_local_llama_transport() {
+    for (endpoint, key, compatibility, allowed) in [
+        (
+            "http://localhost:8080/v1/chat/completions",
+            false,
+            ProviderCompatibility::LlamaCpp,
+            true,
+        ),
+        (
+            "http://127.0.0.1:8080/v1/chat/completions",
+            false,
+            ProviderCompatibility::LlamaCpp,
+            true,
+        ),
+        (
+            "http://[::1]:8080/v1/chat/completions",
+            false,
+            ProviderCompatibility::LlamaCpp,
+            true,
+        ),
+        (
+            "http://127.0.0.1:8080/v1/chat/completions",
+            true,
+            ProviderCompatibility::LlamaCpp,
+            false,
+        ),
+        (
+            "http://127.0.0.1:8080/v1/chat/completions",
+            false,
+            ProviderCompatibility::Standard,
+            false,
+        ),
+        (
+            "https://example.com/v1/chat/completions",
+            true,
+            ProviderCompatibility::LlamaCpp,
+            false,
+        ),
+    ] {
+        let profile = Profile::new("fixture", endpoint, "fixture", key, 12000)
+            .unwrap()
+            .with_compatibility(compatibility);
+        assert_eq!(
+            profile.verify_unlimited_local_llama().is_ok(),
+            allowed,
+            "{endpoint}"
+        );
+    }
+}

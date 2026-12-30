@@ -6,6 +6,7 @@
 
 - [P05 多 AI](#p05-ai)
 - [llama.cpp 相容模式](#llama-cpp-compatibility)
+- [自架 llama.cpp 不限次數](#llama-unlimited)
 - [Windows 透過 Tailscale 連線到 llama.cpp](#tailscale-llama)
 - [給 AI 查修 GenesisMap：本機 MCP](#debug-mcp)
 - [P07-T08 本機 MCP：遊戲控制對照表](#debug-mcp-inventory)
@@ -46,7 +47,7 @@ GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立
 
 派發時只有所在部落或人物的結構化遊戲資料。模型沒有 shell、SQL、檔案、瀏覽、金鑰及任意網路工具；輸出只有有限 JSON 動作，不能指定其他人的 ID。錯誤欄位、跨角色動作、過時觀察、失敗或逾時會取消；合法動作依然由 Rust 規則決定，不以「入列」當已執行。網路工作與 Tick 分離，無資料或超限會退回原有本機規則，或依設定暫停外部顧問。暫停外部顧問不代表停掉整個世界。
 
-同一世界最多 32 個外部或本機顧問、同時 4 個外部工作；決策週期 10–3,600 Tick；每個 Agent 最多 1–100 次外部嘗試、每個連線 40、單次執行總量 100。失敗重試會計入。存讀世界不補回連線／全域額度。這是請求次數與輸出限制，不是費用保證或 Provider 帳單核對；Provider 沒回報 Token 時，畫面不能把未知當成零費用。API 請求的真實計費請依服務商規則。
+同一世界最多 32 個外部或本機顧問、同時 4 個外部工作；決策週期 10–3,600 Tick；有限模式每個 Agent 最多 1–100 次外部嘗試、每個連線 40、單次執行有限請求總量 100。自架 llama.cpp 可經真人明確授權選擇 [不限次數](#llama-unlimited)，但不影響付費／有限模式的額度。失敗重試會計入。存讀世界不補回連線／全域額度。這是請求次數與輸出限制，不是費用保證或 Provider 帳單核對；Provider 沒回報 Token 時，畫面不能把未知當成零費用。API 請求的真實計費請依服務商規則。
 
 ### 驗證
 
@@ -54,6 +55,17 @@ GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立
 
 
 ---
+
+<a name="llama-unlimited"></a>
+
+## 自架 llama.cpp 不限次數
+
+1. 「開始 AI 世界」第 2 步，或「設定 → AI 模型 → 進階 AI 設定」的連線設定，選 llama.cpp 相容模式、關閉 API Key，填寫本人控制的本機迴環連線（含你自行建立的 SSH 轉送）或 Windows 已驗證 Tailnet HTTP。
+2. **只有確認是自己管理、非付費代理的 llama.cpp**，才手動勾「自架 llama.cpp：不限次數」，再儲存連線並指派角色。預設有限；更改身分、端點、模型、憑證／信任或相容模式會撤銷草稿勾選，重新儲存不勾選即回有限模式。僅本執行階段有效；不能由 MCP 啟用或代為儲存不限連線。URL 和相容勾選不代表已確認服務所有權。HTTPS 遠端付費服務、需金鑰連線均保持有限額度。
+3. 觀察畫面可見每位代理實際嘗試數、連線實際派發數、有限用量與上限、暫停原因。有限模式耗用的額度獨立於不限模式，不會因更換 alias 的設定、重開世界或在兩模式間切換而補回連線或全階段額度。單一世界的角色額度與舊版一致。
+4. 不限次數只解除累計配額（角色、連線、工作階段）；仍受每位代理間隔、每次決策最多兩次、12 秒請求／27 秒決策、四個實體並行工作、128 輸出 token、安全傳輸與結構化提案驗證限制。逾時或服務失敗仍按原備援設定執行。暫停代理和暫停世界是不同狀態。
+
+不保證零成本：由本機端點轉送到第三方可能計費，必須由你確認；程式沒有探測伺服器所有權或費用。Windows Tailnet 連線仍須既有 OS 路由驗證，每次請求重新確認；Mac/Linux 只支援自行轉送的 loopback 或既有 HTTPS 有限模式。模型用量缺失仍不等於零 Token。世界存檔不含端點、金鑰、授權或推理原文。
 
 <a name="llama-cpp-compatibility"></a>
 
@@ -166,7 +178,7 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 | save_slots / backup | 檢查手動、自動及查修備份槽是否存在。暫停後用 backup(create/restore/restore_previous) 在專用槽輪替備份；不是異地備份。原遊戲的 Save/Load/Previous/AutoLoad/AutoPrevious 保持原有行為 |
 | approval_status | 用短效 ticket 讀取本次人工授權結果 |
 
-遊戲設定群包含時間、七區導覽、視角、地形／資源／筆刷、居民、部落建築／製造／交易、外交、教學、雙谷與文明六個角色、角色決策預算、模型設定與遊戲顯示。具體 ID 見 [逐項清單](#debug-mcp-inventory)。AI 連線頁可編輯端點草稿、模型與 profile ID，選角色、分配已存設定、調整間隔及上限。提交／替換 profile 及送出模型決策必須人工同意。已存在的連線只公開 Rust 明確列出的資訊，**不回傳已儲存 URL、金鑰、提示詞、模型原始回應或私有推理**。MCP 不能設定或移除 OS keychain；Tailscale HTTP 信任勾選只能由你自己操作。
+遊戲設定群包含時間、七區導覽、視角、地形／資源／筆刷、居民、部落建築／製造／交易、外交、教學、雙谷與文明六個角色、角色決策預算、模型設定與遊戲顯示。具體 ID 見 [逐項清單](#debug-mcp-inventory)。AI 連線頁可編輯端點草稿、模型與 profile ID，選角色、分配已存設定、調整間隔及上限。提交／替換 profile 及送出模型決策必須人工同意。已存在的連線只公開 Rust 明確列出的資訊，**不回傳已儲存 URL、金鑰、提示詞、模型原始回應或私有推理**。MCP 不能設定或移除 OS keychain；Tailscale HTTP 信任及自架 llama.cpp 不限次數勾選只能由你自己操作；不限草稿開啟時 MCP 不得提交連線。
 
 不提供任意腳本、SQL、磁碟路徑、OS 滑鼠鍵盤、系統日誌、彈窗確定鍵或其他程序的截圖。不取代 GPU profiler／IDE 程式碼除錯器。配對不是作業系統安全邊界：若有人能讀你的用戶端環境、剪貼簿或帳號，請關閉配對並換碼。
 
@@ -179,11 +191,11 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 
 以下是文明分支本版逐項審閱的穩定 ID；工具會重新查詢目前畫面並檢查可見、可編輯狀態。未列入的新控制項預設拒絕，僅以類型與未審閱個數列出，不回傳文字內容。
 
-四步 AI 世界嚮導另有明確的人員限定 ID：`StartAIWorld`、`WizardScenario`、`WizardAlias`、`WizardAddress`、`WizardRequiresKey`、`WizardTailnet`、`WizardLlama`、`WizardKey`、`WizardProbe`、`WizardCatalog`、`WizardModel`、`WizardSaveProfile`、`WizardRole0` 至 `WizardRole5`、`WizardBudget`、`WizardCancel`、`WizardBack`、`WizardNext`、`WizardFinish`。這些控制不透過 MCP 讀取、執行或截圖；動態角色 ID 僅在對應頁面建立，仍保留固定分類。原有進階設定 ID 與權限不變。設定中心安全頁籤可透過既有 More 按鈕或新增 SettingsGeneral、SettingsDisplay、SettingsControls、SettingsAdvanced、SettingsCenterClose 導覽；SettingsStartWizard、SettingsCancelAction、SettingsConfirmAction 只允許人工操作。
+四步 AI 世界嚮導另有明確的人員限定 ID：`StartAIWorld`、`WizardScenario`、`WizardAlias`、`WizardAddress`、`WizardRequiresKey`、`WizardTailnet`、`WizardLlama`、`WizardKey`、`WizardProbe`、`WizardCatalog`、`WizardModel`、`WizardSaveProfile`、`WizardRole0` 至 `WizardRole5`、`WizardBudget`、`WizardCancel`、`WizardBack`、`WizardNext`、`WizardFinish`。另含 `WizardUnlimitedLocal`。這些控制不透過 MCP 讀取、執行或截圖；動態角色 ID 僅在對應頁面建立，仍保留固定分類。原有進階設定 ID 與權限不變。設定中心安全頁籤可透過既有 More 按鈕或新增 SettingsGeneral、SettingsDisplay、SettingsControls、SettingsAdvanced、SettingsCenterClose 導覽；SettingsStartWizard、SettingsCancelAction、SettingsConfirmAction 只允許人工操作。
 
-### BUTTONS (83)
+### BUTTONS (93)
 
-`Settings`, `SettingsCenterClose`, `SettingsGeneral`, `SettingsDisplay`, `SettingsControls`, `SettingsAdvanced`, `TabObserve`, `TabMap`, `TabResidents`, `TabBuild`, `TabTribes`, `TabMore`, `TribeEconomy`, `TribeDiplomacy`, `MoreWorld`, `MoreSave`, `MoreAI`, `MoreHelp`, `RunPause`, `Step`, `FullMap`, `DetailMap`, `FitDetail`, `Rotate`, `ZoomIn`, `ZoomOut`, `PanLeft`, `PanRight`, `PanUp`, `PanDown`, `CloseSelectionCard`, `FocusObject`, `SelectionCardDetails`, `ChronicleToggle`, `CloseChronicle`, `ChronicleHistory`, `ChroniclePeople`, `ChronicleNations`, `ChronicleBattle`, `ChronicleSetup`, `ChronicleFollow`, `ChronicleBattleFocus`, `CivilizationSetup`, `ApplySelection`, `ClearSelection`, `Undo`, `Redo`, `Spawn`, `Generate`, `ActivateEcology`, `EcologyDemo`, `ResidentialDemo`, `SurvivalDemo`, `TribalDemo`, `PlayableDemo`, `StartCivilization`, `StartValley`, `LocateTribe`, `FoundTribe`, `SendTribeOrder`, `Pact`, `DeclareWar`, `Betray`, `Peace`, `Save`, `Load`, `Previous`, `AutoLoad`, `AutoPrevious`, `BeginnerTutorial`, `TutorialStart`, `TutorialLocate`, `TutorialPlaceFood`, `TutorialStep`, `TutorialObserve`, `TutorialFinish`, `TutorialRestart`, `TutorialSkip`, `Language`, `DisplayResolutionReset`, `AIProfileSave`, `AIAssign`, `AITrigger`
+`ValleyJournalToggle`, `ValleyJournalClose`, `ValleyJournalDock`, `ValleyJournalWide`, `ValleyJournalAll`, `ValleyJournalModel`, `ValleyJournalLocal`, `ValleyJournalAid`, `ValleyJournalFollow`, `ValleyJournalLatest`, `Settings`, `SettingsCenterClose`, `SettingsGeneral`, `SettingsDisplay`, `SettingsControls`, `SettingsAdvanced`, `TabObserve`, `TabMap`, `TabResidents`, `TabBuild`, `TabTribes`, `TabMore`, `TribeEconomy`, `TribeDiplomacy`, `MoreWorld`, `MoreSave`, `MoreAI`, `MoreHelp`, `RunPause`, `Step`, `FullMap`, `DetailMap`, `FitDetail`, `Rotate`, `ZoomIn`, `ZoomOut`, `PanLeft`, `PanRight`, `PanUp`, `PanDown`, `CloseSelectionCard`, `FocusObject`, `SelectionCardDetails`, `ChronicleToggle`, `CloseChronicle`, `ChronicleHistory`, `ChroniclePeople`, `ChronicleNations`, `ChronicleBattle`, `ChronicleSetup`, `ChronicleFollow`, `ChronicleBattleFocus`, `CivilizationSetup`, `ApplySelection`, `ClearSelection`, `Undo`, `Redo`, `Spawn`, `Generate`, `ActivateEcology`, `EcologyDemo`, `ResidentialDemo`, `SurvivalDemo`, `TribalDemo`, `PlayableDemo`, `StartCivilization`, `StartValley`, `LocateTribe`, `FoundTribe`, `SendTribeOrder`, `Pact`, `DeclareWar`, `Betray`, `Peace`, `Save`, `Load`, `Previous`, `AutoLoad`, `AutoPrevious`, `BeginnerTutorial`, `TutorialStart`, `TutorialLocate`, `TutorialPlaceFood`, `TutorialStep`, `TutorialObserve`, `TutorialFinish`, `TutorialRestart`, `TutorialSkip`, `Language`, `DisplayResolutionReset`, `AIProfileSave`, `AIAssign`, `AITrigger`
 
 ### OPTIONS (32)
 
@@ -201,9 +213,11 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 
 `Seed`, `AIModel`, `AIProfileID`, `AIEndpoint`
 
-### PROTECTED (6)
+### PROTECTED (46)
 
-`AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`
+上述嚮導／設定中心 27 個人員限定 ID、12 個手札明細位置控制 `ValleyJournalRow0` 至 `ValleyJournalRow11`（顯示位置會隨最新紀錄或篩選變動，僅供人工操作），加上以下 7 個：
+
+`AIUnlimitedLocal`, `AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`
 
 PROTECTED 僅能在遊戲內手動操作。3D／2D 地圖互動以 map 工具及 Pan、Zoom、Rotate、FullMap、FitDetail 對應，不合成滑鼠事件；右鍵角色生成也用 map spawn。物件操作保持原有遊戲規則。系統視窗、剪貼簿內容、憑證與未審閱擴充不屬於遊戲查修控制。
 
