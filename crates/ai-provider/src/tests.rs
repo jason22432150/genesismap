@@ -597,3 +597,92 @@ fn unlimited_only_explicit_keyless_local_llama_transport() {
         );
     }
 }
+
+#[test]
+fn transcript_source_keeps_only_public_content_not_private_provider_fields() {
+    let body = serde_json::json!({"choices":[{"message":{"role":"assistant","content":"{\"action\":\"wait\"}","reasoning_content":SECRET,"reasoning":"HIDDEN_PRIVATE_CANARY"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}});
+    let output = decode_response(serde_json::to_vec(&body).unwrap(), Some(SECRET)).unwrap();
+    assert_eq!(output.content, r#"{"action":"wait"}"#);
+    assert_eq!(output.prompt_tokens, Some(12));
+    assert_eq!(output.completion_tokens, Some(3));
+    let injected =
+        serde_json::json!({"choices":[{"message":{"content":SECRET},"finish_reason":"stop"}]});
+    assert!(matches!(
+        decode_response(serde_json::to_vec(&injected).unwrap(), Some(SECRET)),
+        Err(ProviderError::InvalidResponse)
+    ));
+}
+
+#[test]
+fn observed_preflight_never_emits_secret_labels_or_rejected_prompt_and_does_not_contact_server() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    for (model, system, observation) in [
+        (SECRET, "Choose action", "{}"),
+        ("fixture", SECRET, "{}"),
+        (
+            "fixture",
+            "Choose action",
+            r#"{"key":"fake-test-only-key-935"}"#,
+        ),
+    ] {
+        let p = Profile::new(SECRET, &endpoint, model, true, 2000).unwrap();
+        let mut observed = false;
+        let result = complete_inner_observed(
+            &p,
+            system,
+            observation,
+            32,
+            Some(SECRET),
+            None,
+            attempt_deadline(&p, None),
+            |_| observed = true,
+        );
+        assert_eq!(result.err(), Some(ProviderError::InvalidRequest));
+        assert!(!observed, "preflight rejection emitted a monitor event");
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    let (endpoint, worker) = server(|mut stream| {
+        let (headers, body) = request(&mut stream);
+        assert!(headers.contains(SECRET));
+        assert!(!body.to_string().contains(SECRET));
+        assert_eq!(body["model"], "fixture");
+        assert_eq!(body["messages"][0]["content"], "Choose action");
+        assert_eq!(body["messages"][1]["content"], "{}");
+        respond(&mut stream, "200 OK", REPLY);
+    });
+    let profile = Profile::new(SECRET, &endpoint, "fixture", true, 2000).unwrap();
+    let mut metadata = Vec::new();
+    let outcome = complete_inner_observed(
+        &profile,
+        "Choose action",
+        "{}",
+        32,
+        Some(SECRET),
+        None,
+        attempt_deadline(&profile, None),
+        |ready| {
+            assert!(ready.profile.is_none());
+            metadata.extend([
+                ready.model.to_owned(),
+                ready.system.to_owned(),
+                ready.observation.to_owned(),
+            ]);
+        },
+    );
+    assert!(
+        outcome.is_ok(),
+        "an alias alone must not change existing transport semantics"
+    );
+    assert_eq!(metadata, ["fixture", "Choose action", "{}"]);
+    assert!(!metadata.join(" ").contains(SECRET));
+    worker.join().unwrap();
+}

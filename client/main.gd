@@ -31,6 +31,7 @@ const AIPanel = preload("res://ai_panel.gd")
 const AIWorldWizard = preload("res://ai_world_wizard.gd")
 const LocalAIPreset = preload("res://local_ai_preset.gd")
 const ControlWindow = preload("res://control_window.gd")
+const AITranscriptWindow = preload("res://ai_transcript_window.gd")
 const AISmoke = preload("res://ai_smoke.gd")
 const TailnetProviderSmoke = preload("res://tailnet_provider_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
@@ -125,6 +126,8 @@ var _sidebar_revision := 0
 var observation_layout: ObservationLayout
 var control_window: ControlWindow
 var control_window_toggle: Button
+var ai_transcript_window: AITranscriptWindow
+var ai_transcript_toggle: Button
 var chronicle_toggle_button: Button
 var wizard_start_button: Button
 var journal_map_toggle: Button
@@ -454,6 +457,8 @@ func _make_layout() -> void:
 	journal_map_toggle.hide()
 	control_window_toggle = _button(_tr("雙視窗", "2 windows"), func(): control_window.toggle(), "ControlWindowToggle")
 	header_row.add_child(control_window_toggle)
+	ai_transcript_toggle = _button(_tr("AI 對話", "AI dialogue"), func(): ai_transcript_window.toggle(), "AITranscriptToggle")
+	header_row.add_child(ai_transcript_toggle)
 	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -554,6 +559,11 @@ func _make_layout() -> void:
 	control_window.hide()
 	add_child(control_window)
 	control_window.setup(self)
+	ai_transcript_window = AITranscriptWindow.new()
+	ai_transcript_window.hide()
+	add_child(ai_transcript_window)
+	ai_transcript_window.setup(self)
+	_sync_ai_transcript_toggle()
 	_sync_control_window_toggle()
 	resized.connect(_resize_hud)
 	_resize_hud()
@@ -770,6 +780,9 @@ func _apply_hud_fonts(font_scale: float) -> void:
 		control_window.localize()
 		control_window._resize_controls()
 		_sync_control_window_toggle()
+	if is_instance_valid(ai_transcript_window):
+		ai_transcript_window.localize()
+		_sync_ai_transcript_toggle()
 
 func _fixed_hud_line(label: Label) -> Label:
 	label.set_meta("hud_fixed_line", true)
@@ -1391,6 +1404,12 @@ func _sync_control_window_toggle() -> void:
 	control_window_toggle.disabled = not control_window.detached and not control_window.can_detach()
 	control_window_toggle.tooltip_text = _tr("關閉副窗並復原三欄", "Dock the control window") if control_window.detached else (_tr("以獨立原生視窗顯示控制與手札", "Open independent controls and journal") if control_window.supported else _tr("此環境不支援獨立窗；保留三欄", "Native secondary window unavailable; use split layout"))
 
+func _sync_ai_transcript_toggle() -> void:
+	if not is_instance_valid(ai_transcript_toggle) or not is_instance_valid(ai_transcript_window): return
+	ai_transcript_toggle.text = _tr("AI 對話", "AI dialogue")
+	ai_transcript_toggle.disabled = not ai_transcript_window.can_open() and not ai_transcript_window.visible
+	ai_transcript_toggle.tooltip_text = _tr("獨立唯讀對話監控台", "Independent read-only conversation monitor") if ai_transcript_window.supported else _tr("此環境不支援獨立窗", "Native secondary window unavailable")
+
 func _toggle_language() -> void:
 	_close_tile_context()
 	var reopen := is_instance_valid(settings_center) and settings_center.visible
@@ -1404,6 +1423,8 @@ func _toggle_language() -> void:
 		species_select.selected, radius_input.value, elevation_input.value, amount_input.value,
 		density_input.value, seed_input.text, width_input.value, height_input.value]
 	chinese = not chinese
+	if is_instance_valid(ai_transcript_window): ai_transcript_window.localize()
+	_sync_ai_transcript_toggle()
 	message = ""
 	_build_sidebar()
 	ai_panel.profile_id.text=draft[0]
@@ -1938,6 +1959,9 @@ func _poll_ai_status(refresh_panel := true) -> void:
 	if not is_instance_valid(world_atlas) or not is_instance_valid(world):
 		return
 	var state := _read_ai_status()
+	if is_instance_valid(ai_transcript_window):
+		ai_transcript_window.sync_modal()
+		if ai_transcript_window.visible: ai_transcript_window.refresh()
 	if is_instance_valid(control_window):
 		control_window.update_status(state)
 		_sync_control_window_toggle()
@@ -1984,6 +2008,7 @@ func _species_name(raw: String) -> String:
 func _refresh() -> void:
 	ui_snapshot = JSON.parse_string(world.view_json())
 	var ai_state := _read_ai_status()
+	if is_instance_valid(ai_transcript_window) and ai_transcript_window.visible: ai_transcript_window.refresh()
 	if is_instance_valid(control_window):
 		control_window.update_status(ai_state)
 		_sync_control_window_toggle()
@@ -2531,6 +2556,7 @@ func _enter_tutorial() -> bool:
 	if tutorial_active:
 		return false
 	if is_instance_valid(control_window) and control_window.detached: control_window.dock()
+	if is_instance_valid(ai_transcript_window): ai_transcript_window.close()
 	atlas.resident_layer.reset_residents()
 	var practice: Object = ClassDB.instantiate("GenesisWorld")
 	if practice == null or not practice.begin_tutorial() or not practice.set_player_mode(Mode.EDITOR):

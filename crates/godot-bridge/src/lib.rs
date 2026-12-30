@@ -1,5 +1,6 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
 mod ai_runtime;
+mod ai_transcript;
 
 use ai_runtime::AiRuntime;
 use genesis_core::{
@@ -1344,6 +1345,16 @@ impl GenesisWorld {
             return GString::from("AI settings require God mode");
         }
         ai_runtime::message(self.ai.trigger(kind, id))
+    }
+
+    #[func]
+    fn ai_transcript_revision(&self) -> GString {
+        GString::from(self.ai.transcript_revision().to_string().as_str())
+    }
+
+    #[func]
+    fn ai_transcript_json(&self) -> GString {
+        GString::from(self.ai.transcript().as_str())
     }
 
     #[func]

@@ -83,7 +83,9 @@ class PreviewArchiveTests(unittest.TestCase):
         self.assertTrue(required_human.issubset(native["PROTECTED"]), "human-only safety floor changed")
         self.assertTrue({"HudCollapse", "HudExpand", "ValleyJournalMapToggle"}.issubset(native["BUTTONS"]), "three-pane navigation floor changed")
         self.assertTrue({"ControlWindowToggle", "ControlWindowDock", "ControlWindowControls", "ControlWindowJournal", "ControlWindowChronicle"}.issubset(native["BUTTONS"]), "native control window navigation floor changed")
-        self.assertGreaterEqual(len(seen), 208, "stable inventory lost existing controls")
+        self.assertTrue({"AITranscriptToggle", "AITranscriptClose"}.issubset(native["BUTTONS"]), "transcript navigation missing")
+        self.assertEqual({x for x in seen if x.startswith("AITranscript")}, {"AITranscriptToggle","AITranscriptClose"}, "private transcript leaked into MCP registry")
+        self.assertGreaterEqual(len(seen), 210, "stable inventory lost existing controls")
 
     def test_packs_consolidated_ai_guide_and_complete_mcp_inventory(self):
         from package_preview import ROOT, copy_mcp_payload
@@ -98,7 +100,7 @@ class PreviewArchiveTests(unittest.TestCase):
             # source-only list or a guide from a different branch.
             self.assertEqual(guide_file.read_bytes(), (ROOT / "docs" / "AI-GUIDE.md").read_bytes())
             self.assertEqual(registry_file.read_bytes(), (ROOT / "client" / "debug_mcp_controls.gd").read_bytes())
-            for runtime in ("hud_rail.gd", "hud_rail.gd.uid", "observation_layout.gd", "observation_layout.gd.uid", "local_ai_preset.gd", "local_ai_preset.gd.uid", "control_window.gd", "control_window.gd.uid"):
+            for runtime in ("hud_rail.gd", "hud_rail.gd.uid", "observation_layout.gd", "observation_layout.gd.uid", "local_ai_preset.gd", "local_ai_preset.gd.uid", "control_window.gd", "control_window.gd.uid", "ai_transcript_window.gd", "ai_transcript_window.gd.uid"):
                 self.assertEqual((game / runtime).read_bytes(), (ROOT / "client" / runtime).read_bytes())
             guide = guide_file.read_text(encoding="utf-8")
             registry = registry_file.read_text(encoding="utf-8")

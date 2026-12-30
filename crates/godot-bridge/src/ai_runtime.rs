@@ -1,12 +1,13 @@
 //! Composition only: networking happens off the UI/simulation thread, and
 //! returning text still must pass scoped scheduler and rules validation.
+use crate::ai_transcript::{self, Transcript};
 use genesis_ai::{
     AgentConfig, AgentId, DecisionTiming, Fallback, ScheduleError, Scheduler, Ticket,
     MAX_GLOBAL_ATTEMPTS, MAX_PROFILE_ATTEMPTS,
 };
 use genesis_ai_provider::{
-    complete_for_scope_before, delete_api_key, discover_models, store_api_key, Completion, Profile,
-    ProposalScope, ProviderCompatibility, ProviderError,
+    complete_for_scope_before_observed, delete_api_key, discover_models, store_api_key, Completion,
+    Profile, ProposalScope, ProviderCompatibility, ProviderError,
 };
 use genesis_core::{Event, Simulation};
 use godot::prelude::GString;
@@ -53,7 +54,20 @@ struct Finished {
     result: Result<Completion, ProviderError>,
 }
 
+enum WorkerEvent {
+    Prepared {
+        ticket: Ticket,
+        revision: u64,
+        profile: Option<String>,
+        model: String,
+        system: String,
+        observation: String,
+    },
+    Finished(Finished),
+}
+
 pub struct AiRuntime {
+    transcript: Transcript,
     catalog_worker: Option<Receiver<Result<Vec<String>, ProviderError>>>,
     catalog_discarded: bool,
     scheduler: Scheduler,
@@ -63,8 +77,8 @@ pub struct AiRuntime {
     // Four physical workers at most, keyed separately from reused actor IDs.
     workers: BTreeMap<AgentId, (Ticket, Arc<AtomicBool>)>,
     clock: Instant,
-    tx: Sender<Finished>,
-    rx: Receiver<Finished>,
+    tx: Sender<WorkerEvent>,
+    rx: Receiver<WorkerEvent>,
 }
 
 pub fn message(result: Result<(), String>) -> GString {
@@ -97,6 +111,7 @@ impl AiRuntime {
         let (tx, rx) = channel();
         Self {
             scheduler: Scheduler::new(),
+            transcript: Transcript::default(),
             catalog_worker: None,
             catalog_discarded: false,
             profiles: BTreeMap::new(),
@@ -113,6 +128,7 @@ impl AiRuntime {
         // Keep provider and process budgets on every world reset. Outstanding
         // completions from the previous world no longer carry valid tickets.
         self.scheduler.reset_world();
+        self.transcript.clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -194,6 +210,7 @@ impl AiRuntime {
         self.profile_revision = revision;
         if self.profiles.contains_key(id) {
             self.scheduler.reset_world();
+            self.transcript.reset_assignments();
             if let Some(usage) = self.usage.get_mut(id) {
                 usage.last_error_kind = None;
             }
@@ -353,7 +370,9 @@ impl AiRuntime {
                 timing,
                 unlimited,
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.transcript.cancel(Some(id));
+        Ok(())
     }
 
     pub fn trigger(&mut self, kind: i64, id: i64) -> Result<(), String> {
@@ -365,7 +384,28 @@ impl AiRuntime {
     pub fn tick(&mut self, sim: &mut Simulation, events: &[Event]) {
         // Completion also acknowledges the physical worker to the scheduler.
         // This is required even for expired or replaced world/profile tickets.
-        while let Ok(finished) = self.rx.try_recv() {
+        while let Ok(event) = self.rx.try_recv() {
+            let finished = match event {
+                WorkerEvent::Prepared {
+                    ticket,
+                    revision,
+                    profile,
+                    model,
+                    system,
+                    observation,
+                } => {
+                    self.transcript.prepared(
+                        ticket,
+                        revision,
+                        profile.as_deref(),
+                        &model,
+                        &system,
+                        &observation,
+                    );
+                    continue;
+                }
+                WorkerEvent::Finished(finished) => finished,
+            };
             if self
                 .workers
                 .get(&finished.ticket.agent)
@@ -406,6 +446,42 @@ impl AiRuntime {
                             finished.completed_ms,
                             &completion.content,
                         );
+                        let (status, kind) = match accepted {
+                            Ok(()) => (
+                                if genesis_ai::Proposal::parse(&completion.content)
+                                    .is_ok_and(|p| p == genesis_ai::Proposal::Wait)
+                                {
+                                    "accepted"
+                                } else {
+                                    "queued"
+                                },
+                                None,
+                            ),
+                            Err(ScheduleError::UnknownTicket) => {
+                                ("cancelled", Some("unknown_ticket"))
+                            }
+                            Err(ScheduleError::Stale) => ("stale", Some("stale")),
+                            Err(ScheduleError::Timeout) => ("failure", Some("timeout")),
+                            Err(error) => ("rejected", Some(ai_transcript::error_kind(error))),
+                        };
+                        if matches!(accepted, Err(ScheduleError::UnknownTicket)) {
+                            self.transcript.fail(
+                                finished.ticket,
+                                finished.revision,
+                                Some(finished.elapsed_ms),
+                                status,
+                                "unknown_ticket",
+                            );
+                        } else {
+                            self.transcript.complete(
+                                finished.ticket,
+                                finished.revision,
+                                finished.elapsed_ms,
+                                &completion,
+                                status,
+                                kind,
+                            );
+                        }
                         u.last_error_kind = match accepted {
                             Err(ScheduleError::Timeout) => Some("timeout"),
                             Err(ScheduleError::Stale) => Some("stale_proposal"),
@@ -416,6 +492,13 @@ impl AiRuntime {
                             _ => None,
                         };
                     } else {
+                        self.transcript.fail(
+                            finished.ticket,
+                            finished.revision,
+                            Some(finished.elapsed_ms),
+                            "cancelled",
+                            "profile_revoked",
+                        );
                         let _ =
                             self.scheduler
                                 .fail(sim, finished.ticket, finished.completed_ms, false);
@@ -431,6 +514,21 @@ impl AiRuntime {
                         self.scheduler
                             .fail(sim, finished.ticket, finished.completed_ms, retry)
                     };
+                    self.transcript.fail(
+                        finished.ticket,
+                        finished.revision,
+                        Some(finished.elapsed_ms),
+                        if !current || matches!(acknowledged, Err(ScheduleError::UnknownTicket)) {
+                            "cancelled"
+                        } else {
+                            "failure"
+                        },
+                        if !current {
+                            "profile_revoked"
+                        } else {
+                            error.kind()
+                        },
+                    );
                     if current {
                         u.last_error_kind = match acknowledged {
                             Err(ScheduleError::Timeout) => Some("timeout"),
@@ -443,6 +541,7 @@ impl AiRuntime {
         }
         self.scheduler.notify_events(sim, events);
         let now = elapsed_ms(self.clock, Instant::now());
+        self.transcript.expire(now);
         for request in self.scheduler.poll(sim, now) {
             let Some(connection) = self.profiles.get(&request.profile) else {
                 // Local rules never use credentials, network, or model text.
@@ -493,13 +592,23 @@ impl AiRuntime {
                     // Even if a provider library panics, always retire the
                     // physical flight rather than permanently occupy a slot.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        complete_for_scope_before(
+                        complete_for_scope_before_observed(
                             &p,
                             scope,
                             SYSTEM_MESSAGE,
                             &input,
                             MAX_OUTPUT_TOKENS,
                             deadline,
+                            |prepared| {
+                                let _ = tx.send(WorkerEvent::Prepared {
+                                    ticket,
+                                    revision,
+                                    profile: prepared.profile.map(str::to_owned),
+                                    model: prepared.model.to_owned(),
+                                    system: prepared.system.to_owned(),
+                                    observation: prepared.observation.to_owned(),
+                                });
+                            },
                         )
                     }))
                     .unwrap_or(Err(ProviderError::Unavailable));
@@ -507,16 +616,23 @@ impl AiRuntime {
                     // The UI can read this without draining a completion or
                     // applying an action while simulation is paused.
                     worker_latch.store(false, Ordering::Release);
-                    let _ = tx.send(Finished {
+                    let _ = tx.send(WorkerEvent::Finished(Finished {
                         ticket,
                         profile: alias,
                         elapsed_ms: elapsed_ms(started, done),
                         completed_ms: elapsed_ms(runtime_clock, done),
                         revision,
                         result,
-                    });
+                    }));
                 });
             if spawn.is_ok() {
+                self.transcript.dispatch(
+                    ticket,
+                    revision,
+                    sim.tick(),
+                    request.attempt,
+                    request.deadline_ms,
+                );
                 self.workers.insert(ticket.agent, (ticket, worker_running));
                 let usage = self.usage.entry(request.profile).or_default();
                 usage.requests = usage.requests.saturating_add(1);
@@ -524,6 +640,15 @@ impl AiRuntime {
                 let _ = self.scheduler.fail(sim, request.ticket, now, false);
             }
         }
+        self.transcript.reports(self.scheduler.public_reports());
+    }
+
+    pub fn transcript_revision(&self) -> u64 {
+        self.transcript.revision()
+    }
+
+    pub fn transcript(&self) -> String {
+        self.transcript.view()
     }
 
     pub fn status(&self) -> String {
@@ -567,6 +692,239 @@ impl AiRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_is_observational_and_only_captures_public_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buf[..n]);
+                if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..pos]);
+                    let len: usize = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (key, value) = line.split_once(':')?;
+                            key.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse().unwrap())
+                        })
+                        .unwrap();
+                    if request.len() >= pos + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"choices":[{"message":{"role":"assistant","content":"{\"action\":\"wait\"}","reasoning_content":"PRIVATE_THINKING_CANARY"},"finish_reason":"stop"}],"usage":{"prompt_tokens":17,"completion_tokens":2}}"#;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(), body).unwrap();
+        });
+        let mut runtime = AiRuntime::new();
+        let mut world = Simulation::valley_demo().unwrap();
+        runtime
+            .set_profile(
+                "fake",
+                &endpoint,
+                "fixture-model",
+                false,
+                false,
+                false,
+                false,
+            )
+            .unwrap();
+        runtime
+            .configure(&world, 0, 1, "fake", 60, 1, false)
+            .unwrap();
+        runtime.tick(&mut world, &[]);
+        let view: serde_json::Value = serde_json::from_str(&runtime.transcript()).unwrap();
+        let row = &view["rows"][0];
+        assert_eq!(row["status"], "pending");
+        assert_eq!(row["request_prepared"], false);
+        assert_eq!(row["system"], "");
+        assert_eq!(row["observation"], "");
+        let id = row["id"].clone();
+        for _ in 0..100 {
+            runtime.tick(&mut world, &[]);
+            if runtime.transcript().contains("accepted") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        worker.join().unwrap();
+        let json = runtime.transcript();
+        let view: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let row = &view["rows"][0];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["status"], "accepted");
+        assert_eq!(row["request_prepared"], true);
+        assert!(row["system"]
+            .as_str()
+            .unwrap()
+            .contains("game decision component"));
+        assert!(!row["observation"].as_str().unwrap().is_empty());
+        assert_eq!(row["model"], "fixture-model");
+        assert_eq!(row["profile"], "fake");
+        assert_eq!(row["response"], r#"{"action":"wait"}"#);
+        assert_eq!(row["prompt_tokens"], 17);
+        assert_eq!(row["completion_tokens"], 2);
+        assert!(!json.contains("PRIVATE_THINKING_CANARY"));
+        assert!(!json.contains(&endpoint));
+        runtime.clear_world();
+        let view: serde_json::Value = serde_json::from_str(&runtime.transcript()).unwrap();
+        assert_eq!(view["rows"], json!([]));
+    }
+
+    #[test]
+    fn real_cancelled_worker_cannot_repopulate_a_reset_transcript() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let (ready_tx, ready_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut bytes = [0; 8192];
+            assert!(socket.read(&mut bytes).unwrap() > 0);
+            ready_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let body = r#"{"choices":[{"message":{"content":"{\"action\":\"wait\"}"},"finish_reason":"stop"}]}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+        let mut runtime = AiRuntime::new();
+        let mut world = Simulation::valley_demo().unwrap();
+        runtime
+            .set_profile(
+                "fake",
+                &endpoint,
+                "fixture-model",
+                false,
+                false,
+                false,
+                false,
+            )
+            .unwrap();
+        runtime
+            .configure(&world, 0, 1, "fake", 60, 1, false)
+            .unwrap();
+        runtime.tick(&mut world, &[]);
+        ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        runtime
+            .configure(&world, 0, 1, "local", 60, 1, false)
+            .unwrap();
+        let view: serde_json::Value = serde_json::from_str(&runtime.transcript()).unwrap();
+        assert_eq!(view["rows"][0]["status"], "cancelled");
+        runtime.clear_world();
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        for _ in 0..100 {
+            runtime.tick(&mut world, &[]);
+            if runtime.workers.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(runtime.workers.is_empty(), "worker did not retire");
+        let view: serde_json::Value = serde_json::from_str(&runtime.transcript()).unwrap();
+        assert_eq!(view["rows"], json!([]));
+        runtime
+            .configure(&world, 0, 1, "local", 60, 1, false)
+            .unwrap();
+        runtime.tick(&mut world, &[]);
+        let view: serde_json::Value = serde_json::from_str(&runtime.transcript()).unwrap();
+        assert_eq!(view["rows"][0]["status"], "local_rules");
+        assert_eq!(view["rows"][0]["source"], "local_rules");
+        assert_eq!(view["rows"][0]["system"], "");
+        assert_eq!(view["rows"][0]["response"], "");
+    }
+
+    #[test]
+    fn real_http_failure_uses_only_error_kind_and_local_fallback() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut buffer = [0; 8192];
+            assert!(socket.read(&mut buffer).unwrap() > 0);
+            let body = "PRIVATE_RAW_ERROR_CANARY";
+            write!(
+                socket,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+        let mut runtime = AiRuntime::new();
+        let mut world = Simulation::valley_demo().unwrap();
+        runtime
+            .set_profile(
+                "fake",
+                &endpoint,
+                "fixture-model",
+                false,
+                false,
+                false,
+                false,
+            )
+            .unwrap();
+        runtime
+            .configure(&world, 0, 1, "fake", 60, 1, false)
+            .unwrap();
+        runtime.tick(&mut world, &[]);
+        for _ in 0..100 {
+            runtime.tick(&mut world, &[]);
+            if runtime.workers.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        worker.join().unwrap();
+        let raw = runtime.transcript();
+        let view: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(view["rows"][0]["status"], "failure");
+        assert_eq!(view["rows"][0]["error_kind"], "http_status");
+        assert_eq!(view["rows"][0]["response"], "");
+        assert!(view["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["status"] == "fallback" && row["source"] == "local_rules"));
+        assert!(!raw.contains("PRIVATE_RAW_ERROR_CANARY"));
+        assert!(!raw.contains(&endpoint));
+    }
 
     #[test]
     fn replacing_unlimited_alias_revokes_assignment_and_old_physical_flight() {

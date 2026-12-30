@@ -396,6 +396,37 @@ pub fn complete_for_scope_before(
     )
 }
 
+/// Only credential-validated public request material. This callback is
+/// invoked before attempting transport, not proof that a server received it.
+/// A label containing the exact credential is withheld, without changing
+/// the request or exposing the secret to the observer.
+pub struct PreparedRequest<'a> {
+    pub profile: Option<&'a str>,
+    pub model: &'a str,
+    pub system: &'a str,
+    pub observation: &'a str,
+}
+
+pub fn complete_for_scope_before_observed(
+    profile: &Profile,
+    scope: ProposalScope,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    deadline: Instant,
+    observe: impl FnOnce(PreparedRequest<'_>),
+) -> Result<Completion, ProviderError> {
+    complete_with_optional_scope_observed(
+        profile,
+        Some(scope),
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        Some(deadline),
+        observe,
+    )
+}
+
 fn attempt_deadline(profile: &Profile, requested: Option<Instant>) -> Instant {
     let limit = Instant::now() + Duration::from_millis(profile.timeout_ms);
     requested.map_or(limit, |deadline| deadline.min(limit))
@@ -418,6 +449,26 @@ fn complete_with_optional_scope(
     max_output_tokens: u32,
     requested: Option<Instant>,
 ) -> Result<Completion, ProviderError> {
+    complete_with_optional_scope_observed(
+        profile,
+        scope,
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        requested,
+        |_| {},
+    )
+}
+
+fn complete_with_optional_scope_observed(
+    profile: &Profile,
+    scope: Option<ProposalScope>,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    requested: Option<Instant>,
+    observe: impl FnOnce(PreparedRequest<'_>),
+) -> Result<Completion, ProviderError> {
     let deadline = attempt_deadline(profile, requested);
     remaining(deadline)?;
     if profile.compatibility() == ProviderCompatibility::LlamaCpp && scope.is_none() {
@@ -428,7 +479,7 @@ fn complete_with_optional_scope(
     } else {
         None
     };
-    complete_inner(
+    complete_inner_observed(
         profile,
         system_prompt,
         observation_json,
@@ -436,6 +487,7 @@ fn complete_with_optional_scope(
         key.as_ref().map(|k| k.as_str()),
         scope,
         deadline,
+        observe,
     )
 }
 
@@ -482,6 +534,7 @@ struct Usage {
     total_tokens: Option<u32>,
 }
 
+#[cfg(test)]
 fn complete_inner(
     profile: &Profile,
     system_prompt: &str,
@@ -490,6 +543,29 @@ fn complete_inner(
     secret: Option<&str>,
     scope: Option<ProposalScope>,
     deadline: Instant,
+) -> Result<Completion, ProviderError> {
+    complete_inner_observed(
+        profile,
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        secret,
+        scope,
+        deadline,
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_inner_observed(
+    profile: &Profile,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    secret: Option<&str>,
+    scope: Option<ProposalScope>,
+    deadline: Instant,
+    observe: impl FnOnce(PreparedRequest<'_>),
 ) -> Result<Completion, ProviderError> {
     use ProviderError as E;
     remaining(deadline)?;
@@ -536,6 +612,13 @@ fn complete_inner(
         response_format: llama_scope.map(ProposalScope::response_format),
         temperature: llama_scope.map(|_| 0),
     };
+    observe(PreparedRequest {
+        profile: (!secret.is_some_and(|key| profile.alias().contains(key)))
+            .then_some(profile.alias()),
+        model: profile.model(),
+        system: system_prompt,
+        observation: observation_json,
+    });
     let body = if let Some(target) = profile.tailnet {
         let payload = serde_json::to_vec(&chat).map_err(|_| E::InvalidRequest)?;
         remaining(deadline)?;
