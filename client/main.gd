@@ -1107,8 +1107,8 @@ func _build_sidebar() -> void:
 	seed_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	seed_row.add_child(seed_input)
 	var size_row := _row(world_pane)
-	width_input = _number(size_row, _tr("寬", "W"), 1, 4096, 512, "WorldWidth")
-	height_input = _number(size_row, _tr("高", "H"), 1, 4096, 512, "WorldHeight")
+	width_input = _number(size_row, _tr("寬度", "Width"), 1, 4096, 512, "WorldWidth")
+	height_input = _number(size_row, _tr("高度", "Height"), 1, 4096, 512, "WorldHeight")
 	new_ecology_toggle = CheckButton.new()
 	new_ecology_toggle.name = "NewWorldEcology"
 	new_ecology_toggle.text = _tr("新世界生成自然資源", "Generate wild resources in new worlds")

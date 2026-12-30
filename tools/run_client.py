@@ -241,6 +241,7 @@ def main():
         ))
         assert_process(["--headless", "--script", str(ROOT / "tools" / "layout_probe.gd")], "GENESIS_HUD_LAYOUT_STABILITY_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_center_probe.gd")], "GENESIS_SETTINGS_CENTER_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_layout_probe.gd")], "GENESIS_SETTINGS_LAYOUT_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "unlimited_ui_probe.gd")], "GENESIS_LOCAL_UNLIMITED_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "valley_journal_probe.gd")], "GENESIS_VALLEY_JOURNAL_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "three_pane_probe.gd")], "GENESIS_THREE_PANE_UI_OK")

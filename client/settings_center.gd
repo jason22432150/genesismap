@@ -190,9 +190,14 @@ func _enlarge(node: Node) -> void:
 			node.custom_minimum_size.y=maxf(node.custom_minimum_size.y,40)
 		if node is Label:
 			_labels.append([node,node.autowrap_mode,node.has_theme_font_size_override("font_size"),node.get_theme_font_size("font_size")])
-			# Preserve full strings with wrapping; existing semantic headings
-			# larger than body text stay larger.
-			if not node.autowrap_mode:
+			# A horizontal field caption must reserve its natural width.
+			# Wrapped labels have a one-pixel minimum in Godot; the expanding
+			# input consumes the row, then glyph wrapping inflates row height.
+			# Only vertical prose/headings may wrap; horizontal overflow remains
+			# reachable through the existing content scrollbar.
+			if node.get_parent() is HBoxContainer:
+				node.autowrap_mode=TextServer.AUTOWRAP_OFF
+			elif not node.autowrap_mode:
 				node.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 			if node.get_theme_font_size("font_size") < 16:
 				node.add_theme_font_size_override("font_size",16)
