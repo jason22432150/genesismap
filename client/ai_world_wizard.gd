@@ -239,8 +239,12 @@ func _build_connections() -> void:
 		_changed())
 
 func _clear_key() -> void:
-	key.cancel_ime()
-	key.text = ""
+	if not key.text.is_empty() or key.has_undo() or key.has_redo() or key.has_ime_text():
+		key.cancel_ime()
+		# Godot 4.4 stores the previous text in its undo buffer. Clear
+		# again from an empty buffer to erase the historical key.
+		key.text = ""
+		key.text = ""
 
 func _changed() -> void:
 	_draft_rev += 1

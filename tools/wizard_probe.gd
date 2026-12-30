@@ -9,11 +9,13 @@ func fail(message: String) -> void:
 	push_error("WIZARD_FAIL: "+message)
 	quit(1)
 
-func press_key(code: Key, shift := false) -> void:
+func press_key(code: Key, shift := false, command := false) -> void:
 	var event := InputEventKey.new()
 	event.keycode = code
 	event.pressed = true
 	event.shift_pressed = shift
+	event.meta_pressed = command and OS.get_name() == "macOS"
+	event.ctrl_pressed = command and OS.get_name() != "macOS"
 	Input.parse_input_event(event)
 	Input.flush_buffered_events()
 	event = event.duplicate()
@@ -55,6 +57,23 @@ func _run() -> void:
 		return
 	var args := OS.get_cmdline_user_args()
 	var fixture := "http://127.0.0.1:"+args[0]
+	w.requires_key.button_pressed = true
+	w.key.grab_focus()
+	w.key.insert_text_at_caret("fake-credential-only-for-undo-test")
+	w.requires_key.button_pressed = false
+	w.requires_key.button_pressed = true
+	w.key.grab_focus()
+	for _i in range(3):
+		await press_key(KEY_Z, false, true)
+		if not w.key.text.is_empty():
+			fail("Credential draft recovered by keyboard undo")
+			return
+	for _i in range(3):
+		await press_key(KEY_Z, true, true)
+		if not w.key.text.is_empty():
+			fail("Credential draft recovered by keyboard redo")
+			return
+	w.requires_key.button_pressed = false
 	w.address.text = "http://192.0.2.1:8080"
 	w.probe_button.pressed.emit()
 	if w._busy or w.feedback.text.is_empty():
