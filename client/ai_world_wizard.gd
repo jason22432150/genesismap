@@ -145,9 +145,13 @@ func setup(owner: Control) -> void:
 	_hint(pages[3], _tr("⚠ 開始會替換目前未儲存的世界，不覆寫現有手動或自動存檔。兩種情境均暫停自動存檔，如要保留請手動儲存。", "Starting replaces the current unsaved world, not existing saves. Autosave is disabled for both scenarios; save manually to keep the new world."))
 	var controls := app._row(body) as HBoxContainer
 	cancel = app._button(_tr("取消", "Cancel"), close)
+	cancel.name = "WizardCancel"
 	back = app._button(_tr("上一步", "Back"), _back)
+	back.name = "WizardBack"
 	next = app._button(_tr("下一步", "Next"), _next)
+	next.name = "WizardNext"
 	finish = app._button(_tr("開始觀察", "Start watching"), _finish)
+	finish.name = "WizardFinish"
 	for b in [cancel, back, next, finish]:
 		controls.add_child(b)
 	finish.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -189,7 +193,7 @@ func _resize() -> void:
 
 func _build_scenarios() -> void:
 	_hint(pages[0], _tr("先選你想觀察的故事。完成四步以前，不建立或替換世界。", "Choose the story to observe. No world is created or replaced until the final step."))
-	scenario_pick = app._options(pages[0], [_tr("雙谷糧約 · 16 人 / 2 代理", "Two-Valley · 16 residents / 2 agents"), _tr("文明紀事 · 36 人 / 三村 / 6 代理", "Living Chronicle · 36 residents / 3 villages / 6 agents")], "")
+	scenario_pick = app._options(pages[0], [_tr("雙谷糧約 · 16 人 / 2 代理", "Two-Valley · 16 residents / 2 agents"), _tr("文明紀事 · 36 人 / 三村 / 6 代理", "Living Chronicle · 36 residents / 3 villages / 6 agents")], "WizardScenario")
 	_hint(pages[0], _tr("雙谷糧約：觀察兩村的糧食壓力、合作與人情帳。", "Two-Valley: observe food scarcity, aid and obligations."))
 	_hint(pages[0], _tr("文明紀事：觀察議會、個別人物、家庭、信仰、外交與實際奇幻事件。", "Chronicle: observe councils, residents, families, beliefs, diplomacy and fictional events."))
 	scenario_pick.item_selected.connect(func(index: int):
@@ -200,24 +204,34 @@ func _build_connections() -> void:
 	var page := pages[1]
 	_hint(page, _tr("已有連線或想完全離線？直接下一步即可。新增請先填服務位址，主動測試清單或手填模型。", "Already configured or prefer offline? Continue. To add a connection, enter its base, explicitly read the catalog or type a model."))
 	alias = _field(page, _tr("連線名稱（英數、-、_）", "Connection alias"), 32)
+	alias.name = "WizardAlias"
 	address = _field(page, _tr("服務位址，例如 http://127.0.0.1:8080", "Service base, e.g. http://127.0.0.1:8080"), 384)
+	address.name = "WizardAddress"
 	endpoint_label = _hint(page, "")
 	requires_key = _check(page, _tr("此服務需要 API Key", "API key required"))
+	requires_key.name = "WizardRequiresKey"
 	tailnet = _check(page, _tr("允許 Tailscale HTTP（Windows，僅此連線）", "Allow Tailscale HTTP (Windows, this connection only)"))
+	tailnet.name = "WizardTailnet"
 	llama = _check(page, _tr("llama.cpp 相容模式", "llama.cpp compatibility"))
+	llama.name = "WizardLlama"
 	key = _field(page, _tr("API Key（不顯示；僅主動測試或儲存時使用）", "API key (hidden; only used when explicitly testing or saving)"), 1024)
+	key.name = "WizardKey"
 	key.secret = true
 	key.context_menu_enabled = false
 	key.editable = false
 	_hint(page, _tr("Mac／Linux：遠端 HTTP 請自行用 SSH 轉送到 127.0.0.1（如 ssh -N -L 8081:127.0.0.1:8080 使用者@主機），再填 http://127.0.0.1:8081；或使用需要 API Key 的遠端 HTTPS。程式不會自行建立隧道。", "Mac/Linux: for remote HTTP, manually forward via SSH (e.g. ssh -N -L 8081:127.0.0.1:8080 user@host), then enter http://127.0.0.1:8081; or remote HTTPS with API key. No automatic SSH tunnel."))
 	probe_button = app._button(_tr("測試 API／讀取模型清單（不推論）", "Test API / list models (no inference)"), _probe)
+	probe_button.name = "WizardProbe"
 	page.add_child(probe_button)
 	catalog = app._options(page, [], "")
+	catalog.name = "WizardCatalog"
 	catalog.item_selected.connect(func(i: int):
 		if i >= 0 and i < catalog.item_count:
 			model.text = catalog.get_item_text(i))
 	model = _field(page, _tr("模型名稱（可手填）", "Model name (manual fallback)"), 160)
+	model.name = "WizardModel"
 	save_button = app._button(_tr("儲存此連線（本次工作階段）", "Save connection for this session"), _save)
+	save_button.name = "WizardSaveProfile"
 	page.add_child(save_button)
 	feedback = _hint(page, "")
 	for field: LineEdit in [alias, address]:
@@ -438,7 +452,7 @@ func _build_roles() -> void:
 	while role_ids.size() < role_caption.size(): role_ids.append("")
 	for i in range(role_caption.size()):
 		_hint(roles_box, role_caption[i])
-		var pick := app._options(roles_box, [_tr("請選擇", "Choose…")], "") as OptionButton
+		var pick := app._options(roles_box, [_tr("請選擇", "Choose…")], "WizardRole%d" % i) as OptionButton
 		pick.set_item_metadata(0, "")
 		for id: String in available:
 			pick.add_item(str(available[id]))
@@ -452,7 +466,7 @@ func _build_roles() -> void:
 			next.disabled = not _valid_roles())
 		role_picks.append(pick)
 	if scenario == 1:
-		budget = app._number(roles_box, _tr("每位最多外部請求次數", "Max requests per agent"), 1, 16, previous_budget, "")
+		budget = app._number(roles_box, _tr("每位最多外部請求次數", "Max requests per agent"), 1, 16, previous_budget, "WizardBudget")
 	else:
 		budget = null
 

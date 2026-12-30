@@ -6,7 +6,7 @@ const OPTIONS := "Mode Speed Tool Terrain Species Follow Deposit DisplayResoluti
 const NUMBERS := "Radius Elevation Amount Density WorldWidth WorldHeight TribePopulation HarvestAmount CraftBatches TradeGiveAmount TradeReceiveAmount AIPeriod AIBudget ChronicleBudget"
 const TOGGLES := "Grid GuardDuty CombatRule NewWorldEcology AutosaveEnabled HudLargeText AIToggle AIRequiresKey AILlamaCppCompatibility AIPauseOnFailure ChronicleModelsOnly"
 const FIELDS := "Seed AIModel AIProfileID AIEndpoint"
-const PROTECTED := "AICredential AIKeySave AIKeyRemove AITailnetHttp DebugMcpToggle DebugMcpPair"
+const PROTECTED := "AICredential AIKeySave AIKeyRemove AITailnetHttp DebugMcpToggle DebugMcpPair StartAIWorld WizardCancel WizardBack WizardNext WizardFinish WizardScenario WizardAlias WizardAddress WizardRequiresKey WizardTailnet WizardLlama WizardKey WizardProbe WizardCatalog WizardModel WizardSaveProfile WizardRole0 WizardRole1 WizardRole2 WizardRole3 WizardRole4 WizardRole5 WizardBudget"
 const APPROVE := "Generate EcologyDemo ResidentialDemo SurvivalDemo TribalDemo PlayableDemo StartCivilization StartValley Save Load Previous AutoLoad AutoPrevious AIProfileSave AIAssign AITrigger TutorialStart TutorialRestart TutorialSkip TutorialFinish Undo Redo"
 const CAN_TICK := "Step Spawn GuardDuty FoundTribe SendTribeOrder Pact DeclareWar Betray Peace CombatRule"
 var app
