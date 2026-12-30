@@ -43,9 +43,7 @@ func setup(owner: Control) -> void:
 	exclusive = false
 	gui_embed_subwindows = true
 	min_size = Vector2i(560, 420)
-	content_scale_size = Vector2i(720, 540)
-	content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
-	content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	preload("res://display_density.gd").configure(self)
 	close_requested.connect(dock)
 	gui_focus_changed.connect(app._track_sidebar_focus)
 	size_changed.connect(_resize_controls)

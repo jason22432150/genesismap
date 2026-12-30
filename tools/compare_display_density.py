@@ -43,32 +43,27 @@ def layout_equal(old, new):
 
 
 def compare(baseline, candidate):
-    for key in ("window-897", "window-1366", "large-window", "return-window-897"):
-        layout_equal(baseline[key], candidate[key])
-    for key in ("maximized", "fullscreen"):
+    for key in _PHASES:
         old, new = baseline[key], candidate[key]
         if old["window_px"] != new["window_px"]:
             raise AssertionError(f"{key}: use identical native physical dimensions")
-        for size_key in ("sidebar_px", "nav_pitch_px"):
-            if new[size_key] >= old[size_key] * 0.90:
-                raise AssertionError(f"{key}: {size_key} did not stop growing with the canvas")
-        if new["run_font_nominal_px"] < 11 or new["run_font_nominal_px"] >= old["run_font_nominal_px"]:
-            raise AssertionError(f"{key}: text should be smaller but still legible")
+        if any(abs(px - logical) > 1 for px, logical in zip(new["window_px"], new["logical"], strict=True)):
+            raise AssertionError(f"{key}: logical size does not match native pixel geometry")
+        if abs(new["factor"] - 1) > 0.0001 or new["run_font_nominal_px"] < 11:
+            raise AssertionError(f"{key}: fixed native scale or legibility regressed")
         if old["cjk_coverage"] and not new["cjk_coverage"]:
             raise AssertionError(f"{key}: Traditional Chinese glyph coverage regressed")
-        old_rows = len(old["world_rows"]) + len(old["settings_rows"])
-        new_rows = len(new["world_rows"]) + len(new["settings_rows"])
-        if new_rows <= old_rows or new["scroll_px"] <= old["scroll_px"] + 10:
-            raise AssertionError(f"{key}: fewer controls are clipped at the same physical size")
-        if any(end < start for start, end in zip(old["buffer"], new["buffer"], strict=True)):
-            raise AssertionError(f"{key}: actual 3D image lost pixels")
-        if min(new["run_target_px"]) < 29:
-            raise AssertionError(f"{key}: fixed Run hit target is too small")
-        print(
-            f"{key} {new['window_px']}: sidebar {old['sidebar_px']:.1f} → {new['sidebar_px']:.1f}px, "
-            f"navigation {old['nav_pitch_px']:.1f} → {new['nav_pitch_px']:.1f}px, "
-            f"whole controls {old_rows} → {new_rows}, native atlas {old['buffer']} → {new['buffer']}"
-        )
+        if min(new["run_target_px"]) < 29 or min(new["buffer"]) <= 2:
+            raise AssertionError(f"{key}: Run hit target or scene framebuffer regressed")
+        if key != "fullscreen" and abs(new["run_font_nominal_px"]-candidate["window-897"]["run_font_nominal_px"]) > 0.2:
+            raise AssertionError(f"{key}: window resize affected text size")
+        print(f"{key}: logical {old['logical']} → {new['logical']}; font {old['run_font_nominal_px']} → {new['run_font_nominal_px']}")
+    layout_equal(candidate["window-897"], candidate["return-window-897"])
+    smaller, larger = candidate["window-897"], candidate["large-window"]
+    if any(b <= a for a,b in zip(smaller["logical"],larger["logical"],strict=True)):
+        raise AssertionError("larger ordinary window did not expose more logical space")
+    if larger["scroll_px"] <= smaller["scroll_px"]:
+        raise AssertionError("larger ordinary window did not expose more content")
     print("GENESIS_DISPLAY_DENSITY_COMPARISON_OK")
 
 

@@ -113,7 +113,7 @@ var hud_navigation: HudShell
 var hud_sections := {}
 var active_section := "observe"
 var hud_scroll: ScrollContainer
-var hud_top: HBoxContainer
+var hud_top: HFlowContainer
 var hud_panel: PanelContainer
 var hud_heading: HBoxContainer
 var hud_title: Label
@@ -133,8 +133,6 @@ var wizard_start_button: Button
 var journal_map_toggle: Button
 var hud_settings: Button
 var display_settings: DisplaySettings
-var display_density_applied := 1.0
-var _window_density_original := 1.0
 var _window_density_queued := false
 var display_preferences_override := "" # Isolated desktop probes only.
 var resolution_select: OptionButton
@@ -143,6 +141,11 @@ var resolution_ids: Array[String] = []
 var selection_card: SelectionCard
 var hud_large_text := false
 var hud_text_size_policy := "auto"
+var hud_font_family := ""
+var hud_font_size := 0 # 0 keeps the previously supported compact/standard policy.
+var hud_font_family_select: OptionButton
+var hud_font_size_select: OptionButton
+var hud_font_preview: Label
 var hud_text_size_select: OptionButton
 var hud_text_size_note: Label
 var _applied_hud_font_scale := -1.0
@@ -267,8 +270,7 @@ func _ready() -> void:
 	_hud_text_settle.timeout.connect(_settle_hud_text_for_window)
 	add_child(_hud_text_settle)
 	var host := get_window()
-	_window_density_original = host.content_scale_factor
-	display_density_applied = _window_density_original
+	DisplayDensity.configure(host)
 	host.size_changed.connect(_sync_hud_text_for_window)
 	host.size_changed.connect(_sync_window_density)
 	host.dpi_changed.connect(_sync_window_density)
@@ -373,9 +375,13 @@ func _make_layout() -> void:
 	var toolbar := PanelContainer.new()
 	toolbar.add_theme_stylebox_override("panel", HudShell.panel_style("toolbar"))
 	frame.add_child(toolbar)
-	hud_top = _row(toolbar)
+	# At the smallest window and largest chosen font, keep original controls
+	# accessible by wrapping to another row rather than clipping them.
+	hud_top = HFlowContainer.new()
+	toolbar.add_child(hud_top)
 	hud_top.name = "FixedToolbar"
-	hud_top.add_theme_constant_override("separation", 10)
+	hud_top.add_theme_constant_override("h_separation", 10)
+	hud_top.add_theme_constant_override("v_separation", 6)
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 12)
@@ -595,13 +601,10 @@ func _clear_children(container: Node) -> void:
 		container.remove_child(control)
 		control.queue_free()
 
-func _window_density_active() -> bool:
-	return display_density_applied < _window_density_original - 0.001
-
 func _sync_window_density() -> void:
 	# Size, maximize/fullscreen and backing DPI may arrive in one native
 	# transition. Coalesce them and never write a matching factor back.
-	if DisplayServer.get_name() == "headless" or _window_density_queued:
+	if _window_density_queued:
 		return
 	_window_density_queued = true
 	_apply_window_density.call_deferred()
@@ -611,19 +614,8 @@ func _apply_window_density() -> void:
 	var host := get_window()
 	if not is_instance_valid(host) or host.mode == Window.MODE_MINIMIZED:
 		return
-	var screen_scale := 1.0
-	if host.current_screen >= 0 and host.current_screen < DisplayServer.get_screen_count():
-		screen_scale = DisplayServer.screen_get_scale(host.current_screen)
-	_set_window_density_factor(host, DisplayDensity.factor_for(host.mode, host.size, host.content_scale_size,
-		_window_density_original, screen_scale))
-
-func _set_window_density_factor(host: Window, expected: float) -> void:
-	if is_equal_approx(host.content_scale_factor, expected) and is_equal_approx(display_density_applied, expected):
-		return
-	display_density_applied = expected
-	host.content_scale_factor = expected
-	_resize_hud()
-	_sync_hud_text_for_window()
+	# Do not write a scale derived from window dimensions or backing DPI.
+	# Godot retains the actual device-pixel framebuffer on every monitor.
 	_sync_resolution_status()
 
 func _resize_hud() -> void:
@@ -634,7 +626,7 @@ func _resize_hud() -> void:
 
 func _restyle_hud_navigation(font_scale: float) -> void:
 	var detached := is_instance_valid(control_window) and control_window.detached
-	var compact_layout := control_window.content.size.y < 745.0 if detached else (_window_density_active() or size.y < 745.0 or size.x < 1110.0)
+	var compact_layout := control_window.content.size.y < 745.0 if detached else (size.y < 745.0 or size.x < 1110.0)
 	hud_navigation.restyle(chinese, hud_large_text, compact_layout, control_window.font_scale() if detached else font_scale)
 	if is_instance_valid(hud_expand):
 		hud_expand.refresh(active_section, chinese, hud_large_text, font_scale)
@@ -652,6 +644,8 @@ func _hud_path() -> String:
 func _read_hud_preferences() -> void:
 	hud_large_text = false
 	hud_text_size_policy = "auto"
+	hud_font_family = ""
+	hud_font_size = 0
 	var config := ConfigFile.new()
 	if config.load(_hud_path()) == OK:
 		var large: Variant = config.get_value("interface", "large_text", false)
@@ -659,12 +653,21 @@ func _read_hud_preferences() -> void:
 		var policy: Variant = config.get_value("interface", "text_size", "auto")
 		if typeof(policy) == TYPE_STRING and policy in HUD_TEXT_POLICIES:
 			hud_text_size_policy = policy
+		var family: Variant = config.get_value("interface","font_family","")
+		if typeof(family)==TYPE_STRING and HudShell.font_family_available(family):
+			hud_font_family=family
+		var requested_size: Variant = config.get_value("interface","font_size",0)
+		if typeof(requested_size)==TYPE_INT and (requested_size==0 or requested_size in range(12,23)):
+			hud_font_size=requested_size
+	HudShell.set_font_family(hud_font_family)
 
 func _save_hud_preferences() -> void:
 	var config := ConfigFile.new()
 	config.load(_hud_path())
 	config.set_value("interface", "large_text", hud_large_text)
 	config.set_value("interface", "text_size", hud_text_size_policy)
+	config.set_value("interface","font_family",hud_font_family)
+	config.set_value("interface","font_size",hud_font_size)
 	var target := ProjectSettings.globalize_path(_hud_path())
 	var temp := target + "." + str(OS.get_process_id()) + ".tmp"
 	_hud_preferences_saved = config.save(temp) == OK and DirAccess.rename_absolute(temp, target) == OK
@@ -689,7 +692,33 @@ func _set_hud_text_size_policy(id: String) -> bool:
 		_save_hud_preferences()
 	return true
 
+func _set_hud_font_family(family: String) -> void:
+	if family==hud_font_family or not HudShell.font_family_available(family): return
+	hud_font_family=family
+	HudShell.set_font_family(family)
+	_apply_hud_text_size()
+	_save_hud_preferences()
+
+func _set_hud_font_size(requested_size: int) -> void:
+	if requested_size==hud_font_size or (requested_size!=0 and requested_size not in range(12,23)): return
+	hud_font_size=requested_size
+	_apply_hud_text_size()
+	_save_hud_preferences()
+
+func _reset_hud_typography() -> void:
+	hud_font_family=""
+	hud_font_size=0
+	hud_large_text=false
+	hud_text_size_policy="auto"
+	HudShell.set_font_family("")
+	_apply_hud_text_size()
+	_save_hud_preferences()
+	var large_toggle := find_child("HudLargeText",true,false) as CheckButton
+	if large_toggle!=null: large_toggle.set_pressed_no_signal(false)
+
 func _effective_hud_text_scale(fullscreen: bool) -> float:
+	if hud_font_size!=0:
+		return float(hud_font_size)/15.0
 	if hud_large_text:
 		return 1.0 # Existing explicit accessibility enlargement always wins.
 	if hud_text_size_policy == "compact" or (hud_text_size_policy == "auto" and fullscreen):
@@ -745,7 +774,9 @@ func _sync_hud_text_settings() -> void:
 	if hud_text_size_select.selected != next:
 		hud_text_size_select.select(next)
 	var note: String
-	if hud_large_text:
+	if hud_font_size!=0:
+		note = _tr("自訂基準字級：%d px；放大文字仍額外加大。", "Custom base size: %d px; Larger text adds extra size.") % hud_font_size
+	elif hud_large_text:
 		note = _tr("放大文字優先於字級選項。", "Larger text overrides the size preset.")
 	elif hud_text_size_policy == "auto":
 		note = _tr("全螢幕用精簡字級，視窗用標準字級。", "Compact in fullscreen; standard in a window.")
@@ -755,16 +786,23 @@ func _sync_hud_text_settings() -> void:
 		note += "\n" + _tr("目前已套用，但無法儲存字級偏好。", "Applied, but the text preference could not be saved.")
 	if hud_text_size_note.text != note:
 		hud_text_size_note.text = note
+	for field in [hud_font_family_select,hud_font_size_select]:
+		if not is_instance_valid(field): continue
+		var key: Variant=hud_font_family if field==hud_font_family_select else hud_font_size
+		for i in field.item_count:
+			if field.get_item_metadata(i)==key:
+				field.select(i)
+				break
 
 func _apply_hud_text_size() -> void:
 	var font_scale := _hud_text_scale()
 	# Measure standard hit targets and fixed map-adjacent line heights before
 	# making font sizes smaller. The window, camera and map viewport are untouched.
 	_update_hud_text_metrics(self, false)
-	_apply_hud_fonts(1.0)
 	if font_scale < 1.0:
+		_apply_hud_fonts(1.0)
 		_update_hud_text_metrics(self, true)
-		_apply_hud_fonts(font_scale)
+	_apply_hud_fonts(font_scale)
 	_applied_hud_font_scale = font_scale
 	_hud_measure_stamp = _hud_canvas_stamp()
 	_sync_hud_text_settings()
@@ -776,6 +814,8 @@ func _apply_hud_fonts(font_scale: float) -> void:
 	_sync_sidebar()
 	_restyle_hud_navigation(font_scale)
 	_resize_label_tree(self, font_scale)
+	if is_instance_valid(settings_center): settings_center.sync_typography(font_scale)
+	if is_instance_valid(world_atlas): world_atlas.refresh_badge_typography()
 	if is_instance_valid(control_window):
 		control_window.localize()
 		control_window._resize_controls()
@@ -895,9 +935,8 @@ func _sync_resolution_status() -> void:
 		return
 	var scene := atlas.scene_pixels() if tutorial_active and is_instance_valid(atlas) else (world_atlas.scene_pixels() if not full_map and is_instance_valid(world_atlas) else Vector2i.ZERO)
 	resolution_info.text = display_settings.status_text(chinese)
-	if _window_density_active():
-		resolution_info.text += "\n" + _tr("已調整介面比例，保留更多地圖與面板空間；字級可另外調整。",
-			"Interface density leaves more room for the map and panels. Text size can be adjusted separately.")
+	resolution_info.text += "\n" + _tr("視窗大小不會放大介面；字級可另外調整。",
+		"Resizing leaves interface scale unchanged; text size can be adjusted separately.")
 	if scene.x > 2 and scene.y > 2:
 		resolution_info.text += "\n" + (_tr("3D 畫布 %d × %d 像素", "3D buffer %d × %d px") % [scene.x, scene.y])
 		var limited: bool = atlas.scene_budget_limited if tutorial_active else world_atlas.scene_budget_limited
@@ -1206,6 +1245,25 @@ func _build_sidebar() -> void:
 	text_size.button_pressed = hud_large_text
 	text_size.toggled.connect(_set_hud_text_size)
 	settings.add_child(text_size)
+	_panel_heading(settings,_tr("介面字體","Interface font"))
+	hud_font_family_select=_options(settings,[],"HudFontFamily")
+	hud_font_family_select.add_item(_tr("系統預設（繁中優先）","System default (Traditional Chinese first)"))
+	hud_font_family_select.set_item_metadata(0,"")
+	for family in HudShell.font_families():
+		hud_font_family_select.add_item(family)
+		hud_font_family_select.set_item_metadata(hud_font_family_select.item_count-1,family)
+	hud_font_family_select.item_selected.connect(func(index: int): _set_hud_font_family(str(hud_font_family_select.get_item_metadata(index))))
+	_panel_heading(settings,_tr("自訂基準字級","Custom base text size"))
+	hud_font_size_select=_options(settings,[],"HudFontSize")
+	hud_font_size_select.add_item(_tr("依上方字級模式","Use text-size preset above"))
+	hud_font_size_select.set_item_metadata(0,0)
+	for font_size in range(12,23):
+		hud_font_size_select.add_item("%d px" % font_size)
+		hud_font_size_select.set_item_metadata(hud_font_size_select.item_count-1,font_size)
+	hud_font_size_select.item_selected.connect(func(index: int): _set_hud_font_size(int(hud_font_size_select.get_item_metadata(index))))
+	hud_font_preview=_panel_hint(settings,_tr("字體預覽：繁體中文 · GenesisMap 0123456789","Font preview: GenesisMap · 繁體中文 0123456789"))
+	hud_font_preview.name="HudFontPreview"
+	settings.add_child(_button(_tr("恢復預設字體與字級","Reset font and text size"),_reset_hud_typography,"HudFontReset"))
 	settings.add_child(HSeparator.new())
 	_panel_heading(settings, _tr("畫面解析度", "Display resolution"))
 	resolution_select = _options(settings, [], "DisplayResolution")

@@ -45,9 +45,7 @@ func setup(owner: Control) -> void:
 	gui_embed_subwindows=true
 	min_size=Vector2i(560,560)
 	size=Vector2i(1120,800)
-	content_scale_size=Vector2i(720,560)
-	content_scale_mode=Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
-	content_scale_aspect=Window.CONTENT_SCALE_ASPECT_EXPAND
+	preload("res://display_density.gd").configure(self)
 	close_requested.connect(close)
 	size_changed.connect(_resize)
 	dpi_changed.connect(_resize)
@@ -203,12 +201,13 @@ func _toggle_system() -> void:
 
 func _resize() -> void:
 	if not is_instance_valid(content):return
-	theme=Shell.make_theme(app.hud_large_text,1.0)
-	app._resize_label_tree(content,1.0)
-	_panes.vertical=size.x<920
+	var text_scale: float=app._effective_hud_text_scale(mode in [Window.MODE_FULLSCREEN,Window.MODE_EXCLUSIVE_FULLSCREEN])
+	theme=Shell.make_theme(app.hud_large_text,text_scale)
+	app._resize_label_tree(content,text_scale)
+	_panes.vertical=content.size.x<896
 	_list.fixed_column_width=maxi(160,int(content.size.x*(0.33 if not _panes.vertical else 0.94)))
-	_list.add_theme_font_size_override("font_size",19 if app.hud_large_text else 15)
-	_filter_labels[0].get_parent().get_parent().columns=2 if size.x<920 else 4
+	_list.add_theme_font_size_override("font_size",Shell.font_pixels(19 if app.hud_large_text else 15,text_scale))
+	_filter_labels[0].get_parent().get_parent().columns=2 if _panes.vertical else 4
 
 func _has_modal() -> bool:
 	return app.settings_center.visible or app.ai_world_wizard.visible or app.debug_mcp.prompt.visible or not app.debug_mcp.pending.is_empty()

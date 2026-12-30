@@ -135,3 +135,10 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - [x] Rust：先用隔離 localhost provider 驗證現有行為沒有監控資料；在 dispatch/finish/決策接收生命週期記錄白名單欄位、ticket/revision、時間與可取得用量、取消/失敗/拒絕/離線來源。先建立不含使用者文字的 pending 記錄；既有 provider 憑證與請求預檢通過才補入安全欄位，已知憑證字串不能進入 UI。失去已排程結果追蹤標記為 outcome_untracked，不誤稱動作取消。限制每欄 UTF-8、記憶總位元組及環形筆數，重設世界清除、晚到回覆不跨世界。不能擷取 credentials、headers、endpoint、hidden reasoning、provider error body；不寫磁碟。由 bridge 提供唯讀 JSON 給原生 UI，不供 MCP。
 - [x] Godot：先驗證監控入口不存在的 RED；獨立 Window 隱藏時設定 force_native、不更改 root embed。左側歷史按角色/模型/狀態/時間篩選與選擇；右側分區可展開實際 prompt、system、completion。窄版可垂直切換/捲動，大字及繁英適配。固定寬度容器、不動主窗 map/相機；關閉不改世界或推理，模態期間阻擋副窗。僅兩個安全開關 MCP ID，其他內容不進 inventory 或 screenshot。
 - [x] 驗收：測試真實 request/finish、等待/失敗/取消/重置、有限記憶、合成秘密標記、offline fallback 明確區別、開視窗不增加 request 次數；ID 及封裝清單完整，native 雙窗、濃縮/大字/窄寬實際 framebuffer；全 Rust/Godot/MCP/包裝測試，獨立 reviewer GO 才本機繁中 commit，不推送。隔離 QA 不讀真實 .env、存檔、不換用戶遊戲 client/bin。
+
+### P07-T23 — 字體設定與原生視窗的固定介面尺度（已核准）
+
+- 目標：拖曳放大主遊戲、控制中心及 AI 對話監控台時，顯示更多內容而不是等比放大整個介面；既有世界、控制與原相機保持。維持原生像素繪製、跨螢幕與各平台顯示比例獨立，使用者可直接調整文字。
+- 方案：保留 Godot 原生 UI、容器及三視窗，三者採固定 1 原生像素／邏輯單位的畫布；不採 resize 驅動的 canvas_items 等比縮放，也不另建獨立第二套 UI。原手動地圖縮放、相機、解析度、文字精簡與大字輔助仍獨立。窄窗依原捲動/分頁排版。
+- 設定 → 顯示：新增系統字體清單（預設繁中 fallback、未知或缺少字體回預設）、可選基準字級（12–22，預設依既有字級模式）、繁中／英文預覽；既有大字仍優先，重設可回到原偏好。選擇立即套用三視窗，持久化於既有 interface-preferences.cfg，非世界存檔。既有設定開關、MCP ID 保留。
+- 驗收：隔離 Godot 原生場景三視窗大小變換時，無偏好變更則實測文字及按鈕尺度固定、可見區域隨大小增加，縮小不截斷無法操作；設定立即生效、關閉設定／切換語言／停駐仍保留，舊欄位與未知值可安全讀取。原新手、手札、互動、MCP、世界與地圖相機回歸不降低標準。

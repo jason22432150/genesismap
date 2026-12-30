@@ -11,7 +11,7 @@ config/custom_user_dir_name="GenesisMap"
 [display]
 window/size/viewport_width=1120
 window/size/viewport_height=720
-window/stretch/mode="canvas_items"
+window/stretch/mode="disabled"
 window/stretch/aspect="expand"
 
 [rendering]

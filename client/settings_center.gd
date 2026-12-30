@@ -56,6 +56,7 @@ func setup(owner: Control) -> void:
 	titles.add_child(subtitle)
 	close_button=app._button("",func(): close(),"SettingsCenterClose")
 	close_button.custom_minimum_size=Vector2(108,42)
+	close_button.size_flags_vertical=Control.SIZE_SHRINK_CENTER
 	top.add_child(close_button)
 	# BoxContainer.vertical allows a single responsive layout tree; no
 	# duplicated controls, only an adaptive nav column/flow.
@@ -199,11 +200,19 @@ func _enlarge(node: Node) -> void:
 				node.autowrap_mode=TextServer.AUTOWRAP_OFF
 			elif not node.autowrap_mode:
 				node.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-			if node.get_theme_font_size("font_size") < 16:
-				node.add_theme_font_size_override("font_size",16)
+			var minimum: int=Shell.font_pixels(16,app._hud_text_scale())
+			if node.get_theme_font_size("font_size") < minimum:
+				node.add_theme_font_size_override("font_size",minimum)
 	for child in node.get_children():
 		if child is Control:
 			_enlarge(child)
+
+func sync_typography(font_scale: float) -> void:
+	var minimum := Shell.font_pixels(16,font_scale)
+	for record in _labels:
+		var label: Label=record[0]
+		if is_instance_valid(label) and label.get_theme_font_size("font_size")<minimum:
+			label.add_theme_font_size_override("font_size",minimum)
 
 func _suspend(node: Node) -> void:
 	# Native popup Windows (including the MCP consent dialog) retain their
@@ -336,7 +345,9 @@ func close(restore_section := true) -> void:
 	for record in _labels:
 		if is_instance_valid(record[0]):
 			record[0].autowrap_mode=record[1]
-			if record[2]: record[0].add_theme_font_size_override("font_size",record[3])
+			if record[0].has_meta("hud_base_font_size"):
+				record[0].add_theme_font_size_override("font_size",app._hud_font_pixels(int(record[0].get_meta("hud_base_font_size")),app._hud_text_scale()))
+			elif record[2]: record[0].add_theme_font_size_override("font_size",record[3])
 			else: record[0].remove_theme_font_size_override("font_size")
 	_labels.clear()
 	for i in range(_borrowed.size()-1,-1,-1):

@@ -173,8 +173,9 @@ func _run() -> void:
 	check(journal.filtered_rounds==rounds_from_history("aid"),"aid filter differs from real gifts")
 	await HUD._press(app,"ValleyJournalAll")
 	check(journal.filtered_rounds==rounds_from_history("all"),"all filter omitted retained records")
-	# Real wheel input turns off follow; later seasons do not jump to top.
-	root.size=Vector2i(1500,900)
+	# At fixed native scale large windows fit all twelve rows. Use a short
+	# window with actual overflow to exercise the original real wheel test.
+	root.size=Vector2i(1120,600)
 	await settle()
 	await HUD._press(app,"ValleyJournalWide")
 	await HUD._press(app,"ValleyJournalLatest")

@@ -49,6 +49,46 @@ const ICONS := {
 static var _icon_cache: Dictionary = {}
 static var _regular_font: SystemFont
 static var _heading_font: SystemFont
+static var _chosen_family := ""
+static var _available_families := PackedStringArray()
+static var _families_loaded := false
+const DEFAULT_FONT_FAMILIES := ["Noto Sans CJK TC","Noto Sans TC","PingFang TC","Microsoft JhengHei","Heiti TC","WenQuanYi Zen Hei","Noto Sans","Arial"]
+
+static func font_families() -> PackedStringArray:
+	if not _families_loaded:
+		_available_families = OS.get_system_fonts()
+		_available_families.sort()
+		_families_loaded=true
+	return _available_families
+
+static func font_family_available(family: String) -> bool:
+	return family.is_empty() or family in font_families()
+
+static func _configure_font(font: SystemFont,bold: bool) -> void:
+	font.font_weight=700 if bold else 400
+	font.allow_system_fallback=true
+	var families:=PackedStringArray(DEFAULT_FONT_FAMILIES)
+	if not _chosen_family.is_empty():
+		var existing:=families.find(_chosen_family)
+		if existing>=0: families.remove_at(existing)
+		families.insert(0,_chosen_family)
+		var fallback:=SystemFont.new()
+		fallback.font_names=PackedStringArray(DEFAULT_FONT_FAMILIES)
+		fallback.font_weight=font.font_weight
+		fallback.allow_system_fallback=true
+		font.fallbacks=[fallback]
+	else: font.fallbacks=[]
+	font.font_names=families
+
+static func set_font_family(family: String) -> void:
+	if not font_family_available(family): family=""
+	if family==_chosen_family: return
+	_chosen_family=family
+	# Do not mutate a SystemFont already used by TextServer shaped strings.
+	# Build fresh immutable fonts; all themes and explicit heading overrides
+	# are updated by the normal typography pass.
+	_regular_font=null
+	_heading_font=null
 
 var category_buttons: Dictionary = {}
 var _titles: Dictionary = {}
@@ -195,21 +235,24 @@ func restyle(chinese: bool, large: bool, compact: bool, font_scale := 1.0) -> vo
 
 func _apply_layout() -> void:
 	add_theme_constant_override("separation", 3 if _compact else 5)
-	var title_size := (20 if _large else 17) if _compact else (24 if _large else 21)
-	var hint_size := (15 if _large else 13) if _compact else (17 if _large else 15)
-	var row_height := (42 if _large else 36) if _detached_layout else ((52 if _large else 46) if _compact else (63 if _large else 55))
+	# Responsive layout may hide hints or change their spacing, never enlarge
+	# their typography merely because the user dragged the window wider.
+	var title_size := 20 if _large else 17
+	var hint_size := 15 if _large else 13
+	var row_height := (42 if _large else 36) if _detached_layout else (52 if _large else 46)
 	for key in SECTION_KEYS:
 		var localized: Array = NAV[key]
 		var index := 0 if _chinese else 2
 		var button: Button = category_buttons[key]
 		button.text = localized[index]
 		button.tooltip_text = "%s\n%s" % [localized[index], localized[index + 1]]
-		button.custom_minimum_size.y = row_height
+		button.custom_minimum_size.y = maxf(row_height, row_height*maxf(1.0,_font_scale))
 		var title: Label = _titles[key]
 		var hint: Label = _hints[key]
 		title.text = localized[index]
 		hint.text = localized[index + 1]
 		hint.visible = not _detached_layout
+		title.add_theme_font_override("font",_font(true))
 		title.add_theme_font_size_override("font_size", font_pixels(title_size, _font_scale))
 		hint.add_theme_font_size_override("font_size", font_pixels(hint_size, _font_scale))
 		var icon: TextureRect = _icons[key]
@@ -249,11 +292,7 @@ static func _font(bold: bool) -> SystemFont:
 		cached = SystemFont.new()
 		# Pick Traditional Chinese glyphs before generic CJK fallbacks. SystemFont
 		# transparently falls back to the engine's default on an unsupported OS.
-		cached.font_names = PackedStringArray([
-			"Noto Sans CJK TC", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei",
-			"Heiti TC", "WenQuanYi Zen Hei", "Noto Sans", "Arial",
-		])
-		cached.font_weight = 700 if bold else 400
+		_configure_font(cached,bold)
 		if bold:
 			_heading_font = cached
 		else:

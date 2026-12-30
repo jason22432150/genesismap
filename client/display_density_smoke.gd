@@ -1,112 +1,68 @@
 extends RefCounted
-## Real main-scene layout plus deterministic policy in headless CI. Native
-## desktop mode wiring is exercised separately with an actual window manager.
-const Policy = preload("res://display_density.gd")
-const BASE := Vector2i(1120, 720)
-const SCREEN := Vector2i(2047, 1097)
-
+## Actual root scene on both headless and native CI. Resizing exposes more
+## logical space at fixed widget size and preserves authoritative world data.
+const Policy=preload("res://display_density.gd")
 static func exercise(app: Control) -> String:
-	var policy := _policy()
-	if not policy.is_empty():
-		return policy
-	var host := app.get_window()
-	var saved_size := host.size
-	var saved_factor: float = app.display_density_applied
-	var saved_camera: Dictionary = app.world_atlas.capture_view_pose()
-	var saved_paused: bool = app.paused
-	var saved_full: bool = app.full_map
-	var saved_section: String = app.active_section
-	var saved_tile: Vector2i = app.selected
-	var saved_follow: int = app.follow_id
-	var saved_follow_camera: bool = app.follow_camera_enabled
-	var saved_message: String = app.message
+	var host:=app.get_window()
+	var saved_size:=host.size
+	var saved_paused: bool=app.paused
+	var saved_full: bool=app.full_map
+	var saved_section: String=app.active_section
+	var saved_pose: Dictionary=app.world_atlas.capture_view_pose()
+	var saved_follow: int=app.follow_id
+	var saved_follow_camera: bool=app.follow_camera_enabled
+	var saved_tile: Vector2i=app.selected
+	var saved_message: String=app.message
 	app._set_paused(true)
-	var error := await _layout_probe(app, host)
-	app._set_window_density_factor(host, saved_factor)
-	host.size = saved_size
-	app.full_map = saved_full
-	app.selected = saved_tile
-	app.follow_id = saved_follow
-	app.follow_camera_enabled = saved_follow_camera
-	app.message = saved_message
-	app._sync_map_presentation()
-	app._show_hud_section(saved_section)
-	app._refresh()
-	app.world_atlas.restore_view_pose(saved_camera)
-	app._set_paused(saved_paused)
-	await _settle(app)
-	if error.is_empty():
-		print("GENESIS_DISPLAY_DENSITY_UI_OK")
-	return error
-
-
-static func _policy() -> String:
-	for dimensions: Vector2i in [Vector2i(897, 577), Vector2i(1366, 768), SCREEN, Vector2i(3840, 2160)]:
-		if Policy.factor_for(Window.MODE_WINDOWED, dimensions, BASE) != 1.0:
-			return "density modified the normal resizable window"
-	var old := minf(float(SCREEN.x) / BASE.x, float(SCREEN.y) / BASE.y)
-	var actual := Policy.factor_for(Window.MODE_MAXIMIZED, SCREEN, BASE) * old
-	if not is_equal_approx(actual, 0.90) or Policy.factor_for(Window.MODE_FULLSCREEN, SCREEN, BASE) != Policy.factor_for(Window.MODE_MAXIMIZED, SCREEN, BASE):
-		return "roomy modes did not cap the observed 2047x1097 desktop scale"
-	if Policy.factor_for(Window.MODE_MAXIMIZED, Vector2i(768, 510), BASE) != 1.0:
-		return "density further shrank a small window"
-	var high := Vector2i(3840, 2160)
-	var hi_scale := Policy.factor_for(Window.MODE_FULLSCREEN, high, BASE) * 3.0
-	var retina := Policy.factor_for(Window.MODE_FULLSCREEN, high, BASE, 1.0, 2.0) * 3.0
-	if hi_scale <= actual or hi_scale >= 1.5 or not is_equal_approx(retina, 1.8):
-		return "density lost bounded HiDPI allowance"
-	return ""
-
-
-static func _layout_probe(app: Control, host: Window) -> String:
-	host.size = SCREEN
-	app.full_map = false
-	app.follow_camera_enabled = false
+	app.full_map=false
+	app.follow_camera_enabled=false
 	app._show_hud_section("observe")
 	app._sync_map_presentation()
 	app._refresh()
 	app.world_atlas.fit_world()
+	host.size=Vector2i(1120,720)
 	await _settle(app)
-	var original_rect := _measure(app, host)
-	var snapshot: String = app.world.snapshot_json()
-	var mode: int = app.mode
-	var factor := Policy.factor_for(Window.MODE_MAXIMIZED, host.size, host.content_scale_size)
-	app._set_window_density_factor(host, factor)
+	var snapshot: String=app.world.snapshot_json()
+	var mode: int=app.mode
+	var before:=_measure(app,host)
+	host.size=Vector2i(1920,1080)
 	await _settle(app)
-	var dense := _measure(app, host)
-	if host.size != SCREEN or not app._window_density_active() or dense.logical_y < original_rect.logical_y * 1.45:
-		return "dense presentation did not expand logical space without resizing the native window"
-	if dense.nav_pitch >= original_rect.nav_pitch * 0.70 or dense.sidebar >= original_rect.sidebar * 0.70:
-		return "dense presentation left stretched navigation/sidebar chrome"
-	if dense.button_height < 32.0 or dense.atlas.x <= original_rect.atlas.x or dense.atlas.y < original_rect.atlas.y:
-		return "dense presentation clipped useful targets or lowered the physical map framebuffer"
-	var atlas: Control = app.world_atlas
-	var physical_expected: Vector2 = (atlas.size * atlas.device_pixels_per_unit()).floor()
-	if Vector2(dense.atlas).distance_to(physical_expected) > 2.0:
-		return "dense presentation no longer renders at actual scene device pixels"
-	if app.world.snapshot_json() != snapshot or app.mode != mode:
-		return "display density changed the native simulation or player mode"
-
-	app._set_window_density_factor(host, Policy.factor_for(Window.MODE_WINDOWED, host.size, host.content_scale_size))
+	var after:=_measure(app,host)
+	var issue:=""
+	if before.scale.distance_to(Vector2.ONE)>0.01 or after.scale.distance_to(Vector2.ONE)>0.01:
+		issue="window resize still scales the canvas"
+	elif before.font!=after.font or after.logical.x<=before.logical.x or after.logical.y<=before.logical.y:
+		issue="larger window did not expose more area at unchanged font size"
+	elif after.button_height<32 or after.atlas.x<=before.atlas.x or after.atlas.y<before.atlas.y:
+		issue="larger window reduced useful hit targets or native 3D framebuffer"
+	else:
+		var atlas: Control=app.world_atlas
+		var physical_expected: Vector2=(atlas.size*atlas.device_pixels_per_unit()).floor()
+		if Vector2(after.atlas).distance_to(physical_expected)>2.0: issue="3D buffer not actual device pixels"
+		elif app.world.snapshot_json()!=snapshot or app.mode!=mode: issue="resize changed simulation or mode"
+	host.size=Vector2i(1120,720)
 	await _settle(app)
-	var restored := _measure(app, host)
-	if app._window_density_active() or restored != original_rect:
-		return "ordinary window layout was not exactly restored"
-	print("GENESIS_DISPLAY_DENSITY_METRIC height=%.0f→%.0f sidebar=%.1f→%.1f nav_pitch=%.1f→%.1f 3d=%s→%s" %
-		[original_rect.logical_y, dense.logical_y, original_rect.sidebar, dense.sidebar, original_rect.nav_pitch,
-			dense.nav_pitch, original_rect.atlas, dense.atlas])
-	return ""
+	if issue.is_empty() and _measure(app,host)!=before: issue="window layout did not restore after resize"
+	host.size=saved_size
+	app.full_map=saved_full
+	app.follow_id=saved_follow
+	app.follow_camera_enabled=saved_follow_camera
+	app.selected=saved_tile
+	app.message=saved_message
+	app._sync_map_presentation()
+	app._show_hud_section(saved_section)
+	app._refresh()
+	app.world_atlas.restore_view_pose(saved_pose)
+	app._set_paused(saved_paused)
+	await _settle(app)
+	if issue.is_empty():
+		print("GENESIS_DISPLAY_DENSITY_METRIC ",before," -> ",after)
+		print("GENESIS_DISPLAY_DENSITY_UI_OK")
+	return issue
 
-
-static func _measure(app: Control, host: Window) -> Dictionary:
-	var scaling := host.get_final_transform().get_scale()
-	var first: Control = app.hud_navigation.category_buttons["observe"]
-	var second: Control = app.hud_navigation.category_buttons["map"]
-	return {"logical_y": host.get_visible_rect().size.y, "sidebar": app.hud_panel.size.x * scaling.x,
-		"nav_pitch": (second.get_global_rect().position.y - first.get_global_rect().position.y) * scaling.y,
-		"button_height": first.size.y * scaling.y, "atlas": app.world_atlas.scene_pixels()}
-
+static func _measure(app: Control,host: Window) -> Dictionary:
+	var scale:=host.get_stretch_transform().get_scale()
+	return {"logical":host.get_visible_rect().size,"scale":scale,"font":app.run_button.get_theme_font_size("font_size")*scale.y,"button_height":app.run_button.size.y*scale.y,"atlas":app.world_atlas.scene_pixels()}
 
 static func _settle(app: Control) -> void:
-	for i in 5:
-		await app.get_tree().process_frame
+	for i in range(8): await app.get_tree().process_frame

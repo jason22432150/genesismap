@@ -148,6 +148,10 @@ var _camera_detail_hint: Variant = null
 var _motion_started_usec := 0
 var _motion_piece_elapsed := 0.0
 
+func refresh_badge_typography() -> void:
+	_resident_ai_widths.clear()
+	if is_instance_valid(_screen_selection): _screen_selection.queue_redraw()
+
 func _ready() -> void:
 	set_process(false)
 	clip_contents = true

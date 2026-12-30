@@ -107,7 +107,9 @@ func _run() -> void:
 		app.control_window.detach()
 		await settle()
 		check(app.control_window.detached,"native detach")
-		app.control_window.size=Vector2i(1120,900)
+		# With a fixed canvas, a 900px high secondary window can display the
+		# complete summary naturally. Deliberately use a short wide window.
+		app.control_window.size=Vector2i(1120,500)
 		await settle()
 		await verify("detached wide")
 		var header_scroll: ScrollContainer=journal.summary.get_parent()

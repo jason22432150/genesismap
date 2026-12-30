@@ -77,7 +77,7 @@ func _run() -> void:
 	if issue.is_empty():
 		issue = await _measure_windowed("window-1366", Vector2i(1366, 768))
 	if issue.is_empty():
-		# A large but unmaximized window must not trigger managed-mode density.
+		# A large, unmaximized window must expose more logical space.
 		var screen := DisplayServer.screen_get_size(root.current_screen)
 		var large := Vector2i(mini(screen.x - 100, 1800), mini(screen.y - 100, 970))
 		issue = await _measure_windowed("large-window", large)
@@ -100,22 +100,10 @@ func _run() -> void:
 	quit()
 
 func _check_backing_scale_policy() -> bool:
-	var law = load("res://display_density.gd")
-	if law == null:
+	# Fixed native-pixel canvas is independent of monitor backing scale.
+	if root.content_scale_mode!=Window.CONTENT_SCALE_MODE_DISABLED or root.get_stretch_transform().get_scale().distance_to(Vector2.ONE)>0.01:
 		return false
-	var design := root.content_scale_size
-	var pixels := Vector2i(1920, 1080)
-	var unscaled := minf(float(pixels.x) / design.x, float(pixels.y) / design.y)
-	var standard: float = law.factor_for(Window.MODE_MAXIMIZED, pixels, design, 1.0, 1.0)
-	var native_125: float = law.factor_for(Window.MODE_MAXIMIZED, pixels, design, 1.0, 1.25)
-	var native_150: float = law.factor_for(Window.MODE_MAXIMIZED, pixels, design, 1.0, 1.5)
-	var ordinary: float = law.factor_for(Window.MODE_WINDOWED, pixels, design, 1.2, 1.5)
-	var small_mode: float = law.factor_for(Window.MODE_FULLSCREEN, Vector2i(800, 600), design, 1.0, 1.0)
-	if not (is_equal_approx(ordinary, 1.2) and is_equal_approx(small_mode, 1.0) \
-			and 0.85 <= standard * unscaled and standard * unscaled <= 0.95 \
-			and standard < native_125 and native_125 < native_150 and native_150 <= 1.0):
-		return false
-	print("GENESIS_DENSITY_BACKING_SCALE_OK %.3f %.3f %.3f" % [standard, native_125, native_150])
+	print("GENESIS_DENSITY_BACKING_SCALE_OK fixed-native-pixels")
 	return true
 
 func _set_mode(mode: Window.Mode) -> bool:
@@ -139,16 +127,16 @@ func _measure_windowed(phase: String, dimensions: Vector2i) -> String:
 	if DisplayServer.window_get_mode(root.get_window_id()) != Window.MODE_WINDOWED \
 			or DisplayServer.window_get_size(root.get_window_id()) != dimensions:
 		return phase + ": window geometry did not settle"
-	if not is_equal_approx(root.content_scale_factor, _initial_factor):
-		return phase + ": automatic density changed a normal window"
+	if not is_equal_approx(root.content_scale_factor, _initial_factor) or (_candidate and root.get_stretch_transform().get_scale().distance_to(Vector2.ONE)>0.01):
+		return phase + ": resizing changed native UI scale"
 	return await _measure(phase)
 
 func _measure_managed(phase: String, mode: Window.Mode) -> String:
 	if not await _set_mode(mode):
 		return phase + ": expected actual window mode was not applied"
 	await _settle()
-	if _candidate and root.content_scale_factor >= _initial_factor - 0.01:
-		return phase + ": large window manager presentation retained the original oversized HUD"
+	if _candidate and root.get_stretch_transform().get_scale().distance_to(Vector2.ONE)>0.01:
+		return phase + ": window manager presentation scaled the canvas"
 	return await _measure(phase)
 
 func _settle() -> void:
