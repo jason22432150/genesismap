@@ -235,6 +235,7 @@ def main():
             "GENESIS_BATTLE_REAL_MODELS_OK",
         ))
         assert_process(["--headless", "--script", str(ROOT / "tools" / "layout_probe.gd")], "GENESIS_HUD_LAYOUT_STABILITY_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_center_probe.gd")], "GENESIS_SETTINGS_CENTER_OK")
         exercise_wizard(engine, CLIENT)
         run_resident_ai_activity_probe(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",

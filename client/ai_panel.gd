@@ -54,7 +54,7 @@ func setup(owner_app: Control) -> void:
 	add_child(scope)
 	config_toggle = CheckButton.new()
 	config_toggle.name = "AIToggle"
-	config_toggle.text = app._tr("AI 設定（上帝模式）", "AI settings (God mode)")
+	config_toggle.text = app._tr("進階 AI 連線與代理設定（上帝模式）", "Advanced AI connections and agents (God mode)")
 	config_toggle.toggled.connect(_show_config)
 	add_child(config_toggle)
 	settings_box = VBoxContainer.new()

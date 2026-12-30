@@ -13,6 +13,8 @@
 
 ## 快速開始
 
+上方「設定」或左側「更多」會開啟獨立設定中心（一般、顯示、操作、世界、AI 模型、存檔、進階、教學）。地圖不被內容寬度推動，模擬繼續原本的執行／暫停狀態；離開用「返回遊戲」或 Esc。AI 四步嚮導由上方直接開啟，或於設定中心的 AI 模型頁開始。手動連線／憑證與預算仍在進階 AI 設定；離開設定會清掉未儲存 API Key，不變更已儲存金鑰。MCP 配對移至「設定 → 進階」。世界替換或載入須經真人明確確認。
+
 ### 使用「開始 AI 世界」四步嚮導
 
 1. 選擇雙谷糧約（16 位居民／2 位議會代理）或文明紀事（36 位居民／6 位議會與人物代理）。
@@ -177,11 +179,11 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 
 以下是文明分支本版逐項審閱的穩定 ID；工具會重新查詢目前畫面並檢查可見、可編輯狀態。未列入的新控制項預設拒絕，僅以類型與未審閱個數列出，不回傳文字內容。
 
-四步 AI 世界嚮導另有明確的人員限定 ID：`StartAIWorld`、`WizardScenario`、`WizardAlias`、`WizardAddress`、`WizardRequiresKey`、`WizardTailnet`、`WizardLlama`、`WizardKey`、`WizardProbe`、`WizardCatalog`、`WizardModel`、`WizardSaveProfile`、`WizardRole0` 至 `WizardRole5`、`WizardBudget`、`WizardCancel`、`WizardBack`、`WizardNext`、`WizardFinish`。這些控制不透過 MCP 讀取、執行或截圖；動態角色 ID 僅在對應頁面建立，仍保留固定分類。原有進階設定 ID 與權限不變。
+四步 AI 世界嚮導另有明確的人員限定 ID：`StartAIWorld`、`WizardScenario`、`WizardAlias`、`WizardAddress`、`WizardRequiresKey`、`WizardTailnet`、`WizardLlama`、`WizardKey`、`WizardProbe`、`WizardCatalog`、`WizardModel`、`WizardSaveProfile`、`WizardRole0` 至 `WizardRole5`、`WizardBudget`、`WizardCancel`、`WizardBack`、`WizardNext`、`WizardFinish`。這些控制不透過 MCP 讀取、執行或截圖；動態角色 ID 僅在對應頁面建立，仍保留固定分類。原有進階設定 ID 與權限不變。設定中心安全頁籤可透過既有 More 按鈕或新增 SettingsGeneral、SettingsDisplay、SettingsControls、SettingsAdvanced、SettingsCenterClose 導覽；SettingsStartWizard、SettingsCancelAction、SettingsConfirmAction 只允許人工操作。
 
-### BUTTONS (78)
+### BUTTONS (83)
 
-`Settings`, `TabObserve`, `TabMap`, `TabResidents`, `TabBuild`, `TabTribes`, `TabMore`, `TribeEconomy`, `TribeDiplomacy`, `MoreWorld`, `MoreSave`, `MoreAI`, `MoreHelp`, `RunPause`, `Step`, `FullMap`, `DetailMap`, `FitDetail`, `Rotate`, `ZoomIn`, `ZoomOut`, `PanLeft`, `PanRight`, `PanUp`, `PanDown`, `CloseSelectionCard`, `FocusObject`, `SelectionCardDetails`, `ChronicleToggle`, `CloseChronicle`, `ChronicleHistory`, `ChroniclePeople`, `ChronicleNations`, `ChronicleBattle`, `ChronicleSetup`, `ChronicleFollow`, `ChronicleBattleFocus`, `CivilizationSetup`, `ApplySelection`, `ClearSelection`, `Undo`, `Redo`, `Spawn`, `Generate`, `ActivateEcology`, `EcologyDemo`, `ResidentialDemo`, `SurvivalDemo`, `TribalDemo`, `PlayableDemo`, `StartCivilization`, `StartValley`, `LocateTribe`, `FoundTribe`, `SendTribeOrder`, `Pact`, `DeclareWar`, `Betray`, `Peace`, `Save`, `Load`, `Previous`, `AutoLoad`, `AutoPrevious`, `BeginnerTutorial`, `TutorialStart`, `TutorialLocate`, `TutorialPlaceFood`, `TutorialStep`, `TutorialObserve`, `TutorialFinish`, `TutorialRestart`, `TutorialSkip`, `Language`, `DisplayResolutionReset`, `AIProfileSave`, `AIAssign`, `AITrigger`
+`Settings`, `SettingsCenterClose`, `SettingsGeneral`, `SettingsDisplay`, `SettingsControls`, `SettingsAdvanced`, `TabObserve`, `TabMap`, `TabResidents`, `TabBuild`, `TabTribes`, `TabMore`, `TribeEconomy`, `TribeDiplomacy`, `MoreWorld`, `MoreSave`, `MoreAI`, `MoreHelp`, `RunPause`, `Step`, `FullMap`, `DetailMap`, `FitDetail`, `Rotate`, `ZoomIn`, `ZoomOut`, `PanLeft`, `PanRight`, `PanUp`, `PanDown`, `CloseSelectionCard`, `FocusObject`, `SelectionCardDetails`, `ChronicleToggle`, `CloseChronicle`, `ChronicleHistory`, `ChroniclePeople`, `ChronicleNations`, `ChronicleBattle`, `ChronicleSetup`, `ChronicleFollow`, `ChronicleBattleFocus`, `CivilizationSetup`, `ApplySelection`, `ClearSelection`, `Undo`, `Redo`, `Spawn`, `Generate`, `ActivateEcology`, `EcologyDemo`, `ResidentialDemo`, `SurvivalDemo`, `TribalDemo`, `PlayableDemo`, `StartCivilization`, `StartValley`, `LocateTribe`, `FoundTribe`, `SendTribeOrder`, `Pact`, `DeclareWar`, `Betray`, `Peace`, `Save`, `Load`, `Previous`, `AutoLoad`, `AutoPrevious`, `BeginnerTutorial`, `TutorialStart`, `TutorialLocate`, `TutorialPlaceFood`, `TutorialStep`, `TutorialObserve`, `TutorialFinish`, `TutorialRestart`, `TutorialSkip`, `Language`, `DisplayResolutionReset`, `AIProfileSave`, `AIAssign`, `AITrigger`
 
 ### OPTIONS (32)
 

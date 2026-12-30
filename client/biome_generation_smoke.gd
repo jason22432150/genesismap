@@ -74,12 +74,11 @@ static func _generate(app: Control, scroll: ScrollContainer, seed: String, dimen
 	# settle, then scroll the button's center into the actual clipped viewport.
 	await app.get_tree().process_frame
 	await app.get_tree().process_frame
-	var pane := scroll.get_global_rect()
-	var delta := button.get_global_rect().get_center().y - pane.get_center().y
-	scroll.scroll_vertical += roundi(delta)
+	var active_scroll: ScrollContainer=app.settings_center.content_scroll if app.settings_center.visible else scroll
+	active_scroll.ensure_control_visible(button)
 	await app.get_tree().process_frame
 	await app.get_tree().process_frame
-	if not scroll.get_global_rect().has_point(button.get_global_rect().get_center()):
+	if not active_scroll.get_global_rect().has_point(button.get_global_rect().get_center()):
 		return PackedByteArray()
 	if not await InputProbe._press(app, "Generate"):
 		return PackedByteArray()

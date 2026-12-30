@@ -92,7 +92,7 @@ func _exit_tree() -> void:
 	_stop()
 
 func _protected_ui() -> bool:
-	return (is_instance_valid(app.ai_world_wizard) and app.ai_world_wizard.visible) or not pending.is_empty() or app.active_section=="settings" or app.ai_panel.settings_box.is_visible_in_tree() or not app.ai_panel.credential.text.is_empty()
+	return (is_instance_valid(app.settings_center) and app.settings_center.visible) or (is_instance_valid(app.ai_world_wizard) and app.ai_world_wizard.visible) or not pending.is_empty() or app.active_section=="settings" or app.ai_panel.settings_box.is_visible_in_tree() or not app.ai_panel.credential.text.is_empty()
 
 func _process(_dt: float) -> void:
 	if listener == null: return
@@ -173,6 +173,8 @@ func _request(o: Variant) -> Dictionary:
 	reg.lookup()
 	var mutate := t in ["set","invoke","map","backup"]
 	if mutate and is_instance_valid(app.ai_world_wizard) and app.ai_world_wizard.visible: return reg.failure("Human-only AI world setup in progress")
+	if mutate and is_instance_valid(app.settings_center) and app.settings_center.visible and app.settings_center.confirm_box.visible:
+		return reg.failure("Human settings confirmation in progress")
 	if mutate and not pending.is_empty(): return reg.failure("Await the pending in-game decision")
 	if mutate:
 		var preflight: Dictionary = reg.run(t,a,true)

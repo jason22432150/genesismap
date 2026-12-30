@@ -33,12 +33,22 @@ static func _drag(app: Control, begin: Vector2, end: Vector2, button: MouseButto
 
 static func _press(app: Control, id: String) -> bool:
 	var control: Control = app.find_child(id, true, false)
+	if is_instance_valid(app.settings_center) and app.settings_center.visible and control != null and not app.settings_center.is_ancestor_of(control):
+		await _press(app,"SettingsCenterClose")
+		control=app.find_child(id,true,false)
 	if control == null or not control.is_visible_in_tree():
 		return false
+	var ancestor:=control.get_parent()
+	while ancestor!=null:
+		if ancestor is ScrollContainer: ancestor.ensure_control_visible(control)
+		ancestor=ancestor.get_parent()
+	await app.get_tree().process_frame
 	await app.get_tree().process_frame
 	_click(app, control.get_global_transform_with_canvas() * (control.size / 2.0))
 	await app.get_tree().process_frame
 	await app.get_tree().process_frame
+	if is_instance_valid(app.settings_center) and app.settings_center.visible and app.settings_center.confirm_box.visible and id not in ["SettingsConfirmAction","SettingsCancelAction"]:
+		return await _press(app,"SettingsConfirmAction")
 	return true
 
 static func exercise(app: Control) -> String:

@@ -19,19 +19,8 @@ static func _click(app: Control, coordinate: Vector2, double_click := false) -> 
 	_button_event(app, coordinate, MOUSE_BUTTON_LEFT, false)
 
 static func _press(app: Control, id: String) -> void:
-	await UI._open_for(app, id)
-	var button: Control = app.find_child(id, true, false)
-	if button == null or not button.is_visible_in_tree():
-		return
-	var ancestor := button.get_parent()
-	while ancestor != null:
-		if ancestor is ScrollContainer:
-			ancestor.ensure_control_visible(button)
-			break
-		ancestor = ancestor.get_parent()
-	await app.get_tree().process_frame
-	_click(app, button.get_global_transform_with_canvas() * (button.size / 2.0))
-	await app.get_tree().process_frame
+	await UI._open_for(app,id)
+	await UI._press_visible(app,id)
 
 static func exercise(app: Control) -> String:
 	if app.full_map or app.overview.visible or not app.world_atlas.visible:
