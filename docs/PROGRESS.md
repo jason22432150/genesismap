@@ -269,3 +269,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - TDD 舊版實際場景缺少獨立手札控制而失敗；首次整合 smoke 捕捉大字偏好時只顯示 4–5 列，以及英文長 alias 的暫停原因裁切。已合併跟隨／最新為同一篩選列、移除重複欄位且未縮小字體，長 alias 前優先顯示暫停原因與請求用量，完整文字留 tooltip。
 - 最終隔離驗證：Rust workspace 169 pass、5 既有 ignored、fmt 與 Clippy -D warnings rc0；完整 Godot smoke rc0、50 個成功標記及一筆顯示 metric，0 SCRIPT ERROR；1920×1080、1120×720 兩種閱讀模式一般字級 8 筆完整列、大字級 7 筆，720 窄畫布 12 筆。真實 12 季、下一季淘汰舊紀錄、捲動跟隨、篩選、展開、長 alias 繁中／英文字寬與攝影機幾何均通過。雙模型 synthetic fixture 測模型／原生離線／真實援助結果。實際 MCP E2E 200 IDs（新增 10 個安全導覽、12 個人工明細位置）；獨立審查及 probe GO、rc0。
 - Mac 原生 Apple M2 Max OpenGL/Metal Compatibility 自身 viewport 1920×1080 PNG：獨立遊戲 721 Tick、12 季（6 筆模型原生結果）、12 次 synthetic localhost 請求。截圖非示意或人工照片合成；只使用隔離世界和合成模型，不讀使用者的真實存檔、不送付費請求。尚未提交、推送、合併、Windows/Linux GitHub CI 或正式打包。
+
+### P07-T14-R02 — 打包清單驗證（Foundation #4 修訂）
+
+- Foundation #4 Attempt 1 / Run 52740171614 / HEAD `32fe17f`：Windows、Linux 都通過 Rust、Clippy、實際 Godot entry（含不限次數及觀察手札），其後兩平台在 `test_preview_zip.py` 因硬編碼舊 `PROTECTED (6)` 拒絕新文件的 46 human-only/200 IDs；兩平台 job 終態失敗，未驗收後續封裝，不標記成功。
+- 修正僅在文件逐項列出 46 個人工控制與打包測試。檢查實際複製入預覽的 Godot 原生 registry、MCP 程式、完整 AI guide 位元組與來源一致；由原生宣告、文件獨立解析六個分類、數字、ID 集合及唯一性，且獨立保護既有 46 個人員限定 ID、禁止穩定 ID 縮水。測試負向驗證漏列、來源與文件同時把人工不限授權改為可呼叫都必須失敗。未調整原生 registry、遊戲、授權、原有打包／實際 MCP E2E。
+- 本機在原 R01 的三項打包測試重現一項失敗（rc1），R02 四項打包測試與一項 MCP stdio 測試通過（rc0）。精確新提交的 Windows/Linux CI 待驗證。

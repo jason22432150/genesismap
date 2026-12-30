@@ -1,5 +1,6 @@
 """Packaging regressions for archive bytes and runtime payload dependencies."""
 import os
+import re
 import tempfile
 import unittest
 import zipfile
@@ -37,17 +38,89 @@ class PreviewArchiveTests(unittest.TestCase):
             for name, data in runtime.items():
                 self.assertEqual((game / name).read_bytes(), data)
 
+    def assert_inventory_matches_registry(self, registry, guide):
+        # Parse independent artifacts: the shipped Godot registry declarations
+        # and the operator guide's explicit categorized inventory. Count text
+        # alone cannot prove a missing/reclassified control is still protected.
+        categories = {"BUTTONS", "OPTIONS", "NUMBERS", "TOGGLES", "FIELDS", "PROTECTED"}
+        names = "|".join(sorted(categories))
+        native_rows = re.findall(rf'^const ({names}) := "([^"]+)"$', registry, re.M)
+        guide_rows = re.findall(
+            rf"^### ({names}) \((\d+)\)\n\n([^\n]+)$", guide, re.M
+        )
+        self.assertEqual(len(native_rows), len(categories))
+        self.assertEqual(len(guide_rows), len(categories))
+        native = {name: ids.split() for name, ids in native_rows}
+        documented = {
+            name: (int(count), re.findall(r"`([A-Za-z0-9_]+)`", ids))
+            for name, count, ids in guide_rows
+        }
+        self.assertEqual(set(native), categories)
+        self.assertEqual(set(documented), categories)
+        seen = set()
+        for name, native_ids in native.items():
+            count, documented_ids = documented[name]
+            self.assertEqual(len(native_ids), len(set(native_ids)), f"duplicate native {name} ID")
+            self.assertFalse(seen.intersection(native_ids), f"cross-category native {name} ID")
+            seen.update(native_ids)
+            self.assertEqual(len(documented_ids), len(set(documented_ids)), f"duplicate documented {name} ID")
+            self.assertEqual(count, len(native_ids), f"stale {name} count")
+            self.assertEqual(set(documented_ids), set(native_ids), f"incomplete or misclassified {name} IDs")
+        # Independent security floor: coordinated edits to source and guide
+        # must not silently convert any existing human-only operation to an
+        # executable MCP control. Future legitimate additions are permitted.
+        required_human = {
+            "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
+            "DebugMcpToggle", "DebugMcpPair", "AIUnlimitedLocal", "WizardUnlimitedLocal",
+            "StartAIWorld", "WizardCancel", "WizardBack", "WizardNext", "WizardFinish",
+            "WizardScenario", "WizardAlias", "WizardAddress", "WizardRequiresKey",
+            "WizardTailnet", "WizardLlama", "WizardKey", "WizardProbe", "WizardCatalog",
+            "WizardModel", "WizardSaveProfile", "WizardBudget", "SettingsStartWizard",
+            "SettingsCancelAction", "SettingsConfirmAction",
+            *(f"WizardRole{i}" for i in range(6)),
+            *(f"ValleyJournalRow{i}" for i in range(12)),
+        }
+        self.assertTrue(required_human.issubset(native["PROTECTED"]), "human-only safety floor changed")
+        self.assertGreaterEqual(len(seen), 200, "stable inventory lost existing controls")
+
     def test_packs_consolidated_ai_guide_and_complete_mcp_inventory(self):
-        from package_preview import copy_mcp_payload
+        from package_preview import ROOT, copy_mcp_payload
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+            game = root / "game"
+            copy_client_payload(game)
             copy_mcp_payload(root)
-            guide = (root / "mcp" / "AI-GUIDE.md").read_text(encoding="utf-8")
+            guide_file = root / "mcp" / "AI-GUIDE.md"
+            registry_file = game / "debug_mcp_controls.gd"
+            # Prove the archive payload contains the same bytes, not a stale
+            # source-only list or a guide from a different branch.
+            self.assertEqual(guide_file.read_bytes(), (ROOT / "docs" / "AI-GUIDE.md").read_bytes())
+            self.assertEqual(registry_file.read_bytes(), (ROOT / "client" / "debug_mcp_controls.gd").read_bytes())
+            guide = guide_file.read_text(encoding="utf-8")
+            registry = registry_file.read_text(encoding="utf-8")
             self.assertIn('name="debug-mcp"', guide)
             self.assertIn('name="debug-mcp-inventory"', guide)
             self.assertIn("GENESIS_MCP_PAIR", guide)
-            self.assertIn("PROTECTED (6)", guide)
-            self.assertTrue((root / "mcp" / "genesismap_mcp.py").is_file())
+            self.assert_inventory_matches_registry(registry, guide)
+            self.assertEqual((root / "mcp" / "genesismap_mcp.py").read_bytes(),
+                             (ROOT / "tools" / "genesismap_mcp.py").read_bytes())
+
+    def test_inventory_contract_rejects_missing_or_reclassified_ids(self):
+        from package_preview import ROOT
+        guide = (ROOT / "docs" / "AI-GUIDE.md").read_text(encoding="utf-8")
+        registry = (ROOT / "client" / "debug_mcp_controls.gd").read_text(encoding="utf-8")
+        # Omit a current ID while retaining the advertised count.
+        with self.assertRaises(AssertionError):
+            self.assert_inventory_matches_registry(registry, guide.replace("`ValleyJournalRow9`, ", "", 1))
+        # Source plus documentation agree, but a formerly human-only ID was
+        # promoted to an executable button. Independent security floor rejects.
+        changed_registry = registry.replace('const BUTTONS := "', 'const BUTTONS := "AIUnlimitedLocal ', 1)
+        changed_registry = changed_registry.replace(" AIUnlimitedLocal WizardUnlimitedLocal", " WizardUnlimitedLocal", 1)
+        changed_guide = guide.replace("### BUTTONS (93)\n\n", "### BUTTONS (94)\n\n`AIUnlimitedLocal`, ", 1)
+        changed_guide = changed_guide.replace("### PROTECTED (46)", "### PROTECTED (45)", 1)
+        changed_guide = changed_guide.replace("`AIUnlimitedLocal`, `WizardUnlimitedLocal`", "`WizardUnlimitedLocal`", 1)
+        with self.assertRaisesRegex(AssertionError, "human-only safety floor changed"):
+            self.assert_inventory_matches_registry(changed_registry, changed_guide)
 
     def test_timestamp_normalized_preserving_every_byte(self):
         with tempfile.TemporaryDirectory() as temp:

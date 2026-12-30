@@ -215,9 +215,9 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 
 ### PROTECTED (46)
 
-上述嚮導／設定中心 27 個人員限定 ID、12 個手札明細位置控制 `ValleyJournalRow0` 至 `ValleyJournalRow11`（顯示位置會隨最新紀錄或篩選變動，僅供人工操作），加上以下 7 個：
+`ValleyJournalRow0`, `ValleyJournalRow1`, `ValleyJournalRow2`, `ValleyJournalRow3`, `ValleyJournalRow4`, `ValleyJournalRow5`, `ValleyJournalRow6`, `ValleyJournalRow7`, `ValleyJournalRow8`, `ValleyJournalRow9`, `ValleyJournalRow10`, `ValleyJournalRow11`, `AIUnlimitedLocal`, `WizardUnlimitedLocal`, `AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`, `StartAIWorld`, `WizardCancel`, `WizardBack`, `WizardNext`, `WizardFinish`, `WizardScenario`, `WizardAlias`, `WizardAddress`, `WizardRequiresKey`, `WizardTailnet`, `WizardLlama`, `WizardKey`, `WizardProbe`, `WizardCatalog`, `WizardModel`, `WizardSaveProfile`, `WizardRole0`, `WizardRole1`, `WizardRole2`, `WizardRole3`, `WizardRole4`, `WizardRole5`, `WizardBudget`, `SettingsStartWizard`, `SettingsCancelAction`, `SettingsConfirmAction`
 
-`AIUnlimitedLocal`, `AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`
+上述嚮導、設定中心及手札明細位置皆為人員限定；手札明細位置會隨最新紀錄或篩選變動，僅供人工操作。
 
 PROTECTED 僅能在遊戲內手動操作。3D／2D 地圖互動以 map 工具及 Pan、Zoom、Rotate、FullMap、FitDetail 對應，不合成滑鼠事件；右鍵角色生成也用 map spawn。物件操作保持原有遊戲規則。系統視窗、剪貼簿內容、憑證與未審閱擴充不屬於遊戲查修控制。
 
