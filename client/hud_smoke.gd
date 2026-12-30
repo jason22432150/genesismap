@@ -71,9 +71,23 @@ static func _press(app: Control, id: String) -> bool:
 	while parent != null:
 		if parent is ScrollContainer:
 			var pane := parent as ScrollContainer
-			if not _canvas_rect(pane).has_point(_canvas_rect(node).get_center()):
-				var delta := _canvas_rect(node).get_center().y - _canvas_rect(pane).get_center().y
-				pane.scroll_vertical += roundi(delta)
+			# Scrollbar rails are not clickable content. Scroll both axes
+			# until an actual control point lies inside the available clip.
+			var area := _canvas_rect(pane)
+			var horizontal := pane.get_h_scroll_bar()
+			var vertical := pane.get_v_scroll_bar()
+			if horizontal.visible:
+				area.size.y -= _canvas_rect(horizontal).size.y
+			if vertical.visible:
+				area.size.x -= _canvas_rect(vertical).size.x
+			var target := _canvas_rect(node).get_center()
+			var delta := target-area.get_center()
+			var scale := pane.get_global_transform_with_canvas().get_scale().abs()
+			if not area.grow(-2.0).has_point(target):
+				if target.x < area.position.x+2 or target.x > area.end.x-2:
+					pane.scroll_horizontal += roundi(delta.x/maxf(scale.x,0.01))
+				if target.y < area.position.y+2 or target.y > area.end.y-2:
+					pane.scroll_vertical += roundi(delta.y/maxf(scale.y,0.01))
 				await _settle(app)
 		parent = parent.get_parent()
 	var point := _canvas_rect(node).get_center()

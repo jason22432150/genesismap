@@ -52,7 +52,10 @@ func setup(owner: Control) -> void:
 		bar.add_child(b)
 		tabs[key] = b
 	scroll = ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	# Content minima must not leak out into the map split.
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	scroll.follow_focus = true
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_child(scroll)
 	var stack: VBoxContainer = app._column(scroll)
@@ -138,6 +141,7 @@ func show_tab(key: String) -> void:
 	for k in panes:
 		panes[k].visible = k == key
 		Shell.style_button(tabs[k], "selected" if k == key else "plain")
+	scroll.scroll_horizontal = 0
 	scroll.scroll_vertical = 0
 	render()
 

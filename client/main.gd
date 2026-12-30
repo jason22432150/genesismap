@@ -364,7 +364,12 @@ func _make_layout() -> void:
 	hud_scroll = ScrollContainer.new()
 	hud_scroll.name = "ToolScroll"
 	hud_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	hud_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	# Drawers may contain arbitrarily wide text/controls. Neither their
+	# intrinsic minimum width nor scrollbar visibility may resize the map.
+	# Reserve both rails: AUTO can hide a 1–10px horizontal overflow when
+	# the always-reserved vertical rail reduces the actual content width.
+	hud_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	hud_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
 	hud_scroll.follow_focus = true
 	side_stack.add_child(hud_scroll)
 	sidebar = _column(hud_scroll)
@@ -378,8 +383,12 @@ func _make_layout() -> void:
 	var map_toolbar := PanelContainer.new()
 	map_toolbar.add_theme_stylebox_override("panel", HudShell.panel_style("toolbar"))
 	stage.add_child(map_toolbar)
-	var header_row := _row(map_toolbar)
-	header_row.add_theme_constant_override("separation", 8)
+	# The map toolbar wraps rather than pushing the right dock beyond the
+	# window on narrow canvases with English/large-text controls.
+	var header_row := HFlowContainer.new()
+	header_row.add_theme_constant_override("h_separation", 8)
+	header_row.add_theme_constant_override("v_separation", 4)
+	map_toolbar.add_child(header_row)
 	full_map_button = _button("", _show_2d_map, "FullMap")
 	detail_map_button = _button("", _open_map_detail, "DetailMap")
 	fit_detail_button = _button("", _show_full_map, "FitDetail")
@@ -1137,6 +1146,7 @@ func _show_more_tab(key: String) -> void:
 		return
 	active_more = key
 	_select_drawer(more_tabs, more_buttons, key)
+	hud_scroll.scroll_horizontal = 0
 	hud_scroll.scroll_vertical = 0
 
 func _show_tribe_tab(key: String) -> void:
@@ -1144,6 +1154,7 @@ func _show_tribe_tab(key: String) -> void:
 		return
 	active_tribe = key
 	_select_drawer(tribe_tabs, tribe_buttons, key)
+	hud_scroll.scroll_horizontal = 0
 	hud_scroll.scroll_vertical = 0
 
 func _on_hud_navigation(key: String) -> void:
@@ -1166,6 +1177,7 @@ func _show_hud_section(key: String) -> void:
 	if tribes_panel.get_parent() != tribe_home:
 		tribes_panel.reparent(tribe_home, false)
 	tribes_panel.set_build_panel(key == "build")
+	hud_scroll.scroll_horizontal = 0
 	hud_scroll.scroll_vertical = 0
 	_sync_welcome_dock()
 
