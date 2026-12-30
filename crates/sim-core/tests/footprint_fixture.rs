@@ -18,7 +18,11 @@ fn at(x: u32, y: u32, operation: EditOperation) -> MapEdit {
 }
 
 fn world() -> Simulation {
-    let mut sim = Simulation::with_dimensions(17, 20, 18).unwrap();
+    world_with_generation(genesis_core::TerrainGeneration::default())
+}
+
+fn world_with_generation(generation: genesis_core::TerrainGeneration) -> Simulation {
+    let mut sim = Simulation::with_terrain_generation(17, 20, 18, generation).unwrap();
     sim.edit(rect(
         0,
         0,
@@ -333,7 +337,7 @@ fn revalidates_at_tick_and_rejects_malformed_placements_on_restore() {
 
 #[test]
 fn v7_compact_buildings_keep_original_home_and_reject_new_actions() {
-    let mut sim = world();
+    let mut sim = world_with_generation(genesis_core::TerrainGeneration::CoherentBiomesV2);
     assert_eq!(
         command(
             &mut sim,

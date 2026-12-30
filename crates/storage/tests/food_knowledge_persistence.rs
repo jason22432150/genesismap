@@ -4,7 +4,13 @@ use serde_json::{json, Value};
 use tempfile::tempdir;
 
 fn v13_payload() -> Value {
-    let mut sim = Simulation::with_dimensions(42, 32, 32).unwrap();
+    let mut sim = Simulation::with_terrain_generation(
+        42,
+        32,
+        32,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
     sim.queue(Command::Spawn {
         species: Species::Human,
     })
@@ -29,7 +35,7 @@ fn legacy_v13_load_preserves_bytes_then_canonically_saves_as_current() {
     assert_eq!(decoded.version, 13);
     let actual = Simulation::restore(decoded).unwrap().snapshot();
     assert_eq!(actual.version, SNAPSHOT_VERSION);
-    assert_eq!(SNAPSHOT_VERSION, 15);
+    assert_eq!(SNAPSHOT_VERSION, 16);
     assert_eq!(std::fs::read(&path).unwrap(), prior);
     assert_eq!(load(&path, Slot::Current).unwrap(), old);
     let current = serde_json::to_string(&actual).unwrap();

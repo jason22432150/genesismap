@@ -53,11 +53,14 @@ static func exercise(app: Control) -> String:
 	if app.full_map or app.world_atlas.zoom > 9.01 or app.world_atlas.center != Vector2(HOME):
 		return "object close-up did not enter and focus 3D"
 	var layer: Layer = app.world_atlas.object_layer
+	# Native fixture painted elevation 4. V3 scales 0.48 per level;
+	# retain independent exact surface offsets for either generation.
+	var expected_surface := 2.22 if world.terrain_generation_code() == 2 else 0.82
 	if layer.site_state(HOME).get("all_kinds", []) != ["camp"] or layer.site_state(CAMP).get("all_kinds", []) != ["camp"]:
 		return "initial camp mesh does not match map"
 	for spec: Array in [[FOOD, "food"], [WOOD, "wood"], [STONE, "stone"], [DEPLETED, "wood"]]:
 		var state: Dictionary = layer.deposit_state(spec[0])
-		if state.get("kind") != spec[1] or not bool(state.get("detail")) or not is_equal_approx(float(state.position.y), 0.82):
+		if state.get("kind") != spec[1] or not bool(state.get("detail")) or not is_equal_approx(float(state.position.y), expected_surface):
 			return "deposit type, height, or inspection: %s" % [spec]
 	var rest_snapshot: String = world.snapshot_json()
 	var stationary_uploads: Dictionary = layer.render_diagnostics()
@@ -108,7 +111,7 @@ static func exercise(app: Control) -> String:
 	# Godot's dummy renderer does not expose reliable MultiMesh transform
 	# readback. Compare the exact position sent to either render backend.
 	var focus_ring: Vector3 = resident.get("focus_ring_position", Vector3.ZERO)
-	if focus_ring.y <= home_bounds.end.y or absf(float(resident.position.y) - 0.82) > 0.0001 \
+	if focus_ring.y <= home_bounds.end.y or absf(float(resident.position.y) - expected_surface) > 0.0001 \
 			or not bool(resident.detail) or world.snapshot_json() != follow_snapshot:
 		return "legacy resident marker and ground mismatch: ring %s, roof %.3f, resident %s" % [focus_ring, home_bounds.end.y, str(resident)]
 	app.follow_id = 0
@@ -118,7 +121,7 @@ static func exercise(app: Control) -> String:
 		return "renderer lost the actual separate foundation"
 	var modern_bounds: AABB = modern.bounds
 	if modern_bounds.size.x < 1.85 or modern_bounds.size.x > 2.0 or modern_bounds.size.z < 1.85 or modern_bounds.size.z > 2.0 \
-			or modern_bounds.size.y < 2.20 or absf(modern_bounds.position.y - 0.82) > 0.0001:
+			or modern_bounds.size.y < 2.20 or absf(modern_bounds.position.y - expected_surface) > 0.0001:
 		return "a genuine 2×2 structure did not fill its native space or stand at the expected elevation: " + str(modern_bounds)
 	await UI._mode(app, 0)
 	UI._click(app, HOME)

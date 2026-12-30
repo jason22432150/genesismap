@@ -120,7 +120,13 @@ fn coherent_biomes_join_neighbors_into_much_larger_components() {
             TerrainGeneration::LegacyPatchesV1,
         )
         .unwrap();
-        let new = Simulation::with_dimensions(seed, width, height).unwrap();
+        let new = Simulation::with_terrain_generation(
+            seed,
+            width,
+            height,
+            genesis_core::TerrainGeneration::CoherentBiomesV2,
+        )
+        .unwrap();
         let old = metrics(&raster(&old), width as usize, height as usize);
         let grid = raster(&new);
         let new_stats = metrics(&grid, width as usize, height as usize);
@@ -160,9 +166,27 @@ fn coherent_biomes_join_neighbors_into_much_larger_components() {
 
 #[test]
 fn coherent_generation_is_seeded_at_chunk_boundaries_and_largest_map_stays_lazy() {
-    let a = Simulation::with_dimensions(42, 93, 68).unwrap();
-    let same = Simulation::with_dimensions(42, 93, 68).unwrap();
-    let different = Simulation::with_dimensions(44, 93, 68).unwrap();
+    let a = Simulation::with_terrain_generation(
+        42,
+        93,
+        68,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
+    let same = Simulation::with_terrain_generation(
+        42,
+        93,
+        68,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
+    let different = Simulation::with_terrain_generation(
+        44,
+        93,
+        68,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
     assert_eq!(raster(&a), raster(&same));
     assert_ne!(raster(&a), raster(&different));
     for point @ (x, y) in [(31, 31), (32, 31), (63, 63), (64, 64), (92, 67)] {
@@ -173,7 +197,13 @@ fn coherent_generation_is_seeded_at_chunk_boundaries_and_largest_map_stays_lazy(
         let i = ((y % CHUNK_SIDE) * span + x % CHUNK_SIDE) as usize;
         assert_eq!(Some(chunk[i]), a.tile_at(x, y), "{point:?}");
     }
-    let large = Simulation::with_dimensions(42, 4096, 4096).unwrap();
+    let large = Simulation::with_terrain_generation(
+        42,
+        4096,
+        4096,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
     assert_eq!(large.tile_chunk(127, 127).len(), 1024);
     assert!(large.tile_chunk(128, 127).is_empty());
     let snapshot = large.snapshot();
@@ -254,7 +284,7 @@ fn current_generation_roundtrips_and_unknown_kinds_fail_closed() {
     let current = new.snapshot();
     assert_eq!(
         current.terrain_generation,
-        TerrainGeneration::CoherentBiomesV2
+        TerrainGeneration::NaturalReliefV3
     );
     let mut bytes = serde_json::to_value(current).unwrap();
     let reopened =

@@ -6,8 +6,9 @@ use ai_runtime::AiRuntime;
 use genesis_core::{
     Building, Capability, Command, Commodity, Deposit, DiplomaticAction, DiplomaticKind,
     EcologyKind, EcologyStage, EcologyView, EditArea, EditOperation, EditOutcome, Event, MapEdit,
-    NationPolicy, Rect, Resource, Role, Simulation, Snapshot, Species, Terrain, Tile, TribeAction,
-    CHUNK_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT, MAX_ELEVATION, MIN_ELEVATION,
+    NationPolicy, Rect, Resource, Role, Simulation, Snapshot, Species, Terrain, TerrainGeneration,
+    Tile, TribeAction, CHUNK_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT, MAX_ELEVATION,
+    MIN_ELEVATION,
 };
 use genesis_storage::Slot;
 use godot::prelude::*;
@@ -317,7 +318,9 @@ fn survival_demo() -> Option<Simulation> {
 fn residential_demo() -> Option<Simulation> {
     const CAMP: (u32, u32) = (24, 24);
     const FOUNDERS: u16 = 48;
-    let mut sim = Simulation::with_ecology(197, 96, 96).ok()?;
+    let mut sim =
+        Simulation::with_ecology_generation(197, 96, 96, TerrainGeneration::CoherentBiomesV2)
+            .ok()?;
     let patch = EditArea::Rectangle(Rect {
         x0: 12,
         y0: 12,
@@ -772,6 +775,17 @@ impl GenesisWorld {
         true
     }
 
+    /// Stable render-only terrain generation identifier. Historical terrain
+    /// stays in the authoritative simulation; the client does not generate it.
+    #[func]
+    fn terrain_generation_code(&self) -> i64 {
+        match self.sim.terrain_generation() {
+            TerrainGeneration::LegacyPatchesV1 => 0,
+            TerrainGeneration::CoherentBiomesV2 => 1,
+            TerrainGeneration::NaturalReliefV3 => 2,
+        }
+    }
+
     #[func]
     fn ecology_enabled(&self) -> bool {
         self.sim.ecology_enabled()
@@ -791,7 +805,9 @@ impl GenesisWorld {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
-        let Ok(mut sim) = Simulation::with_ecology(24, 96, 96) else {
+        let Ok(mut sim) =
+            Simulation::with_ecology_generation(24, 96, 96, TerrainGeneration::CoherentBiomesV2)
+        else {
             return false;
         };
         if sim

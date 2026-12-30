@@ -105,8 +105,15 @@ fn older_sqlite_generations_keep_implicit_camps_and_terrain_when_resaved() {
 }
 
 fn placed_world(width: u32, height: u32) -> Simulation {
+    placed_world_with_generation(width, height, genesis_core::TerrainGeneration::default())
+}
+fn placed_world_with_generation(
+    width: u32,
+    height: u32,
+    generation: genesis_core::TerrainGeneration,
+) -> Simulation {
     use genesis_core::{Building, Command, Commodity, TribeAction};
-    let mut sim = Simulation::with_dimensions(42, width, height).unwrap();
+    let mut sim = Simulation::with_terrain_generation(42, width, height, generation).unwrap();
     flatten(&mut sim);
     for (x, species) in [(9, Species::Human), (12, Species::Elf)] {
         put_deposit(&mut sim, x - 1, 9, Resource::Wood, 100);
@@ -230,7 +237,11 @@ fn impossible_or_overlapping_footprints_fail_through_store_without_harming_previ
     elevation["tribes"][0]["economy"]["placed"][0]["elevation"] = Value::from(20);
     let mut overlap = legal.clone();
     overlap["tribes"][1]["economy"]["placed"][0]["x"] = Value::from(10);
-    let mut legacy_injection = legal.clone();
+    let mut legacy_injection = serde_json::to_value(
+        placed_world_with_generation(64, 48, genesis_core::TerrainGeneration::CoherentBiomesV2)
+            .snapshot(),
+    )
+    .unwrap();
     legacy_injection["version"] = Value::from(7);
     for resident in legacy_injection["entities"].as_array_mut().unwrap() {
         resident.as_object_mut().unwrap().remove("food_knowledge");
@@ -331,7 +342,13 @@ fn report_footprint_snapshot_io_at_population_cap() {
 #[test]
 fn an_old_home_can_gain_an_anchored_building_without_moving_its_legacy_settlement() {
     use genesis_core::{Building, Command, TribeAction};
-    let mut original = Simulation::with_dimensions(42, 64, 48).unwrap();
+    let mut original = Simulation::with_terrain_generation(
+        42,
+        64,
+        48,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
     flatten(&mut original);
     spawn(&mut original, Species::Human, 3, 9, 9);
     original.step();
@@ -380,7 +397,8 @@ fn an_old_home_can_gain_an_anchored_building_without_moving_its_legacy_settlemen
 #[test]
 fn v14_warehouse_keeps_two_tiles_when_resaved_and_new_warehouse_uses_four() {
     use genesis_core::{Building, Command, TribeAction};
-    let original = placed_world(64, 48);
+    let original =
+        placed_world_with_generation(64, 48, genesis_core::TerrainGeneration::CoherentBiomesV2);
     let mut legacy = original.snapshot();
     legacy.version = 14;
     let placement = legacy.tribes[0]
@@ -420,7 +438,7 @@ fn v14_warehouse_keeps_two_tiles_when_resaved_and_new_warehouse_uses_four() {
         }
     }
     let snap = restored.snapshot();
-    assert_eq!(snap.version, 15);
+    assert_eq!(snap.version, 16);
     save(&path, &serde_json::to_string(&snap).unwrap()).unwrap();
     assert_eq!(load(&path, Slot::Previous).unwrap(), old);
     assert_eq!(open_sim(&path, Slot::Current).unwrap().snapshot(), snap);

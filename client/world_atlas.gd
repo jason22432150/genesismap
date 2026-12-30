@@ -14,6 +14,7 @@ const ResidentAIStatus = preload("res://resident_ai_status.gd")
 const ObjectLayer = preload("res://object_layer.gd")
 const EcologyView = preload("res://ecology_view.gd")
 const Footprints = preload("res://building_footprints.gd")
+const NaturalVisual = preload("res://natural_terrain_visual.gd")
 
 const BASE_GRID := 65
 const DETAIL_EDGE := 48
@@ -99,6 +100,9 @@ var _detail_revision := -1
 var _broad: MeshInstance3D
 var _drape: ShaderMaterial
 var _weather_tint := Color.WHITE
+var _natural_mode := false
+var _natural_marks: NaturalVisual
+var _aim_y := CAMERA_AIM_Y
 var _texture: ImageTexture
 var _tiles: MultiMesh
 var _lines: ImmediateMesh
@@ -141,6 +145,7 @@ var _ready_for_world := false
 var _camera_motion := CameraMotion.NONE
 var _motion_start_center := Vector2.ZERO
 var _motion_start_zoom := 0.0
+var _motion_start_aim := CAMERA_AIM_Y
 var _motion_goal_zoom := 0.0
 var _motion_cursor := Vector2.ZERO
 var _motion_anchor := Vector3.ZERO
@@ -189,17 +194,39 @@ render_mode unshaded, cull_disabled;
 uniform sampler2D terrain_image : source_color, filter_nearest, repeat_disable;
 uniform vec4 detail_bounds;
 uniform bool mask_detail = false;
+uniform bool natural_relief = false;
 uniform vec3 weather_tint = vec3(1.0);
 varying vec2 map_xz;
 varying float relief;
+varying float ground_height;
 void vertex() {
 	map_xz = VERTEX.xz;
+	ground_height = VERTEX.y;
 	relief = clamp(0.85 + 0.17 * dot(normalize(NORMAL), normalize(vec3(0.41, 0.86, 0.31))), 0.71, 1.0);
+	if (natural_relief) {
+		vec3 mountain_normal = normalize(vec3(NORMAL.x * 2.6, NORMAL.y, NORMAL.z * 2.6));
+		relief = clamp(0.53 + 0.66 * dot(mountain_normal, normalize(vec3(0.66, 0.68, 0.32))), 0.42, 1.14);
+	}
 }
 void fragment() {
 	if (mask_detail && map_xz.x >= detail_bounds.x && map_xz.y >= detail_bounds.y
 		&& map_xz.x < detail_bounds.z && map_xz.y < detail_bounds.w) { discard; }
-	ALBEDO = texture(terrain_image, UV).rgb * relief * weather_tint;
+	vec3 base = texture(terrain_image, UV).rgb;
+	float shade = relief;
+	if (natural_relief) {
+		float grain = fract(sin(dot(floor(map_xz / 3.0), vec2(12.9898, 78.233))) * 43758.5453);
+		float moisture_variation = 0.98 + 0.04 * grain;
+		// Canonical water is blue, much less red than green, unlike ice/mana.
+		bool water = base.b > base.g * 1.10 && base.g > base.r * 1.40;
+		if (water) {
+			base = mix(base, vec3(0.08, 0.28, 0.44), 0.47);
+			shade = mix(0.98, relief, 0.20);
+		} else {
+			base *= moisture_variation;
+			base = mix(base, vec3(0.73, 0.75, 0.66), clamp(ground_height / 24.0, 0.0, 1.0) * 0.08);
+		}
+	}
+	ALBEDO = base * shade * weather_tint;
 }
 """
 	_drape = ShaderMaterial.new()
@@ -208,6 +235,10 @@ void fragment() {
 	_broad.material_override = _drape
 	_broad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	viewport.add_child(_broad)
+	_natural_marks = NaturalVisual.new()
+	_natural_marks.name = "NaturalReliefSilhouettes"
+	_natural_marks.hide()
+	viewport.add_child(_natural_marks)
 
 	var cube := BoxMesh.new()
 	cube.size = Vector3.ONE
@@ -272,8 +303,17 @@ func _batch(shape: PrimitiveMesh) -> MultiMesh:
 	viewport.add_child(node)
 	return batch
 
-static func _top(elevation: int) -> float:
-	return elevation * 0.13 + 0.3
+func _top(elevation: int) -> float:
+	return elevation * (0.48 if _natural_mode else 0.13) + 0.3
+
+func _ground_floor() -> float:
+	return -15.5 if _natural_mode else A_FLOOR
+
+func _ground_ceiling() -> float:
+	return 32.0 if _natural_mode else H_CEILING
+
+func _fit_aim_y() -> float:
+	return 12.0 if _natural_mode else CAMERA_AIM_Y
 
 func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: Array[Dictionary] = [], simulation_tick: int = -1) -> void:
 	if world == null or not is_instance_valid(world) or not is_instance_valid(camera):
@@ -283,7 +323,9 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 		return
 	var id: int = world.get_instance_id()
 	var revision: int = world.overview_revision()
-	var new_world := id != _world_id or dims != world_size or not _ready_for_world
+	var natural: bool = world.has_method("terrain_generation_code") and world.terrain_generation_code() == 2
+	var new_world: bool = id != _world_id or dims != world_size or not _ready_for_world or natural != _natural_mode
+	_natural_mode = natural
 	if new_world:
 		_detail_revision = -1
 		set_resident_ai_activity({}, false)
@@ -367,6 +409,9 @@ func _build_base() -> void:
 	uvs.resize(broad_vertices)
 	_heights.resize(broad_vertices)
 	var pitch := Vector2(world_size) / Vector2(_grid_size - Vector2i.ONE)
+	var natural_codes := PackedInt32Array()
+	if _natural_mode:
+		natural_codes.resize(broad_vertices)
 	for iz in _grid_size.y:
 		for ix in _grid_size.x:
 			var index := iz * _grid_size.x + ix
@@ -374,6 +419,8 @@ func _build_base() -> void:
 			var p := Vector2i(mini(floori(at.x), world_size.x - 1), mini(floori(at.y), world_size.y - 1))
 			var data: PackedInt32Array = _world.tile_info(p.x, p.y)
 			var h := _top(data[1]) if data.size() >= 2 else 0.3
+			if _natural_mode:
+				natural_codes[index] = data[0] if data.size() > 0 else 0
 			vertices[index] = Vector3(at.x - 0.5, h, at.y - 0.5)
 			uvs[index] = at / Vector2(world_size)
 			_heights[index] = h
@@ -397,6 +444,11 @@ func _build_base() -> void:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	_broad.mesh = mesh
+	_drape.set_shader_parameter("natural_relief", _natural_mode)
+	_natural_marks.visible = _natural_mode
+	if _natural_mode:
+		_natural_marks.rebuild(vertices, natural_codes, pitch)
+		_natural_marks.set_detail(detail_region)
 	overview_builds += 1
 
 func _viewport_aspect() -> float:
@@ -408,7 +460,7 @@ func _view_offset() -> Vector3:
 func _pose() -> void:
 	if not is_instance_valid(camera):
 		return
-	var target := Vector3(center.x, CAMERA_AIM_Y, center.y)
+	var target := Vector3(center.x, _aim_y, center.y)
 	var distance := maxf(100.0, maxi(world_size.x, world_size.y) * 1.8 + 40.0)
 	camera.position = target + _view_offset() * distance
 	camera.look_at(target)
@@ -426,8 +478,8 @@ func _fit_zoom() -> float:
 	var vertical := 0.0
 	for x: float in [-half_width, half_width]:
 		for z: float in [-half_depth, half_depth]:
-			for h: float in [A_FLOOR, H_CEILING]:
-				var corner := Vector3(x, h - CAMERA_AIM_Y, z)
+			for h: float in [_ground_floor(), _ground_ceiling()]:
+				var corner := Vector3(x, h - _fit_aim_y(), z)
 				horizontal = maxf(horizontal, absf(basis.x.dot(corner)))
 				vertical = maxf(vertical, absf(basis.y.dot(corner)))
 	return maxf(8.0, 2.0 * maxf(horizontal / _viewport_aspect(), vertical) * 1.07 + 1.0)
@@ -439,6 +491,7 @@ func fit_world() -> void:
 	cancel_camera_motion()
 	_fit_mode = true
 	center = _world_middle()
+	_aim_y = _fit_aim_y()
 	zoom = _fit_zoom()
 	_apply_camera_pose(true)
 
@@ -462,7 +515,7 @@ func cancel_camera_motion() -> void:
 # The tutorial owns a separate atlas. Take a stable snapshot of the last
 # visible normal pose, even if a wheel animation has not reached its goal.
 func capture_view_pose() -> Dictionary:
-	return {"center": center, "zoom": zoom, "turn": turn, "fitted": _fit_mode, "detail_hint": _camera_detail_hint}
+	return {"center": center, "zoom": zoom, "turn": turn, "fitted": _fit_mode, "detail_hint": _camera_detail_hint, "aim_y": _aim_y}
 
 func restore_view_pose(pose: Dictionary) -> void:
 	cancel_camera_motion()
@@ -473,6 +526,7 @@ func restore_view_pose(pose: Dictionary) -> void:
 	_fit_mode = false
 	center = pose.center
 	zoom = float(pose.zoom)
+	_aim_y = float(pose.get("aim_y", _fit_aim_y()))
 	_limit_center()
 	_apply_camera_pose(true, pose.detail_hint)
 
@@ -481,6 +535,7 @@ func _begin_camera_motion(kind: CameraMotion, goal: float) -> void:
 	_camera_motion = kind
 	_motion_start_center = center
 	_motion_start_zoom = zoom
+	_motion_start_aim = _aim_y
 	_motion_goal_zoom = goal
 	_motion_started_usec = Time.get_ticks_usec()
 	_motion_piece_elapsed = PIECE_REFRESH_SECONDS
@@ -519,6 +574,7 @@ func _process(delta: float) -> void:
 		var span := goal - _motion_start_zoom
 		var mix := ease if absf(span) < 0.001 else clampf((zoom - _motion_start_zoom) / span, 0.0, 1.0)
 		center = _motion_start_center.lerp(_world_middle(), mix)
+		_aim_y = lerpf(_motion_start_aim, _fit_aim_y(), mix)
 	else:
 		detail_hint = _pin_visible_anchor()
 	var rebuild_pieces := progress >= 1.0 or _motion_piece_elapsed >= PIECE_REFRESH_SECONDS
@@ -572,6 +628,9 @@ func focus_tile(p: Vector2i, close: bool = true, close_zoom: float = START_DETAI
 	_fit_mode = false
 	center = Vector2(p)
 	_limit_center()
+	if _natural_mode:
+		var tile: PackedInt32Array = _world.tile_info(int(center.x), int(center.y))
+		_aim_y = _top(tile[1]) if tile.size() >= 2 else _fit_aim_y()
 	if close:
 		zoom = minf(zoom, close_zoom)
 	_apply_camera_pose(true)
@@ -648,6 +707,7 @@ func _refresh_detail(update_live: bool) -> void:
 		_sync_ecology()
 		_detail.clear()
 		_drape.set_shader_parameter("mask_detail", false)
+		_natural_marks.set_detail(Rect2i())
 		if changed:
 			redraw_overlay()
 		return
@@ -680,6 +740,7 @@ func _refresh_detail(update_live: bool) -> void:
 		var hi := Vector2(target.end) - Vector2.ONE * 0.5
 		_drape.set_shader_parameter("detail_bounds", Vector4(lo.x, lo.y, hi.x, hi.y))
 		_drape.set_shader_parameter("mask_detail", true)
+		_natural_marks.set_detail(detail_region)
 		redraw_overlay()
 	_place_deposits()
 	_sync_ecology()
@@ -693,9 +754,14 @@ func _place_tiles() -> void:
 			var id := z * target.size.x + x
 			var p := target.position + Vector2i(x, z)
 			var h := _top(_detail[id * 4 + 1])
-			var basis := Basis().scaled(Vector3(1.002, h - A_FLOOR, 1.002))
-			_tiles.set_instance_transform(id, Transform3D(basis, Vector3(p.x, (h + A_FLOOR) * 0.5, p.y)))
-			_tiles.set_instance_color(id, TERRAIN_TINT[_detail[id * 4]])
+			var floor_y := _ground_floor()
+			var basis := Basis().scaled(Vector3(1.002, h - floor_y, 1.002))
+			_tiles.set_instance_transform(id, Transform3D(basis, Vector3(p.x, (h + floor_y) * 0.5, p.y)))
+			var kind := _detail[id * 4]
+			var tint: Color = TERRAIN_TINT[kind]
+			if _natural_mode:
+				tint = NaturalVisual.tile_tint(tint, kind, _detail[id * 4 + 1], p.x, p.y)
+			_tiles.set_instance_color(id, tint)
 
 func _place_deposits() -> void:
 	var entries: Array[Dictionary] = []
@@ -1215,10 +1281,14 @@ func screen_at(tile: Vector2i) -> Vector2:
 	return from_frame(projected)
 
 func _terrain_ray_hit(origin: Vector3, ray: Vector3) -> Vector3:
-	var previous := H_CEILING
-	# Walk down the finite relief band, then refine the first visible surface.
-	for i in range(1, 49):
-		var h := lerpf(H_CEILING, A_FLOOR, i / 48.0)
+	var top := _ground_ceiling()
+	var bottom := _ground_floor()
+	var previous := top
+	# Narrow sampling maintains tile picking accuracy even with taller natural
+	# relief. Legacy's original bounded ray walk remains bit-for-bit unchanged.
+	var steps := maxi(48, ceili((top - bottom) / 0.24)) if _natural_mode else 48
+	for i in range(1, steps + 1):
+		var h := lerpf(top, bottom, i / float(steps))
 		var point_at_height := _ray_point(origin, ray, h)
 		var tile := Vector2i((point_at_height + Vector2.ONE * 0.5).floor())
 		if _in_map(tile) and h <= _surface(point_at_height):

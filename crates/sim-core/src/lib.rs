@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 15;
+pub const SNAPSHOT_VERSION: u32 = 16;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -370,7 +370,11 @@ impl TryFrom<SnapshotWire> for Snapshot {
         };
         let terrain_generation = match (wire.version, wire.terrain_generation) {
             (1..=6, None) => TerrainGeneration::LegacyPatchesV1,
-            (7..=SNAPSHOT_VERSION, Some(generation)) => generation,
+            (7..=SNAPSHOT_VERSION, Some(generation))
+                if wire.version >= 16 || generation != TerrainGeneration::NaturalReliefV3 =>
+            {
+                generation
+            }
             _ => return Err("terrain generator does not match snapshot schema"),
         };
         let ecology = match (wire.version, wire.ecology) {
@@ -427,7 +431,17 @@ impl Simulation {
     /// Natural sources are opt-in: older saves and curated, finite-resource
     /// fixtures keep their original terrain and authored resource behavior.
     pub fn with_ecology(seed: u64, width: u32, height: u32) -> Result<Self, EditError> {
-        let mut sim = Self::with_dimensions(seed, width, height)?;
+        Self::with_ecology_generation(seed, width, height, TerrainGeneration::default())
+    }
+
+    /// Explicit terrain version for curated maps and regression fixtures.
+    pub fn with_ecology_generation(
+        seed: u64,
+        width: u32,
+        height: u32,
+        generation: TerrainGeneration,
+    ) -> Result<Self, EditError> {
+        let mut sim = Self::with_terrain_generation(seed, width, height, generation)?;
         sim.enable_ecology();
         Ok(sim)
     }
@@ -507,6 +521,10 @@ impl Simulation {
     pub fn population(&self) -> usize {
         self.world.len() as usize
     }
+    pub fn terrain_generation(&self) -> TerrainGeneration {
+        self.map.terrain_generation()
+    }
+
     pub fn seed(&self) -> u64 {
         self.seed
     }
@@ -1090,7 +1108,10 @@ impl Simulation {
         if snapshot.tick == u64::MAX && !snapshot.pending.is_empty() {
             return Err("terminal world contains unexecutable commands".into());
         }
-        if snapshot.version < 7 && snapshot.terrain_generation != TerrainGeneration::LegacyPatchesV1
+        if (snapshot.version < 7
+            && snapshot.terrain_generation != TerrainGeneration::LegacyPatchesV1)
+            || (snapshot.version < 16
+                && snapshot.terrain_generation == TerrainGeneration::NaturalReliefV3)
         {
             return Err("unsupported terrain generation for legacy snapshot".into());
         }

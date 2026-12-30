@@ -1,5 +1,5 @@
 //! Procedural base terrain only. No dense map, mutable random state or tile cache.
-use super::{mix, Terrain, Tile};
+use super::{mix, natural::NaturalRelief, Terrain, Tile};
 use serde::{Deserialize, Serialize};
 
 /// Part of the save format; changing a generator must not change previously
@@ -8,14 +8,16 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum TerrainGeneration {
     LegacyPatchesV1,
-    #[default]
     CoherentBiomesV2,
+    #[default]
+    NaturalReliefV3,
 }
 
 pub(super) struct Generator {
     pub(super) version: TerrainGeneration,
     seed: u64,
     river: Option<River>,
+    natural: Option<NaturalRelief>,
 }
 impl Generator {
     pub(super) fn new(seed: u64, width: u32, height: u32, version: TerrainGeneration) -> Self {
@@ -28,6 +30,8 @@ impl Generator {
             version,
             seed,
             river,
+            natural: (version == TerrainGeneration::NaturalReliefV3)
+                .then(|| NaturalRelief::new(seed, width, height)),
         }
     }
 
@@ -35,6 +39,11 @@ impl Generator {
         match self.version {
             TerrainGeneration::LegacyPatchesV1 => legacy_tile(self.seed, x, y),
             TerrainGeneration::CoherentBiomesV2 => self.coherent_tile(x, y),
+            TerrainGeneration::NaturalReliefV3 => self
+                .natural
+                .as_ref()
+                .expect("natural generator has a drainage lattice")
+                .tile(x, y),
         }
     }
 

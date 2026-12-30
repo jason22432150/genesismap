@@ -25,7 +25,13 @@ fn natural_sources(sim: &Simulation) -> Vec<(u32, u32, genesis_core::EcologyView
 
 #[test]
 fn new_world_ecology_is_seeded_and_old_save_remains_finite_until_user_enables_it() {
-    let mut old = Simulation::with_dimensions(17, 65, 70).unwrap();
+    let mut old = Simulation::with_terrain_generation(
+        17,
+        65,
+        70,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
     let finite = Deposit {
         resource: Resource::Wood,
         amount: 37,
@@ -61,8 +67,20 @@ fn new_world_ecology_is_seeded_and_old_save_remains_finite_until_user_enables_it
     assert!(imported.ecology_at(4, 5).is_none());
     assert!(!natural_sources(&imported).is_empty());
 
-    let same = Simulation::with_ecology(17, 65, 70).unwrap();
-    let other_seed = Simulation::with_ecology(18, 65, 70).unwrap();
+    let same = Simulation::with_ecology_generation(
+        17,
+        65,
+        70,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
+    let other_seed = Simulation::with_ecology_generation(
+        18,
+        65,
+        70,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
     assert_eq!(same.ecology_chunk(0, 0), imported.ecology_chunk(0, 0));
     assert_ne!(same.ecology_chunk(0, 0), other_seed.ecology_chunk(0, 0));
     assert_eq!(same.ecology_chunk(2, 2).len(), 6);
@@ -71,9 +89,14 @@ fn new_world_ecology_is_seeded_and_old_save_remains_finite_until_user_enables_it
     assert!(!same.chunk(0, 0).is_empty());
     assert_eq!(
         same.tile_chunk(0, 0),
-        Simulation::with_dimensions(17, 65, 70)
-            .unwrap()
-            .tile_chunk(0, 0)
+        Simulation::with_terrain_generation(
+            17,
+            65,
+            70,
+            genesis_core::TerrainGeneration::CoherentBiomesV2
+        )
+        .unwrap()
+        .tile_chunk(0, 0)
     );
 
     v8["ecology"] = serde_json::json!({"enabled_since":0,"changes":[]});

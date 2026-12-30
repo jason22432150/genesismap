@@ -75,7 +75,34 @@ func _run() -> void:
 		check(center.visible,"Settings did not open center")
 		check(root.get_visible_rect().encloses(center.panel.get_global_rect()),"modal panel clipped outside viewport")
 		var previous_selected: Vector2i=app.selected
-		var position: Vector2=app.world_atlas.get_global_transform_with_canvas()*app.world_atlas.screen_at(Vector2i(30,30))
+		var previous_font := [app.hud_font_size, app.hud_large_text]
+		# Choose an actual map tile beneath the dim backdrop, not a valid
+		# foreground settings control. Taller terrain changes projection.
+		var atlas: Control=app.world_atlas
+		var map_rect: Rect2=atlas.get_global_rect()
+		var panel_rect: Rect2=center.panel.get_global_rect()
+		var position := Vector2.INF
+		var bands: Array[Rect2] = [
+			Rect2(map_rect.position,Vector2(maxf(0.0,panel_rect.position.x-map_rect.position.x),map_rect.size.y)),
+			Rect2(Vector2(panel_rect.end.x,map_rect.position.y),Vector2(maxf(0.0,map_rect.end.x-panel_rect.end.x),map_rect.size.y)),
+			Rect2(map_rect.position,Vector2(map_rect.size.x,maxf(0.0,panel_rect.position.y-map_rect.position.y))),
+			Rect2(Vector2(map_rect.position.x,panel_rect.end.y),Vector2(map_rect.size.x,maxf(0.0,map_rect.end.y-panel_rect.end.y)))]
+		for band in bands:
+			if band.size.x < 2.0 or band.size.y < 2.0:
+				continue
+			for fraction in [0.25,0.5,0.75]:
+				var candidate := band.position+band.size*Vector2(fraction,fraction)
+				if map_rect.has_point(candidate) and not panel_rect.has_point(candidate):
+					var tile: Vector2i=atlas.at_screen(atlas.get_global_transform_with_canvas().affine_inverse()*candidate)
+					if tile.x>=0 and tile.y>=0:
+						position=candidate
+						break
+			if position.is_finite():
+				break
+		check(position.is_finite(),"no actual map tile behind settings backdrop")
+		if not position.is_finite():
+			quit(1)
+			return
 		for down in [true,false]:
 			var event:=InputEventMouseButton.new()
 			event.position=position
@@ -84,6 +111,7 @@ func _run() -> void:
 			root.push_input(event,true)
 		await settle()
 		check(app.selected==previous_selected,"click reached map behind settings")
+		check([app.hud_font_size,app.hud_large_text]==previous_font,"backdrop click changed font settings")
 		check(geometry()==base,"opening center resized map")
 		for row in [
 			["SettingsGeneral",["Language"]],

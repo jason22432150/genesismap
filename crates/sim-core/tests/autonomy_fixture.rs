@@ -143,13 +143,34 @@ fn bare_camp_has_no_lodging_or_free_equipment() {
 
 #[test]
 fn sampled_natural_camp_reaches_workshop_shelter_and_both_equipment_types() {
+    let sim = Simulation::with_ecology_generation(
+        24,
+        96,
+        96,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
+    verify_unpainted_natural_camp(sim, 47, 15);
+}
+
+#[test]
+fn v3_natural_camp_reaches_the_same_workshop_shelter_and_equipment_acceptance() {
+    // A natural valley with reachable resources (no painting or free inventory).
+    let sim = Simulation::with_ecology(1, 96, 96).unwrap();
+    assert_eq!(
+        sim.terrain_generation(),
+        genesis_core::TerrainGeneration::NaturalReliefV3
+    );
+    verify_unpainted_natural_camp(sim, 23, 62);
+}
+
+fn verify_unpainted_natural_camp(mut sim: Simulation, x: u32, y: u32) {
     use genesis_core::{Commodity, EconomyEvent};
-    let mut sim = Simulation::with_ecology(24, 96, 96).unwrap();
     sim.queue(Command::FoundTribe {
         species: Species::Human,
         count: 6,
-        x: 47,
-        y: 15,
+        x,
+        y,
     })
     .unwrap();
     let (mut food, mut wood, mut stone, mut lodged) = (false, false, false, false);

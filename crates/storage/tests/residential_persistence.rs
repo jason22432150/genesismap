@@ -46,7 +46,13 @@ fn harvest(x: u32, y: u32, resource: Commodity, amount: u16) -> Command {
 fn residential_seed() -> Simulation {
     // Manual valid footprints deliberately exercise an ecology-disabled
     // legacy-style world as well as the current autonomous system.
-    let mut sim = Simulation::with_dimensions(42, 64, 48).unwrap();
+    let mut sim = Simulation::with_terrain_generation(
+        42,
+        64,
+        48,
+        genesis_core::TerrainGeneration::CoherentBiomesV2,
+    )
+    .unwrap();
     let area = EditArea::Rectangle(Rect {
         x0: 16,
         y0: 16,
@@ -233,7 +239,7 @@ fn assert_invalid(snapshot: Snapshot, diagnostic: &str) {
 
 #[test]
 fn authentic_v9_is_not_written_by_loading_and_cannot_claim_new_actions() {
-    assert_eq!(SNAPSHOT_VERSION, 15);
+    assert_eq!(SNAPSHOT_VERSION, 16);
     let bytes = PREVIEW_V9.trim_end();
     let mut expected: Snapshot = serde_json::from_str(bytes).unwrap();
     assert_eq!(expected.version, 9);

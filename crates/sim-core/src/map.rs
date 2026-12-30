@@ -3,6 +3,7 @@
 mod ecology;
 mod editing;
 mod generation;
+mod natural;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

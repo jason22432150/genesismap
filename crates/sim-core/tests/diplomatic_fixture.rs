@@ -6,7 +6,13 @@ use genesis_core::{
 };
 
 fn fixture() -> Simulation {
-    let mut sim = Simulation::with_dimensions(17, 8, 4).unwrap();
+    let mut sim = Simulation::with_terrain_generation(
+        17,
+        8,
+        4,
+        genesis_core::TerrainGeneration::LegacyPatchesV1,
+    )
+    .unwrap();
     sim.edit(MapEdit {
         area: EditArea::Rectangle(genesis_core::Rect {
             x0: 0,
