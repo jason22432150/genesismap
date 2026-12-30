@@ -12,7 +12,7 @@ GenesisMap 是一款原創的奇幻文明與多 AI 自主生存沙盒。玩家�
 
 ## 操作面板
 
-上方固定執行／暫停、單步、速度、模式和設定。載入世界或示範會保留你在本次遊戲選的模式。左側「觀察、地圖、居民、建造、部落、更多」每次只展開一個分類，可收成目前頁面的窄欄再展開；雙谷預設左窄欄、中央地圖和右側獨立觀察手札，拖曳分隔線改寬度。窄視窗以完整地圖／手札切換；選中物件或地塊後，右側才會顯示對應資訊。完整入口見[遊戲介面指南](docs/PLAYER-GUIDE.md#clear-hud)。在「設定 → 畫面解析度」可選擇螢幕支援的 1080p、1440p 或 4K；最大化或全螢幕時會保留更多地圖與側欄空間，還原一般視窗維持原本的大小。字級及「放大介面文字」仍可在設定獨立調整。見[介面顯示與字級](docs/PLAYER-GUIDE.md#fullscreen-typography)。
+上方固定執行／暫停、單步、速度、模式和設定。載入世界或示範會保留你在本次遊戲選的模式。左側「觀察、地圖、居民、建造、部落、更多」每次只展開一個分類；選中物件或地塊後，右側才會顯示對應資訊。完整入口見[遊戲介面指南](docs/PLAYER-GUIDE.md#clear-hud)。在「設定 → 畫面解析度」可選擇螢幕支援的 1080p、1440p 或 4K；最大化或全螢幕時會保留更多地圖與側欄空間，還原一般視窗維持原本的大小。字級及「放大介面文字」仍可在設定獨立調整。見[介面顯示與字級](docs/PLAYER-GUIDE.md#fullscreen-typography)。
 
 ## 下載 P06 預覽
 
@@ -26,17 +26,20 @@ GenesisMap 是一款原創的奇幻文明與多 AI 自主生存沙盒。玩家�
 
 ## 先跑原型
 
-在專案根目錄執行。需要 Git、Python 3.9+、Rustup 及平台 C/C++ 編譯工具（Windows 用 MSVC、macOS 用 Xcode Command Line Tools）。Rustup 會依專案鎖定檔安裝 Rust 1.94.0。以下指令不需要模型、API Key、資料庫伺服器或 Steam。
+在專案根目錄執行。需要 Git、Python 3.9+、Rustup 及平台 C/C++ 編譯工具（Windows 用 MSVC、macOS 用 Xcode Command Line Tools）。專案鎖定 Rust 1.94.0（`minimal`，並需要 rustfmt、clippy）。以下指令不需要模型、API Key、資料庫伺服器或 Steam。
 
 ```sh
-# 開啟 Godot 視窗。下載固定版 4.4.1-stable，核對 SHA-512，離開後移除暫存引擎。
-python3 tools/run_client.py --fetch-engine
+# 安裝專案鎖定的 Rust 工具鏈。
+rustup toolchain install 1.94.0 --profile minimal --component rustfmt --component clippy
+
+# 用該工具鏈開啟 Godot 視窗。下載固定版 4.4.1-stable，核對 SHA-512，離開後移除暫存引擎。
+rustup run 1.94.0 python3 tools/run_client.py --fetch-engine
 
 # 已安裝同版 Godot 4.4.1 時，可以改用本機執行檔，不下載引擎：
-python3 tools/run_client.py --godot /path/to/godot
+rustup run 1.94.0 python3 tools/run_client.py --godot /path/to/godot
 
 # 純 Rust 模擬：輸出一個 JSON 世界快照，不開視窗。
-cargo run --locked -p genesis-core -- --seed 42 --ticks 20 --population 4
+rustup run 1.94.0 cargo run --locked -p genesis-core -- --seed 42 --ticks 20 --population 4
 ```
 
 Windows 的 Python 啟動器可將 `python3` 換成 `py -3`。首次建置會下載鎖定的 Rust 相依套件。**不需要另開 server。**
@@ -49,16 +52,16 @@ Windows 的 Python 啟動器可將 `python3` 換成 `py -3`。首次建置會下
 
 ## 文件索引
 
-| 文件 | 用途 |
-| --- | --- |
-| [PLAYER-GUIDE](docs/PLAYER-GUIDE.md) | 新手、操作、地圖、居民、建築、文明、存檔 |
-| [AI-GUIDE](docs/AI-GUIDE.md) | 連線、llama.cpp、Tailscale、MCP 教學及 ID 清單 |
-| [REQUIREMENTS](docs/REQUIREMENTS.md) | 300 項原始需求 |
-| [DESIGN](docs/DESIGN.md) | 遊戲與技術架構 |
-| [ROADMAP](docs/ROADMAP.md) | 開發路線與延後擴充 |
-| [DECISIONS](docs/DECISIONS.md) | 已確認與待審閱事項 |
-| [TESTING](docs/TESTING.md) | 測試、安全和驗收 |
-| [PROGRESS](docs/PROGRESS.md) | 歷史實作、CI 證據與待辦 |
+| 文件                                 | 用途                                           |
+| ------------------------------------ | ---------------------------------------------- |
+| [PLAYER-GUIDE](docs/PLAYER-GUIDE.md) | 新手、操作、地圖、居民、建築、文明、存檔       |
+| [AI-GUIDE](docs/AI-GUIDE.md)         | 連線、llama.cpp、Tailscale、MCP 教學及 ID 清單 |
+| [REQUIREMENTS](docs/REQUIREMENTS.md) | 300 項原始需求                                 |
+| [DESIGN](docs/DESIGN.md)             | 遊戲與技術架構                                 |
+| [ROADMAP](docs/ROADMAP.md)           | 開發路線與延後擴充                             |
+| [DECISIONS](docs/DECISIONS.md)       | 已確認與待審閱事項                             |
+| [TESTING](docs/TESTING.md)           | 測試、安全和驗收                               |
+| [PROGRESS](docs/PROGRESS.md)         | 歷史實作、CI 證據與待辦                        |
 
 開發時請遵循 [AGENTS.md](AGENTS.md)。
 
