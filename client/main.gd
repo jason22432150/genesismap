@@ -114,6 +114,7 @@ var camera_nav: HBoxContainer
 var camera_lens: HBoxContainer
 var sidebar: VBoxContainer # Container for the seven mutually exclusive panes.
 var hud_navigation: HudShell
+var hud_navigation_host: ScrollContainer
 var hud_sections := {}
 var active_section := "observe"
 var hud_scroll: ScrollContainer
@@ -169,7 +170,7 @@ var world_title_code := ""
 var world_title_label: Label
 var time_status_label: Label
 var editor_notice: Label
-var welcome_host: VBoxContainer
+var welcome_host: ScrollContainer
 var map_stage: VBoxContainer
 var generate_button: Button
 var survival_demo_button: Button
@@ -416,10 +417,32 @@ func _make_layout() -> void:
 	hud_expand.pressed.connect(func(): _set_hud_collapsed(false))
 	get_viewport().gui_focus_changed.connect(_track_sidebar_focus)
 	hud_expand.hide()
-	welcome_host = _column(side_stack)
+	# First-run instructions must not contribute their intrinsic text minima
+	# to the main split layout, particularly at custom/accessible sizes.
+	welcome_host = ScrollContainer.new()
 	welcome_host.name = "WelcomeDock"
+	welcome_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	welcome_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	welcome_host.size_flags_stretch_ratio = 1.5
+	welcome_host.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	welcome_host.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	welcome_host.follow_focus = true
+	side_stack.add_child(welcome_host)
+	# Categories and the current drawer share the available sidebar height.
+	# With large fonts on short windows, scroll rather than expanding the
+	# containing map geometry; retain all categories during welcome.
+	hud_navigation_host = ScrollContainer.new()
+	hud_navigation_host.name = "NavigationScroll"
+	hud_navigation_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	hud_navigation_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hud_navigation_host.size_flags_stretch_ratio = 1.0
+	hud_navigation_host.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	hud_navigation_host.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	hud_navigation_host.follow_focus = true
+	side_stack.add_child(hud_navigation_host)
 	hud_navigation = HudShell.new()
-	side_stack.add_child(hud_navigation)
+	hud_navigation.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hud_navigation_host.add_child(hud_navigation)
 	hud_navigation.enter_section.connect(_on_hud_navigation)
 	_tutorial_notice = _label("", 15, MUTED)
 	_tutorial_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -483,6 +506,7 @@ func _make_layout() -> void:
 
 	tutorial_panel = TutorialPanel.new()
 	tutorial_panel.name = "TutorialPanel"
+	tutorial_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tutorial_panel.hide()
 	welcome_host.add_child(tutorial_panel)
 	tutorial_panel.setup(self)
@@ -1410,6 +1434,7 @@ func _sync_sidebar() -> void:
 	hud_collapse.visible = not narrow and not tutorial_active and not welcome and not detached
 	hud_expand.visible = narrow
 	hud_navigation.visible = not narrow and not tutorial_active
+	hud_navigation_host.visible = hud_navigation.visible
 	welcome_host.visible = welcome
 	hud_scroll.visible = not narrow and not tutorial_active and not welcome and not active_section.is_empty()
 

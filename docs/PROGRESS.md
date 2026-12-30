@@ -357,7 +357,7 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - TDD：獨立模組及真實場景缺功能 RED rc1 → GREEN；夜間全畫面疊層曾造成原生 2D 白色選取像素驗收失敗，改成地圖 raster／drape 專用色調，而非降門檻。另補夜間暗色上限 RED→GREEN；獨立審查發現雷雨閃光會覆蓋整張地圖與選取框，閃電狀態 RED→GREEN，改由原生燈光及地形色調短暫加亮，Canvas 不畫全畫面閃白。
 - 精確 T23 57bb8a5＋T24 6931153 的官方 Godot 4.4.1 Mac M2 Max 原生圖形、v15 bridge 測試：雙語、原預設及自訂最大 22 字級、720×720/1120×760/1920×1080 共 12 組天氣列完整；真實 seed/Tick 實測暫停、單步、8×、日夜/黃昏、夜間居民點選與原生光、2D/3D 地形色調、讀回合成 SQLite 快照、換語言、新世界、六種天氣的真實地圖場景與實際 PNG 共 9 張。舊 native 近景、遠景、2D 像素選取回歸保持 rc0（2D 白色選取 0→81），新增真正雷雨閃電 Tick 的 2D 白色選取 0→80，原始門檻不變。獨立 reviewer 最終 GO（相同凍結候選兩次 headless）。
 - 本機 MCP E2E 213 stable IDs（headless、graphical 均 rc0），Python 單元／包裝 5/5（alternate Git index，不變更使用者 staging）。所有圖形與存讀檔測試只用隔離 target fixture、合成世界和 synthetic localhost；本次沒有觸碰使用者實際世界存檔／模型或替換進行中的 game binary。兩個純/native 測試 marker 納入標準 Foundation smoke。
-- 整套標準 smoke 首次 rc1，主場景、既有 AI transport／多模型、HUD 與設定中心驗收均通過，但舊不限次數 UI probe 的實際導航點擊失敗。用 6931153 基線／T25 候選、相同 v15 bridge、分離全新 HOME 重現相同 rc1，與 T25 無因果；T23 固定 1:1 尺度後 headless dummy viewport 為 64×64，舊 probe 未設定測試視窗，三次導航均不可點，checkbox 實為符合權限但不可見。Godot CLI resolution 參數在該 dummy 環境無效。僅在原 probe 明確設 1120×720 並加強導航成功斷言，保留原真正點選、授權、防 MCP 越權驗收；兩個基線均重新通過 GENESIS_LOCAL_UNLIMITED_UI_OK rc0。第二次完整 runner 重新驗證中，尚不得宣稱全集成功；未執行新遠端 CI 或 Origin。
+- 整套標準 smoke 首次 rc1，主場景、既有 AI transport／多模型、HUD 與設定中心驗收均通過，但舊不限次數 UI probe 的實際導航點擊失敗。用 6931153 基線／T25 候選、相同 v15 bridge、分離全新 HOME 重現相同 rc1，與 T25 無因果；T23 固定 1:1 尺度後 headless dummy viewport 為 64×64，舊 probe 未設定測試視窗，三次導航均不可點，checkbox 實為符合權限但不可見。Godot CLI resolution 參數在該 dummy 環境無效。僅在原 probe 明確設 1120×720 並加強導航成功斷言，保留原真正點選、授權、防 MCP 越權驗收；兩個基線均重新通過 GENESIS_LOCAL_UNLIMITED_UI_OK rc0。精確提交 3cb51eb 第二次完整標準 runner 結果 rc0、61 成功標記、0 Script/Parse Error；隔離來源共 268 個追蹤 Git blobs 零差異。未執行新遠端 CI 或 Origin。
 
 
 ### P07-T26-R01 — 預設字級與初始窗體：實作計畫
@@ -367,3 +367,12 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - [x] 手札密度保留原標準字級 fixture 的所有斷言；新預設及額外大字不縮文字。極短副窗 1120×500、26px 一筆季節80px＋外框4px、舊摘要下限44px 導致歷史區只有60px，真實原生 RED；改極短情境摘要 viewport 下限16px，實測摘要18px 可捲至末行、歷史84px完整一列，324個真實季節文字量測及原跟隨斷言 GREEN。
 - [x] 精確 T25 基線 3cb51eb 加本次原始檔，Godot 4.4.1 Mac M2 Max：初次原生實測 1920×1170、22px、1:1 且未寫入自動尺寸；手動縮至1782×1078、設定17px，第二次獨立程序精確保留；既有 p1080 實測1920×1080、17px，返回自動仍還原1640×1040。舊精簡13px及其他舊偏好保留。原手札密度、標準字級完整文字288列（headless）、324列（native），新22px及額外大字壓力測試亦為288＋324列，全數通過，保留原正常摘要無捲軸斷言；新字級僅當完整摘要加一列的實際高度不足才容許摘要捲動，驗證末行可達且歷史捲動不變。720×720 最大字級英文歷史121px 恰好容納117px 列＋4px框。獨立 reviewer 重跑五種啟動 profile、七個額外舊偏好（來源檔不變）、兩組實際 native 手札，凍結原始檔與測試位元組核對，最終 GO。
 - [ ] 完整 T26 隔離 Foundation runner 已啟動，Rust bridge 建置及 Godot 匯入已完成，完整結果待確認。本次未推送、未觸發 Windows／Linux CI 或 Origin，未修改使用者現行遊戲二進位、私有設定、存檔或呼叫外部模型。
+
+
+### P07-T26-R02 — 全套回歸抓到大字新手歡迎卡抖動
+
+- R01 精確提交 339af99，隔離 269 個 Git blobs 完全吻合；全套 Foundation rc1、40 成功標記、0 Script/Parse Error。既有 layout_probe 未降標準：英文 1120×720、大字26px，歡迎卡讓左欄 290×559 → 302×909，地圖位移且多控制超出；1920×1080 寬度也變290→302。
+- 找到根因：歡迎卡、未被限制的類別列表直接參與容器最小尺寸。第一候選僅將歡迎卡做成捲動區，原 layout 無抖動 GREEN 但新增真實可達 probe 發現 720×600 歡迎 viewport 0px、1120×720 7px，故不能宣告完成。最終將分類導覽也限制於獨立捲動區，兩者依左欄真正可用高度分配，不隱藏六類別、不改相機或世界；歡迎標題自然換行，文字維持使用者選定大小。
+- 隔離真實 headless 22px 與26px 各三解析度，720×600／1120×720／1920×1080 全通過，最大字歡迎 viewport 193／286／502px；可捲至文案與兩個完整按鈕，六類別全可達，720×600 真正 viewport pointer 略過、鍵盤開始、練習離開後原世界快照及地圖幾何保持。原 layout 抖動、三欄、獨立控制中心 headless、原不限次數 UI probe rc0。獨立 Mac 原生 reviewer 精確凍結來源與探針位元組相同，原 layout、控制中心（含雙螢幕）、22／26px 三解析度 welcome 全 rc0；額外繁中／英文最大26px × 三解析度，真實 Start／Skip／Leave 點擊、原世界快照、導航、世界實例、相機及幾何還原皆 rc0，最終 GO。精確 R02 Foundation 完整 runner rc0、65 成功標記、0 Script/Parse Error，含全部原先必要場景、兩種手札、首次字級／舊偏好、固定尺度、新手歡迎與隔離練習、天氣、AI 真實 localhost fixture；監控 wire 正好 2 次 synthetic POST。未觸發遠端 CI／Origin，未動正式執行中的遊戲與資料。
+
+- 最終附加驗證：Python／封裝 5/5（獨立測試 index），MCP 213 個 stable ID 的 headless／rendered 兩種實際 E2E 均 rc0；隔離來源 270 檔與待提交內容一致，最後補充文件不影響 runtime/test；未碰真實使用者遊戲、存檔、模型或現有 native binary。

@@ -243,6 +243,7 @@ def main():
             "GENESIS_BATTLE_REAL_MODELS_OK",
         ))
         assert_process(["--headless", "--script", str(ROOT / "tools" / "layout_probe.gd")], "GENESIS_HUD_LAYOUT_STABILITY_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "tutorial_welcome_probe.gd")], "GENESIS_WELCOME_LAYOUT_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_center_probe.gd")], "GENESIS_SETTINGS_CENTER_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_layout_probe.gd")], "GENESIS_SETTINGS_LAYOUT_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "unlimited_ui_probe.gd")], "GENESIS_LOCAL_UNLIMITED_UI_OK")
