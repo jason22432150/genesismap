@@ -13,6 +13,17 @@
 
 ## 快速開始
 
+上方「設定」或左側「更多」會開啟獨立設定中心（一般、顯示、操作、世界、AI 模型、存檔、進階、教學）。地圖不被內容寬度推動，模擬繼續原本的執行／暫停狀態；離開用「返回遊戲」或 Esc。AI 四步嚮導由上方直接開啟，或於設定中心的 AI 模型頁開始。手動連線／憑證與預算仍在進階 AI 設定；離開設定會清掉未儲存 API Key，不變更已儲存金鑰。MCP 配對移至「設定 → 進階」。世界替換或載入須經真人明確確認。
+
+### 使用「開始 AI 世界」四步嚮導
+
+1. 選擇雙谷糧約（16 位居民／2 位議會代理）或文明紀事（36 位居民／6 位議會與人物代理）。
+2. 有現成模型可跳過。新增時填服務位址（例如 `http://127.0.0.1:8080`），自動補全 Chat Completions 端點。按「測試 API／讀取模型清單」才送出清單請求（無推論）；失敗可手填模型。明確儲存的連線僅限本次工作階段。
+3. 每位參與者選已儲存的模型或「離線規則」。選單立即反映連線變動，不需推進遊戲時間。文明紀事可設定每位代理的外部請求次數。
+4. 核對人口、代理、決策與請求上限，再按「開始觀察」才替換目前未儲存的世界。不覆寫任何存檔；兩種情境均沿用既有「暫停自動存檔」規則，內容需手動儲存。
+
+「已設定」不等於 API 可用；「API／清單測試成功」也不等於模型推論或遊戲決策成功。開始之後才會依既有安全與預算規則送出遊戲決策。Mac/Linux 遠端 HTTP 需手動 SSH 轉送到本機迴圈，或使用需要 API Key 的遠端 HTTPS；Windows Tailscale HTTP 保留既有驗證與明確同意，不能傳 API Key。進階控制仍可使用。取消不替換世界，保持暫停以避免意外啟動外部代理。
+
 ### 在完全離線或自訂模型間切換
 
 預設完全離線，部落及居民使用本機傳統規則。啟動雙部落示範後可切「上帝」，打開「更多 → AI」指定一個部落或重要人物；選 `local` 不發網路請求。外部連線只在你建立連線並指派 Agent 後使用，詳見 [P05 模型設定與限制](#p05-ai)。 Windows 上，不需要 API Key 的 llama.cpp 也可明確設定為 [透過 Tailscale 連線](#tailscale-llama)，不用另外開 SSH。
@@ -168,9 +179,11 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 
 以下是文明分支本版逐項審閱的穩定 ID；工具會重新查詢目前畫面並檢查可見、可編輯狀態。未列入的新控制項預設拒絕，僅以類型與未審閱個數列出，不回傳文字內容。
 
-### BUTTONS (78)
+四步 AI 世界嚮導另有明確的人員限定 ID：`StartAIWorld`、`WizardScenario`、`WizardAlias`、`WizardAddress`、`WizardRequiresKey`、`WizardTailnet`、`WizardLlama`、`WizardKey`、`WizardProbe`、`WizardCatalog`、`WizardModel`、`WizardSaveProfile`、`WizardRole0` 至 `WizardRole5`、`WizardBudget`、`WizardCancel`、`WizardBack`、`WizardNext`、`WizardFinish`。這些控制不透過 MCP 讀取、執行或截圖；動態角色 ID 僅在對應頁面建立，仍保留固定分類。原有進階設定 ID 與權限不變。設定中心安全頁籤可透過既有 More 按鈕或新增 SettingsGeneral、SettingsDisplay、SettingsControls、SettingsAdvanced、SettingsCenterClose 導覽；SettingsStartWizard、SettingsCancelAction、SettingsConfirmAction 只允許人工操作。
 
-`Settings`, `TabObserve`, `TabMap`, `TabResidents`, `TabBuild`, `TabTribes`, `TabMore`, `TribeEconomy`, `TribeDiplomacy`, `MoreWorld`, `MoreSave`, `MoreAI`, `MoreHelp`, `RunPause`, `Step`, `FullMap`, `DetailMap`, `FitDetail`, `Rotate`, `ZoomIn`, `ZoomOut`, `PanLeft`, `PanRight`, `PanUp`, `PanDown`, `CloseSelectionCard`, `FocusObject`, `SelectionCardDetails`, `ChronicleToggle`, `CloseChronicle`, `ChronicleHistory`, `ChroniclePeople`, `ChronicleNations`, `ChronicleBattle`, `ChronicleSetup`, `ChronicleFollow`, `ChronicleBattleFocus`, `CivilizationSetup`, `ApplySelection`, `ClearSelection`, `Undo`, `Redo`, `Spawn`, `Generate`, `ActivateEcology`, `EcologyDemo`, `ResidentialDemo`, `SurvivalDemo`, `TribalDemo`, `PlayableDemo`, `StartCivilization`, `StartValley`, `LocateTribe`, `FoundTribe`, `SendTribeOrder`, `Pact`, `DeclareWar`, `Betray`, `Peace`, `Save`, `Load`, `Previous`, `AutoLoad`, `AutoPrevious`, `BeginnerTutorial`, `TutorialStart`, `TutorialLocate`, `TutorialPlaceFood`, `TutorialStep`, `TutorialObserve`, `TutorialFinish`, `TutorialRestart`, `TutorialSkip`, `Language`, `DisplayResolutionReset`, `AIProfileSave`, `AIAssign`, `AITrigger`
+### BUTTONS (83)
+
+`Settings`, `SettingsCenterClose`, `SettingsGeneral`, `SettingsDisplay`, `SettingsControls`, `SettingsAdvanced`, `TabObserve`, `TabMap`, `TabResidents`, `TabBuild`, `TabTribes`, `TabMore`, `TribeEconomy`, `TribeDiplomacy`, `MoreWorld`, `MoreSave`, `MoreAI`, `MoreHelp`, `RunPause`, `Step`, `FullMap`, `DetailMap`, `FitDetail`, `Rotate`, `ZoomIn`, `ZoomOut`, `PanLeft`, `PanRight`, `PanUp`, `PanDown`, `CloseSelectionCard`, `FocusObject`, `SelectionCardDetails`, `ChronicleToggle`, `CloseChronicle`, `ChronicleHistory`, `ChroniclePeople`, `ChronicleNations`, `ChronicleBattle`, `ChronicleSetup`, `ChronicleFollow`, `ChronicleBattleFocus`, `CivilizationSetup`, `ApplySelection`, `ClearSelection`, `Undo`, `Redo`, `Spawn`, `Generate`, `ActivateEcology`, `EcologyDemo`, `ResidentialDemo`, `SurvivalDemo`, `TribalDemo`, `PlayableDemo`, `StartCivilization`, `StartValley`, `LocateTribe`, `FoundTribe`, `SendTribeOrder`, `Pact`, `DeclareWar`, `Betray`, `Peace`, `Save`, `Load`, `Previous`, `AutoLoad`, `AutoPrevious`, `BeginnerTutorial`, `TutorialStart`, `TutorialLocate`, `TutorialPlaceFood`, `TutorialStep`, `TutorialObserve`, `TutorialFinish`, `TutorialRestart`, `TutorialSkip`, `Language`, `DisplayResolutionReset`, `AIProfileSave`, `AIAssign`, `AITrigger`
 
 ### OPTIONS (32)
 

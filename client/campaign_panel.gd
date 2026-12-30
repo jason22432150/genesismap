@@ -57,6 +57,7 @@ func setup(owner_app: Control) -> void:
 	game_rules = CheckButton.new()
 	game_rules.name = "CombatRule"
 	game_rules.text = app._tr("允許 NPC 的遊戲交鋒", "Allow NPC skirmishes")
+	game_rules.tooltip_text = app._tr("上帝模式可變更規則；暫停時會推進一個 Tick，可能觸發已配置的模型決策。", "God mode changes the rule; when paused it advances one tick and may trigger configured AI decisions.")
 	game_rules.toggled.connect(_rule)
 	actions.add_child(game_rules)
 	activity_label = app._label("", 12, app.MUTED)

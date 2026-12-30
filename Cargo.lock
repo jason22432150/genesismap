@@ -634,6 +634,7 @@ dependencies = [
  "genesis-storage",
  "godot",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

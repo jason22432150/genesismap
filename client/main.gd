@@ -25,6 +25,7 @@ const ResidentialSmoke = preload("res://residential_expansion_smoke.gd")
 const FootprintSmoke = preload("res://building_footprints_smoke.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
+const AIWorldWizard = preload("res://ai_world_wizard.gd")
 const AISmoke = preload("res://ai_smoke.gd")
 const TailnetProviderSmoke = preload("res://tailnet_provider_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
@@ -46,6 +47,7 @@ const LlamaCppProfileSmoke = preload("res://llama_cpp_profile_smoke.gd")
 const DisplaySceneSmoke = preload("res://display_scene_smoke.gd")
 const FullscreenTypographySmoke = preload("res://fullscreen_typography_smoke.gd")
 const HudSmoke = preload("res://hud_smoke.gd")
+const SettingsCenter = preload("res://settings_center.gd")
 const HUD_PREFERENCES := "user://interface-preferences.cfg"
 const HUD_TEXT_POLICIES := ["auto", "compact", "standard"]
 const HUD_COMPACT_TEXT := 0.875
@@ -161,6 +163,11 @@ var valley_panel: ValleyPanel
 var chronicle_panel: ChroniclePanel
 var tribes_panel: TribePanel
 var ai_panel: AIPanel
+var ai_world_wizard: AIWorldWizard
+var settings_center: Control
+var settings_advanced: VBoxContainer
+var settings_general: VBoxContainer
+var settings_display: VBoxContainer
 var campaign_panel: CampaignPanel
 var guard_button: CheckButton
 var auto_enabled := true
@@ -283,7 +290,14 @@ func _button(value: String, callback: Callable, name_id := "") -> Button:
 	if not name_id.is_empty():
 		b.name = name_id
 	b.custom_minimum_size.y = 33
-	b.pressed.connect(callback)
+	b.pressed.connect(func():
+		var replacement := name_id in ["Generate","EcologyDemo","ResidentialDemo","SurvivalDemo","TribalDemo","PlayableDemo","StartValley","StartCivilization","Load","Previous","AutoLoad","AutoPrevious"]
+		# MCP separately authorizes these exact actions; do not ask twice
+		# after its in-game confirmation. Humans in the workspace confirm.
+		if replacement and is_instance_valid(settings_center) and settings_center.visible and settings_center.is_ancestor_of(b) and debug_mcp.pending.is_empty():
+			settings_center.request_action(b.text,callback)
+		else:
+			callback.call())
 	return b
 
 func _row(parent: Container) -> HBoxContainer:
@@ -293,7 +307,8 @@ func _row(parent: Container) -> HBoxContainer:
 
 func _options(parent: Container, values: Array, name_id: String) -> OptionButton:
 	var field := OptionButton.new()
-	field.name = name_id
+	if not name_id.is_empty():
+		field.name = name_id
 	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	field.fit_to_longest_item = false
 	field.clip_text = true
@@ -306,7 +321,8 @@ func _options(parent: Container, values: Array, name_id: String) -> OptionButton
 func _number(parent: Container, label: String, least: int, most: int, value: int, name_id: String) -> SpinBox:
 	parent.add_child(_label(label, 14, MUTED))
 	var field := SpinBox.new()
-	field.name = name_id
+	if not name_id.is_empty():
+		field.name = name_id
 	field.min_value = least
 	field.max_value = most
 	field.value = value
@@ -360,7 +376,12 @@ func _make_layout() -> void:
 	hud_scroll = ScrollContainer.new()
 	hud_scroll.name = "ToolScroll"
 	hud_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	hud_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	# Drawers may contain arbitrarily wide text/controls. Neither their
+	# intrinsic minimum width nor scrollbar visibility may resize the map.
+	# Reserve both rails: AUTO can hide a 1–10px horizontal overflow when
+	# the always-reserved vertical rail reduces the actual content width.
+	hud_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	hud_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
 	hud_scroll.follow_focus = true
 	side_stack.add_child(hud_scroll)
 	sidebar = _column(hud_scroll)
@@ -374,8 +395,12 @@ func _make_layout() -> void:
 	var map_toolbar := PanelContainer.new()
 	map_toolbar.add_theme_stylebox_override("panel", HudShell.panel_style("toolbar"))
 	stage.add_child(map_toolbar)
-	var header_row := _row(map_toolbar)
-	header_row.add_theme_constant_override("separation", 8)
+	# The map toolbar wraps rather than pushing the right dock beyond the
+	# window on narrow canvases with English/large-text controls.
+	var header_row := HFlowContainer.new()
+	header_row.add_theme_constant_override("h_separation", 8)
+	header_row.add_theme_constant_override("v_separation", 4)
+	map_toolbar.add_child(header_row)
 	full_map_button = _button("", _show_2d_map, "FullMap")
 	detail_map_button = _button("", _open_map_detail, "DetailMap")
 	fit_detail_button = _button("", _show_full_map, "FitDetail")
@@ -383,6 +408,9 @@ func _make_layout() -> void:
 	header_row.add_child(full_map_button)
 	header_row.add_child(detail_map_button)
 	header_row.add_child(_button(_tr("文明紀事", "Chronicle"), func(): chronicle_panel.toggle(), "ChronicleToggle"))
+	var wizard_entry := _button(_tr("開始 AI 世界", "Start AI World"), func(): ai_world_wizard.open(), "StartAIWorld")
+	HudShell.style_button(wizard_entry, "selected")
+	header_row.add_child(wizard_entry)
 	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -466,6 +494,12 @@ func _make_layout() -> void:
 	chronicle_panel.setup(self)
 	_make_tile_context()
 	_build_sidebar()
+	ai_world_wizard = AIWorldWizard.new()
+	add_child(ai_world_wizard)
+	ai_world_wizard.setup(self)
+	settings_center = SettingsCenter.new()
+	add_child(settings_center)
+	settings_center.setup(self)
 	resized.connect(_resize_hud)
 	_resize_hud()
 
@@ -990,7 +1024,7 @@ func _build_sidebar() -> void:
 	more_buttons = {}
 	_add_drawer_tabs(more_pane, more_tabs, more_buttons,
 		[["world", "MoreWorld", _tr("世界", "World")], ["save", "MoreSave", _tr("存檔", "Saves")],
-		["ai", "MoreAI", "AI"], ["help", "MoreHelp", _tr("教學", "Tutorial")]], _show_more_tab)
+		["ai", "MoreAI", "AI"], ["help", "MoreHelp", _tr("教學", "Tutorial")]], _on_more_tab)
 	var world_pane: VBoxContainer = more_tabs.world
 	_panel_heading(world_pane, _tr("世界與示範", "World and demos"))
 	var seed_row := _row(world_pane)
@@ -1026,7 +1060,9 @@ func _build_sidebar() -> void:
 	survival_demo_button.tooltip_text = _tr("建立有居民和有限資源的新世界，不覆寫存檔。", "Create a new world with residents and finite resources, without overwriting saves.")
 	world_pane.add_child(survival_demo_button)
 
-	world_pane.add_child(_button(_tr("開啟文明紀事", "Open living chronicle"), chronicle_panel.open_setup, "CivilizationSetup"))
+	world_pane.add_child(_button(_tr("開啟文明紀事", "Open living chronicle"), func():
+		if is_instance_valid(settings_center) and settings_center.visible: settings_center.close()
+		chronicle_panel.open_setup(), "CivilizationSetup"))
 	valley_panel = ValleyPanel.new()
 	observe_pane.add_child(valley_panel)
 	valley_panel.setup(self, world_pane)
@@ -1065,8 +1101,13 @@ func _build_sidebar() -> void:
 	more_tabs.ai.add_child(ai_panel)
 	ai_panel.setup(self)
 
-	var settings: VBoxContainer = hud_sections.settings
-	_panel_heading(settings, _tr("介面設定", "Interface settings"))
+	var settings_root: VBoxContainer = hud_sections.settings
+	settings_general = _column(settings_root)
+	_panel_heading(settings_general, _tr("語言", "Language"))
+	_panel_hint(settings_general, _tr("切換繁體中文與英文，不影響世界或已儲存的模型。", "Switch Traditional Chinese and English without changing your world or saved models."))
+	settings_general.add_child(_button(_tr("切換到 English", "切換到繁體中文"), _toggle_language, "Language"))
+	settings_display = _column(settings_root)
+	var settings: VBoxContainer = settings_display
 	_panel_heading(settings, _tr("介面字級", "Interface text size"))
 	hud_text_size_select = _options(settings, [_tr("自動", "Auto"), _tr("精簡", "Compact"), _tr("標準", "Standard")], "HudTextSize")
 	hud_text_size_select.item_selected.connect(func(index: int) -> void:
@@ -1080,7 +1121,6 @@ func _build_sidebar() -> void:
 	text_size.button_pressed = hud_large_text
 	text_size.toggled.connect(_set_hud_text_size)
 	settings.add_child(text_size)
-	settings.add_child(_button(_tr("切換到 English", "切換到繁體中文"), _toggle_language, "Language"))
 	settings.add_child(HSeparator.new())
 	_panel_heading(settings, _tr("畫面解析度", "Display resolution"))
 	resolution_select = _options(settings, [], "DisplayResolution")
@@ -1091,7 +1131,9 @@ func _build_sidebar() -> void:
 		_restore_display_resolution, "DisplayResolutionReset"))
 	_panel_hint(settings, _tr("字級與解析度各自調整，不會更動遊戲存檔。",
 		"Text size and resolution are independent of your saved game."))
-	debug_mcp.mount(settings)
+	settings_advanced = _column(settings_root)
+	_panel_heading(settings_advanced,_tr("本機 AI 查修","Local AI debugging"))
+	debug_mcp.mount(settings_advanced)
 	_apply_hud_text_size()
 	_sync_resolution_ui()
 	_show_more_tab(active_more)
@@ -1122,11 +1164,24 @@ func _select_drawer(panes: Dictionary, buttons: Dictionary, key: String) -> void
 		HudShell.style_button(buttons[name], "selected" if name == key else "plain")
 		buttons[name].set_pressed_no_signal(name == key)
 
+func _on_more_tab(key: String) -> void:
+	if is_instance_valid(settings_center):
+		if settings_center.visible:
+			settings_center.select_page(key)
+		else:
+			settings_center.open(key, active_section if active_section != "more" else "")
+	else:
+		_show_more_tab(key)
+
 func _show_more_tab(key: String) -> void:
+	if is_instance_valid(settings_center) and settings_center.visible:
+		settings_center.select_page(key)
+		return
 	if not more_tabs.has(key):
 		return
 	active_more = key
 	_select_drawer(more_tabs, more_buttons, key)
+	hud_scroll.scroll_horizontal = 0
 	hud_scroll.scroll_vertical = 0
 
 func _show_tribe_tab(key: String) -> void:
@@ -1134,12 +1189,22 @@ func _show_tribe_tab(key: String) -> void:
 		return
 	active_tribe = key
 	_select_drawer(tribe_tabs, tribe_buttons, key)
+	hud_scroll.scroll_horizontal = 0
 	hud_scroll.scroll_vertical = 0
 
 func _on_hud_navigation(key: String) -> void:
+	if is_instance_valid(settings_center) and key in ["settings","more"]:
+		if settings_center.visible:
+			if key == "settings": settings_center.close()
+			else: settings_center.select_page(active_more)
+		else:
+			settings_center.open("display" if key=="settings" else active_more,active_section)
+		return
 	_show_hud_section("" if active_section == key else key)
 
 func _show_hud_section(key: String) -> void:
+	if is_instance_valid(settings_center) and settings_center.visible and not settings_center.switching:
+		settings_center.close(false)
 	if not key.is_empty() and not hud_sections.has(key):
 		return
 	if not is_instance_valid(resident_controls):
@@ -1156,6 +1221,7 @@ func _show_hud_section(key: String) -> void:
 	if tribes_panel.get_parent() != tribe_home:
 		tribes_panel.reparent(tribe_home, false)
 	tribes_panel.set_build_panel(key == "build")
+	hud_scroll.scroll_horizontal = 0
 	hud_scroll.scroll_vertical = 0
 	_sync_welcome_dock()
 
@@ -1171,12 +1237,26 @@ func _sync_welcome_dock() -> void:
 
 func _toggle_language() -> void:
 	_close_tile_context()
+	var reopen := is_instance_valid(settings_center) and settings_center.visible
+	var old_page: String = settings_center.page if reopen else "general"
+	var old_section: String = settings_center.previous_section if reopen else active_section
+	var draft: Array = [ai_panel.profile_id.text,ai_panel.endpoint.text,ai_panel.model.text,ai_panel.requires_key.button_pressed]
+	var had_key := not ai_panel.credential.text.is_empty()
+	var had_transport_draft := ai_panel.tailnet_http.button_pressed or ai_panel.llama_cpp_compatibility.button_pressed
+	if reopen: settings_center.close(false)
 	var settings := [tool_select.selected, terrain_select.selected, resource_select.selected,
 		species_select.selected, radius_input.value, elevation_input.value, amount_input.value,
 		density_input.value, seed_input.text, width_input.value, height_input.value]
 	chinese = not chinese
 	message = ""
 	_build_sidebar()
+	ai_panel.profile_id.text=draft[0]
+	ai_panel.endpoint.text=draft[1]
+	ai_panel.model.text=draft[2]
+	ai_panel.requires_key.button_pressed=draft[3]
+	if had_key: message=_tr("語言切換清除未儲存金鑰；請重新輸入。","Language change cleared the unsaved key; enter it again.")
+	if had_transport_draft:
+		message += _tr(" 請重新確認傳輸／相容模式草稿。"," Reconfirm transport/compatibility draft.")
 	tool_select.select(settings[0])
 	terrain_select.select(settings[1])
 	resource_select.select(settings[2])
@@ -1191,6 +1271,7 @@ func _toggle_language() -> void:
 	_update_tool(tool_select.selected)
 	_refresh()
 	_tutorial_sync()
+	if reopen: settings_center.open(old_page,old_section)
 
 func _set_mode(next: int) -> void:
 	_close_tile_context()
@@ -1201,6 +1282,8 @@ func _set_mode(next: int) -> void:
 		mode_select.select(mode)
 		return
 	mode = next
+	if mode != Mode.GOD and is_instance_valid(ai_world_wizard) and ai_world_wizard.visible:
+		ai_world_wizard.close()
 	mode_select.select(mode)
 	if mode == Mode.EDITOR:
 		_set_paused(true)
@@ -1708,6 +1791,15 @@ func _poll_ai_status(refresh_panel := true) -> void:
 		_update_readout()
 	if refresh_panel and ai_panel != null:
 		ai_panel.refresh(state)
+		_refresh_ai_profile_choices(state)
+
+func _refresh_ai_profile_choices(state: Dictionary) -> void:
+	if is_instance_valid(valley_panel):
+		valley_panel.refresh_profiles(state)
+	if is_instance_valid(chronicle_panel):
+		chronicle_panel.refresh_profiles(state)
+	if is_instance_valid(ai_world_wizard):
+		ai_world_wizard.profiles_changed(state)
 
 func _selected_resident() -> Dictionary:
 	if mode == Mode.EDITOR or tribes_panel.is_choosing_footprint():
@@ -2118,6 +2210,14 @@ func _redo() -> void:
 		_report_edit(world.redo_edit())
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if is_instance_valid(settings_center) and settings_center.visible:
+		get_viewport().set_input_as_handled()
+		return
+	if is_instance_valid(ai_world_wizard) and ai_world_wizard.visible:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+			ai_world_wizard.close()
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		if selection_card.visible and not tile_context.visible and not spawn_species_menu.visible:
 			_dismiss_map_selection()
@@ -2232,6 +2332,7 @@ func _dismiss_tutorial_welcome() -> void:
 	preferences.save(_tutorial_preferences_path())
 
 func _open_tutorial() -> void:
+	if is_instance_valid(settings_center) and settings_center.visible: settings_center.close()
 	if not tutorial_active:
 		welcome_host.show()
 		tutorial_panel.show_welcome()

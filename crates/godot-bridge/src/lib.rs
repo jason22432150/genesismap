@@ -1137,6 +1137,50 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn wizard_chat_endpoint(&self, base: GString) -> GString {
+        genesis_ai_provider::wizard_chat_endpoint(&base.to_string())
+            .map(|s| GString::from(s.as_str()))
+            .unwrap_or_default()
+    }
+
+    #[func]
+    fn begin_ai_model_probe(
+        &mut self,
+        id: GString,
+        endpoint: GString,
+        require_key: bool,
+        tailnet: bool,
+        entered_key: GString,
+    ) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        ai_runtime::message(self.ai.begin_catalog(
+            &id.to_string(),
+            &endpoint.to_string(),
+            require_key,
+            tailnet,
+            zeroize::Zeroizing::new(entered_key.to_string()),
+        ))
+    }
+
+    // Discard-only, safe even after leaving God mode; cannot read data or
+    // trigger another request.
+    #[func]
+    fn discard_ai_model_probe(&mut self) {
+        self.ai.discard_catalog();
+    }
+
+    #[func]
+    fn poll_ai_model_probe(&mut self) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            self.ai.discard_catalog();
+            return GString::from(r#"{"state":"error","error":"unauthorized"}"#);
+        }
+        GString::from(self.ai.poll_catalog().as_str())
+    }
+
+    #[func]
     fn set_ai_profile(
         &mut self,
         id: GString,

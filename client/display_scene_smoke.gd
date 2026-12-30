@@ -49,6 +49,8 @@ static func _verify(app: Control) -> String:
 				return "headless preview advertised an unsupported native display"
 	if not app.resolution_info.text.contains("3D"):
 		return "settings do not display the 3D buffer size"
+	# Return from the modal before exercising real map picking and drag.
+	await UI._press_visible(app, "SettingsCenterClose")
 	for dims: Vector2i in [Vector2i(1366, 768), Vector2i(1920, 1080), Vector2i(2560, 1440), Vector2i(3840, 2160)]:
 		app.get_window().size = dims
 		await _settle(app)

@@ -1,6 +1,7 @@
 extends RefCounted
 ## Exercises the main scene via actual Viewport input events, without touching player saves.
 const AtlasView = preload("res://atlas_view.gd")
+const HUD = preload("res://hud_smoke.gd")
 
 static func _screen(app: Control, p: Vector2i) -> Vector2:
 	if app.full_map:
@@ -68,30 +69,20 @@ static func _open_for(app: Control, id: String) -> void:
 		await _press_visible(app, "Settings" if section == "settings" else "Tab" + section.capitalize())
 	if not tab.is_empty():
 		await _press_visible(app, tab)
+	if id=="Language" and is_instance_valid(app.settings_center) and app.settings_center.visible:
+		await _press_visible(app,"SettingsGeneral")
 
 static func _button(app: Control, id: String) -> void:
 	await _open_for(app, id)
 	await _press_visible(app, id)
+	if id=="Save" and is_instance_valid(app.settings_center) and app.settings_center.visible:
+		await _press_visible(app,"SettingsCenterClose")
 	# Legacy placement fixtures explicitly choose the retained 2D workspace.
 	if id in ["Generate", "Load", "Previous", "AutoLoad", "AutoPrevious"] and not app.full_map and not app.tutorial_active:
 		await _press_visible(app, "FullMap")
 
 static func _press_visible(app: Control, id: String) -> void:
-	var control := app.find_child(id, true, false) as Control
-	if control == null or not control.is_visible_in_tree():
-		return
-	await app.get_tree().process_frame
-	var ancestor := control.get_parent()
-	while ancestor != null:
-		if ancestor is ScrollContainer:
-			ancestor.ensure_control_visible(control)
-		ancestor = ancestor.get_parent()
-	await app.get_tree().process_frame
-	await app.get_tree().process_frame
-	var p := control.get_global_rect().get_center()
-	_mouse(app, p, true)
-	_mouse(app, p, false)
-	await app.get_tree().process_frame
+	await HUD._press(app,id)
 
 static func _choose(app: Control, index: int) -> void:
 	app.tool_select.select(index)

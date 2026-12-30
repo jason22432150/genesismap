@@ -90,6 +90,18 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert len(ids)==len(set(ids)) and len(ids)>100
                 assert not [x["id"] for x in rows if not x["available"] and x["type"]!="human_only"], [x["id"] for x in rows if not x["available"]]
                 assert action("state")["paused"]
+                human("wizard")
+                wizard_rows = action("inventory")
+                assert not [x["id"] for x in wizard_rows if x["type"]=="unreviewed"]
+                wizard_ids = {x["id"]:x for x in wizard_rows if x["id"].startswith("Wizard")}
+                assert all(wizard_ids[f"WizardRole{i}"]["type"]=="human_only" for i in range(6))
+                assert wizard_ids["WizardBudget"]["type"]=="human_only"
+                for ident in ["WizardKey","WizardProbe","WizardFinish","WizardRole0","StartAIWorld"]:
+                    action("get",False,id=ident)
+                    action("invoke",False,id=ident)
+                action("invoke",False,id="Step")
+                action("screenshot",False)
+                human("wizard_close")
                 action("get",False,id="AICredential");action("invoke",False,id="DebugMcpPair")
                 action("invoke",False,id="os.execute");action("set",False,id="Mode",value=True)
                 edit("Mode",1);button("TabMap");edit("Tool",2);edit("Terrain",1)

@@ -189,6 +189,9 @@ func _native_click(logical: Vector2) -> void:
 
 func _press(id: String) -> bool:
 	var control := app.find_child(id, true, false) as BaseButton
+	if is_instance_valid(app.settings_center) and app.settings_center.visible and control!=null and not app.settings_center.is_ancestor_of(control):
+		await _press("SettingsCenterClose")
+		control=app.find_child(id,true,false) as BaseButton
 	if control == null or control.disabled or not control.is_visible_in_tree():
 		return false
 	await process_frame

@@ -238,7 +238,7 @@ static func _exercise_archives(app: Control) -> String:
 		return "second Step did not rotate the automatic store"
 	var auto_two := str(app.world.snapshot_json())
 	app.auto_enabled = false
-	if not await HUD._press(app, "Save") or FileAccess.get_file_as_bytes(manual_path) == manual_bytes:
+	if not await _more(app,"save") or not await HUD._press(app, "Save") or FileAccess.get_file_as_bytes(manual_path) == manual_bytes:
 		return "manual generation 2 was not written"
 	var manual_two := str(app.world.snapshot_json())
 	manual_bytes = FileAccess.get_file_as_bytes(manual_path)
@@ -259,7 +259,7 @@ static func _exercise_archives(app: Control) -> String:
 		["AutoPrevious", auto_one], ["AutoLoad", auto_two],
 	]:
 		var button: String = entry[0]
-		if not await HUD._press(app, button) or str(app.world.snapshot_json()) != entry[1] \
+		if not await _more(app,"save") or not await HUD._press(app, button) or str(app.world.snapshot_json()) != entry[1] \
 				or not _role(app, app.Mode.GOD) or not _paused(app):
 			return "%s did not restore its exact generation while keeping God and paused" % button
 	if FileAccess.get_file_as_bytes(manual_path) != manual_bytes \

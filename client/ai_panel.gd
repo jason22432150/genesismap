@@ -54,7 +54,7 @@ func setup(owner_app: Control) -> void:
 	add_child(scope)
 	config_toggle = CheckButton.new()
 	config_toggle.name = "AIToggle"
-	config_toggle.text = app._tr("AI 設定（上帝模式）", "AI settings (God mode)")
+	config_toggle.text = app._tr("進階 AI 連線與代理設定（上帝模式）", "Advanced AI connections and agents (God mode)")
 	config_toggle.toggled.connect(_show_config)
 	add_child(config_toggle)
 	settings_box = VBoxContainer.new()
@@ -425,6 +425,7 @@ func _save_profile() -> void:
 			"Tailscale HTTP requires a literal IPv4 address and the full /v1/chat/completions path, with no key. Check the profile ID, model and limit too.") if tailnet else app._tr("無法儲存：請檢查連線 ID、端點、模型與連線數量。", "Could not save. Check the profile ID, URL, model and profile limit.")
 	_profile_note(translated)
 	refresh()
+	app._refresh_ai_profile_choices(app._read_ai_status())
 
 func _store_key() -> void:
 	if _blocks_key():

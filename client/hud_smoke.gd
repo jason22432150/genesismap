@@ -62,6 +62,11 @@ static func _canvas_rect(control: Control) -> Rect2:
 
 static func _press(app: Control, id: String) -> bool:
 	var node := app.find_child(id, true, false) as Control
+	# The settings workspace is modal for human input. Explicitly return
+	# to the game before a fixture tries to click a game control behind it.
+	if is_instance_valid(app.settings_center) and app.settings_center.visible and node != null and not app.settings_center.is_ancestor_of(node):
+		await _press(app, "SettingsCenterClose")
+		node = app.find_child(id,true,false) as Control
 	if node == null or not node.is_visible_in_tree():
 		return false
 	if node is BaseButton and node.disabled:
@@ -71,9 +76,23 @@ static func _press(app: Control, id: String) -> bool:
 	while parent != null:
 		if parent is ScrollContainer:
 			var pane := parent as ScrollContainer
-			if not _canvas_rect(pane).has_point(_canvas_rect(node).get_center()):
-				var delta := _canvas_rect(node).get_center().y - _canvas_rect(pane).get_center().y
-				pane.scroll_vertical += roundi(delta)
+			# Scrollbar rails are not clickable content. Scroll both axes
+			# until an actual control point lies inside the available clip.
+			var area := _canvas_rect(pane)
+			var horizontal := pane.get_h_scroll_bar()
+			var vertical := pane.get_v_scroll_bar()
+			if horizontal.visible:
+				area.size.y -= _canvas_rect(horizontal).size.y
+			if vertical.visible:
+				area.size.x -= _canvas_rect(vertical).size.x
+			var target := _canvas_rect(node).get_center()
+			var delta := target-area.get_center()
+			var scale := pane.get_global_transform_with_canvas().get_scale().abs()
+			if not area.grow(-2.0).has_point(target):
+				if target.x < area.position.x+2 or target.x > area.end.x-2:
+					pane.scroll_horizontal += roundi(delta.x/maxf(scale.x,0.01))
+				if target.y < area.position.y+2 or target.y > area.end.y-2:
+					pane.scroll_vertical += roundi(delta.y/maxf(scale.y,0.01))
 				await _settle(app)
 		parent = parent.get_parent()
 	var point := _canvas_rect(node).get_center()
@@ -81,6 +100,10 @@ static func _press(app: Control, id: String) -> bool:
 		return false
 	InputProbe._click(app, point)
 	await _settle(app)
+	# Existing fixtures deliberately exercise successful destructive actions.
+	# Follow the new actual explicit confirmation, not a synthetic signal.
+	if is_instance_valid(app.settings_center) and app.settings_center.visible and app.settings_center.confirm_box.visible and id not in ["SettingsConfirmAction","SettingsCancelAction"]:
+		return await _press(app,"SettingsConfirmAction")
 	return true
 
 static func _exclusive(app: Control, selected: String) -> bool:
@@ -178,8 +201,8 @@ static func _verify(app: Control) -> String:
 		var issue := await _layout(app, dimensions)
 		if not issue.is_empty():
 			return issue
-	if not _visible(app, "HudLargeText") or not _visible(app, "Language"):
-		return "settings drawer lost text-size or language control"
+	if not _visible(app, "HudLargeText") or not await _press(app,"SettingsGeneral") or not _visible(app, "Language") or not await _press(app,"SettingsDisplay"):
+		return "settings workspace lost text-size or language control"
 	var original_size: bool = app.hud_large_text
 	var font_size: int = app.run_button.get_theme_font_size("font_size")
 	if not await _press(app, "HudLargeText") or app.hud_large_text == original_size or app.run_button.get_theme_font_size("font_size") == font_size:

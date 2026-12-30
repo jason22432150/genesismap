@@ -3,6 +3,7 @@ extends VBoxContainer
 var app: Control
 var picks: Array[OptionButton] = []
 var aliases: Array[String] = []
+var profile_names := {}
 var start: Button
 var guide: Label
 var story: Label
@@ -58,14 +59,14 @@ func _start() -> void:
 	app.message = app._tr("代理指派未完成，未接上的村落採離線規則。", "An assignment failed; unassigned villages use offline rules.") if failed else app._tr("觀察開始。每 60 Tick 收成一次，看看誰會在鄰居缺糧時伸出援手。", "Watch each 60-tick harvest. Who helps when the other village runs short?")
 	app._update_readout()
 
-func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
+func refresh_profiles(ai: Dictionary) -> void:
 	var next: Array[String] = ["local"]
 	var names := {"local": app._tr("離線規則", "Offline rules")}
 	for profile: Dictionary in ai.get("profiles", []):
 		var alias := str(profile.get("id", ""))
 		next.append(alias)
 		names[alias] = "%s · %s" % [alias, str(profile.get("model", ""))]
-	if next != aliases:
+	if next != aliases or names != profile_names:
 		for pick in picks:
 			var old := aliases[pick.selected] if pick.selected >= 0 and pick.selected < aliases.size() else "local"
 			pick.clear()
@@ -73,6 +74,11 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 				pick.add_item(names[alias])
 			pick.select(maxi(0, next.find(old)))
 		aliases = next
+		profile_names = names
+
+func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
+	refresh_profiles(ai)
+	var names := profile_names
 	start.disabled = app.tutorial_active or app.mode != app.Mode.GOD or not app.paused
 	visible = view.get("valley") is Dictionary and not app.tutorial_active
 	if not visible:
