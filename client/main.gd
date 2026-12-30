@@ -30,6 +30,7 @@ const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
 const AIWorldWizard = preload("res://ai_world_wizard.gd")
 const LocalAIPreset = preload("res://local_ai_preset.gd")
+const ControlWindow = preload("res://control_window.gd")
 const AISmoke = preload("res://ai_smoke.gd")
 const TailnetProviderSmoke = preload("res://tailnet_provider_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
@@ -122,6 +123,10 @@ var _sidebar_scroll := Vector2i.ZERO
 var _sidebar_focus: WeakRef
 var _sidebar_revision := 0
 var observation_layout: ObservationLayout
+var control_window: ControlWindow
+var control_window_toggle: Button
+var chronicle_toggle_button: Button
+var wizard_start_button: Button
 var journal_map_toggle: Button
 var hud_settings: Button
 var display_settings: DisplaySettings
@@ -439,13 +444,16 @@ func _make_layout() -> void:
 	header_row.add_child(fit_detail_button)
 	header_row.add_child(full_map_button)
 	header_row.add_child(detail_map_button)
-	header_row.add_child(_button(_tr("文明紀事", "Chronicle"), func(): chronicle_panel.toggle(), "ChronicleToggle"))
-	var wizard_entry := _button(_tr("開始 AI 世界", "Start AI World"), func(): ai_world_wizard.open(), "StartAIWorld")
-	HudShell.style_button(wizard_entry, "selected")
-	header_row.add_child(wizard_entry)
-	journal_map_toggle = _button(_tr("手札", "Journal"), func(): valley_journal.toggle(), "ValleyJournalMapToggle")
+	chronicle_toggle_button = _button(_tr("文明紀事", "Chronicle"), _toggle_chronicle, "ChronicleToggle")
+	header_row.add_child(chronicle_toggle_button)
+	wizard_start_button = _button(_tr("開始 AI 世界", "Start AI World"), func(): ai_world_wizard.open(), "StartAIWorld")
+	HudShell.style_button(wizard_start_button, "selected")
+	header_row.add_child(wizard_start_button)
+	journal_map_toggle = _button(_tr("手札", "Journal"), _toggle_journal, "ValleyJournalMapToggle")
 	header_row.add_child(journal_map_toggle)
 	journal_map_toggle.hide()
+	control_window_toggle = _button(_tr("雙視窗", "2 windows"), func(): control_window.toggle(), "ControlWindowToggle")
+	header_row.add_child(control_window_toggle)
 	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -542,6 +550,11 @@ func _make_layout() -> void:
 	settings_center = SettingsCenter.new()
 	add_child(settings_center)
 	settings_center.setup(self)
+	control_window = ControlWindow.new()
+	control_window.hide()
+	add_child(control_window)
+	control_window.setup(self)
+	_sync_control_window_toggle()
 	resized.connect(_resize_hud)
 	_resize_hud()
 
@@ -610,13 +623,16 @@ func _resize_hud() -> void:
 	_restyle_hud_navigation(_hud_text_scale())
 
 func _restyle_hud_navigation(font_scale: float) -> void:
-	var compact_layout := _window_density_active() or size.y < 745.0 or size.x < 1110.0
-	hud_navigation.restyle(chinese, hud_large_text, compact_layout, font_scale)
+	var detached := is_instance_valid(control_window) and control_window.detached
+	var compact_layout := control_window.content.size.y < 745.0 if detached else (_window_density_active() or size.y < 745.0 or size.x < 1110.0)
+	hud_navigation.restyle(chinese, hud_large_text, compact_layout, control_window.font_scale() if detached else font_scale)
 	if is_instance_valid(hud_expand):
 		hud_expand.refresh(active_section, chinese, hud_large_text, font_scale)
 		hud_collapse.tooltip_text = _tr("收合控制面板", "Collapse controls")
 	if is_instance_valid(journal_map_toggle):
 		journal_map_toggle.text = _tr("手札", "Journal")
+	if is_instance_valid(chronicle_toggle_button): chronicle_toggle_button.text = _tr("文明紀事", "Chronicle")
+	if is_instance_valid(wizard_start_button): wizard_start_button.text = _tr("開始 AI 世界", "Start AI World")
 	if is_instance_valid(observation_layout):
 		observation_layout.localize(chinese)
 
@@ -750,6 +766,10 @@ func _apply_hud_fonts(font_scale: float) -> void:
 	_sync_sidebar()
 	_restyle_hud_navigation(font_scale)
 	_resize_label_tree(self, font_scale)
+	if is_instance_valid(control_window):
+		control_window.localize()
+		control_window._resize_controls()
+		_sync_control_window_toggle()
 
 func _fixed_hud_line(label: Label) -> Label:
 	label.set_meta("hud_fixed_line", true)
@@ -784,6 +804,9 @@ func _resize_label_tree(node: Control, font_scale: float) -> void:
 			_resize_label_tree(child, font_scale)
 
 func _build_fixed_toolbar() -> void:
+	# Language rebuild may replace labels and controls; return the old live
+	# toolbar before freeing it, then borrow the newly rebuilt originals.
+	if is_instance_valid(control_window) and control_window.detached: control_window.restore_toolbar()
 	_clear_children(hud_top)
 	var title_group := _column(hud_top)
 	title_group.add_theme_constant_override("separation", 0)
@@ -823,6 +846,7 @@ func _build_fixed_toolbar() -> void:
 	hud_settings = _button(_tr("設定", "Settings"), _on_hud_navigation.bind("settings"), "Settings")
 	hud_settings.custom_minimum_size = Vector2(77, 38)
 	hud_top.add_child(hud_settings)
+	if is_instance_valid(control_window) and control_window.detached: control_window.borrow_toolbar()
 
 func _set_speed(next: int) -> void:
 	speed_index = clampi(next, 0, SPEEDS.size() - 1)
@@ -1287,10 +1311,12 @@ func _sync_sidebar() -> void:
 		return
 	var welcome := tutorial_panel.visible and not tutorial_active and tutorial_panel.get_parent() == welcome_host
 	# Tutorial and first-run instructions are never hidden by a rail preference.
-	var narrow := hud_collapsed and not tutorial_active and not welcome
-	hud_panel.custom_minimum_size.x = (110.0 if hud_large_text or not chinese else 92.0) if narrow else (290.0 if hud_large_text else 272.0)
+	var detached := is_instance_valid(control_window) and control_window.detached
+	var narrow := hud_collapsed and not tutorial_active and not welcome and not detached
+	hud_navigation.set_detached_layout(detached)
+	hud_panel.custom_minimum_size.x = 0.0 if detached else ((110.0 if hud_large_text or not chinese else 92.0) if narrow else (290.0 if hud_large_text else 272.0))
 	hud_heading.visible = not narrow
-	hud_collapse.visible = not narrow and not tutorial_active and not welcome
+	hud_collapse.visible = not narrow and not tutorial_active and not welcome and not detached
 	hud_expand.visible = narrow
 	hud_navigation.visible = not narrow and not tutorial_active
 	welcome_host.visible = welcome
@@ -1342,8 +1368,28 @@ func _sync_observation_layout() -> void:
 	if not is_instance_valid(observation_layout) or not is_instance_valid(valley_journal): return
 	var chapter_open := is_instance_valid(chronicle_panel) and chronicle_panel.visible
 	journal_map_toggle.visible = valley_journal.eligible() and not tutorial_active
-	journal_map_toggle.disabled = chapter_open
-	observation_layout.set_journal(valley_journal.visible and not chapter_open and not tutorial_active, valley_journal.wide)
+	var detached := is_instance_valid(control_window) and control_window.detached
+	journal_map_toggle.disabled = chapter_open and not detached
+	observation_layout.set_journal(valley_journal.visible and not chapter_open and not tutorial_active and not detached, valley_journal.wide if not detached else false)
+	if detached: control_window.content_changed()
+
+func _toggle_chronicle() -> void:
+	if is_instance_valid(control_window) and control_window.detached:
+		control_window.select_page("chronicle")
+		control_window.grab_focus()
+	else: chronicle_panel.toggle()
+
+func _toggle_journal() -> void:
+	if is_instance_valid(control_window) and control_window.detached:
+		control_window.select_page("journal")
+		control_window.grab_focus()
+	else: valley_journal.toggle()
+
+func _sync_control_window_toggle() -> void:
+	if not is_instance_valid(control_window_toggle) or not is_instance_valid(control_window): return
+	control_window_toggle.text = _tr("停駐", "Dock") if control_window.detached else _tr("雙視窗", "2 windows")
+	control_window_toggle.disabled = not control_window.detached and not control_window.can_detach()
+	control_window_toggle.tooltip_text = _tr("關閉副窗並復原三欄", "Dock the control window") if control_window.detached else (_tr("以獨立原生視窗顯示控制與手札", "Open independent controls and journal") if control_window.supported else _tr("此環境不支援獨立窗；保留三欄", "Native secondary window unavailable; use split layout"))
 
 func _toggle_language() -> void:
 	_close_tile_context()
@@ -1892,6 +1938,9 @@ func _poll_ai_status(refresh_panel := true) -> void:
 	if not is_instance_valid(world_atlas) or not is_instance_valid(world):
 		return
 	var state := _read_ai_status()
+	if is_instance_valid(control_window):
+		control_window.update_status(state)
+		_sync_control_window_toggle()
 	if _project_resident_ai(state):
 		if follow_id > 0 and not tutorial_active and is_instance_valid(resident_details):
 			for person: Dictionary in ui_snapshot.get("residents", []):
@@ -1935,6 +1984,9 @@ func _species_name(raw: String) -> String:
 func _refresh() -> void:
 	ui_snapshot = JSON.parse_string(world.view_json())
 	var ai_state := _read_ai_status()
+	if is_instance_valid(control_window):
+		control_window.update_status(ai_state)
+		_sync_control_window_toggle()
 	# Update inspection first and apply badges after redraw, since the atlas
 	# may still be holding nodes from a different world at this point.
 	_project_resident_ai(ai_state, false)
@@ -2478,6 +2530,7 @@ func _enter_tutorial() -> bool:
 	_close_tile_context()
 	if tutorial_active:
 		return false
+	if is_instance_valid(control_window) and control_window.detached: control_window.dock()
 	atlas.resident_layer.reset_residents()
 	var practice: Object = ClassDB.instantiate("GenesisWorld")
 	if practice == null or not practice.begin_tutorial() or not practice.set_player_mode(Mode.EDITOR):

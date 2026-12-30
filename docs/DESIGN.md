@@ -113,3 +113,8 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 
 - 方案：不用 `.env` 自動啟動服務、不持久化原生連線或憑證；採專案根 `.env` 只提供本機無金鑰模型草稿。四個欄位：`GENESIS_AI_PROFILE`、`GENESIS_AI_BASE_URL`、`GENESIS_AI_MODEL`、`GENESIS_AI_LLAMA_CPP`；只接受字面 loopback，拒絕 URL 憑證、變數/命令展開、未知或重複欄位及秘密欄位。缺失/錯誤回到人工輸入、不顯示原始內容。預覽封裝不讀取開發 `.env`，Git 忽略 `.env`。
 - 計畫：①原生 parser 與 UI 先寫失敗 probe，驗證拒絕惡意/錯誤設定、沒有設定回到原本流程；②正常啟動從確定的 source 專案根讀一次，嚮導及進階帶入草稿並顯示來源，只在真人儲存後成為原生連線，雙谷新角色空白時選剛確認的草稿；不限次數預設關閉，仍須獨立人工勾選與原生驗證；③驗證實際 Godot UI、MCP 203 安全分類、封裝無 `.env`、Rust 及既有回歸；僅用本地 clone、忽略目錄隔離測試、未授權不 commit/push。
+
+## P07-T17-R01 — 獨立控制中心視窗（使用者已核准雙視窗）
+
+- 預設三欄保留。主窗「雙視窗」只在 Godot 支援時以原生非模態 `Window.force_native` 開出副窗，不變更根 viewport 的 embed 設定。副窗固定原世界控制列、唯讀 AI 概況與重新停駐按鈕；寬版同時呈現原控制面板及手札，窄版以分頁切換控制、手札與文明紀事。主窗只保留標題、即時時間狀態、可互動地圖和地圖操作。不複製控制、模擬、世界、排程或模型。副窗可調尺寸/移往其他螢幕，按主窗停駐或關閉副窗即放回原位置、選擇、捲動、相機及原本收合偏好。內容變更不影響主窗尺寸。原本主窗的設定／AI 嚮導／MCP 人工確認仍維持 modal，副窗暫停輸入，教學回到停駐。無 native 視窗則保留原三欄。
+- 實作計畫：①合成 Godot probe 先驗證實際 windows ID、root embed 不變、同一 world、手札/dock 路徑不足時出錯；②實作單一 native window 管理 reparent、視窗可關閉、分頁/主窗入口、DPI/字體/焦點隔離和 modal 保護；③MCP 僅掃描明確 control root，新增 stable ID，保留人工授權、舊 controls 完整；④headless fallback + 真實原生兩窗 fixture 檢查尺寸、相機、手札、關閉與再開、繁英／大字、跨窗 modal，合成 framebuffer 截圖與完整 Rust/Godot/MCP/封裝。保持當前本地分支，獨立審查後 commit，禁止未批准 push。

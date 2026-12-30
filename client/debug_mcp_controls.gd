@@ -1,7 +1,7 @@
 extends RefCounted
 ## Closed registry. Input can only address reviewed, stable controls, never a node path,
 ## method name or arbitrary input event. Re-resolve after HUD/language reconstruction.
-const BUTTONS := "HudCollapse HudExpand ValleyJournalMapToggle ValleyJournalToggle ValleyJournalClose ValleyJournalDock ValleyJournalWide ValleyJournalAll ValleyJournalModel ValleyJournalLocal ValleyJournalAid ValleyJournalFollow ValleyJournalLatest Settings SettingsCenterClose SettingsGeneral SettingsDisplay SettingsControls SettingsAdvanced TabObserve TabMap TabResidents TabBuild TabTribes TabMore TribeEconomy TribeDiplomacy MoreWorld MoreSave MoreAI MoreHelp RunPause Step FullMap DetailMap FitDetail Rotate ZoomIn ZoomOut PanLeft PanRight PanUp PanDown CloseSelectionCard FocusObject SelectionCardDetails ChronicleToggle CloseChronicle ChronicleHistory ChroniclePeople ChronicleNations ChronicleBattle ChronicleSetup ChronicleFollow ChronicleBattleFocus CivilizationSetup ApplySelection ClearSelection Undo Redo Spawn Generate ActivateEcology EcologyDemo ResidentialDemo SurvivalDemo TribalDemo PlayableDemo StartCivilization StartValley LocateTribe FoundTribe SendTribeOrder Pact DeclareWar Betray Peace Save Load Previous AutoLoad AutoPrevious BeginnerTutorial TutorialStart TutorialLocate TutorialPlaceFood TutorialStep TutorialObserve TutorialFinish TutorialRestart TutorialSkip Language DisplayResolutionReset AIProfileSave AIAssign AITrigger"
+const BUTTONS := "ControlWindowToggle ControlWindowDock ControlWindowControls ControlWindowJournal ControlWindowChronicle HudCollapse HudExpand ValleyJournalMapToggle ValleyJournalToggle ValleyJournalClose ValleyJournalDock ValleyJournalWide ValleyJournalAll ValleyJournalModel ValleyJournalLocal ValleyJournalAid ValleyJournalFollow ValleyJournalLatest Settings SettingsCenterClose SettingsGeneral SettingsDisplay SettingsControls SettingsAdvanced TabObserve TabMap TabResidents TabBuild TabTribes TabMore TribeEconomy TribeDiplomacy MoreWorld MoreSave MoreAI MoreHelp RunPause Step FullMap DetailMap FitDetail Rotate ZoomIn ZoomOut PanLeft PanRight PanUp PanDown CloseSelectionCard FocusObject SelectionCardDetails ChronicleToggle CloseChronicle ChronicleHistory ChroniclePeople ChronicleNations ChronicleBattle ChronicleSetup ChronicleFollow ChronicleBattleFocus CivilizationSetup ApplySelection ClearSelection Undo Redo Spawn Generate ActivateEcology EcologyDemo ResidentialDemo SurvivalDemo TribalDemo PlayableDemo StartCivilization StartValley LocateTribe FoundTribe SendTribeOrder Pact DeclareWar Betray Peace Save Load Previous AutoLoad AutoPrevious BeginnerTutorial TutorialStart TutorialLocate TutorialPlaceFood TutorialStep TutorialObserve TutorialFinish TutorialRestart TutorialSkip Language DisplayResolutionReset AIProfileSave AIAssign AITrigger"
 const OPTIONS := "Mode Speed Tool Terrain Species Follow Deposit DisplayResolution HudTextSize TribeRoster TribeSpecies TribeAction HarvestResource Building TradeTarget TradeGive TradeReceive NationPolicy DiplomacyActor DiplomacyTarget AIActorType AIActor AIAgentProfile ChronicleResident ChronicleProfile0 ChronicleProfile1 ChronicleProfile2 ChronicleProfile3 ChronicleProfile4 ChronicleProfile5 ValleyProfile0 ValleyProfile1"
 const NUMBERS := "Radius Elevation Amount Density WorldWidth WorldHeight TribePopulation HarvestAmount CraftBatches TradeGiveAmount TradeReceiveAmount AIPeriod AIBudget ChronicleBudget"
 const TOGGLES := "Grid GuardDuty CombatRule NewWorldEcology AutosaveEnabled HudLargeText AIToggle AIRequiresKey AILlamaCppCompatibility AIPauseOnFailure ChronicleModelsOnly"
@@ -24,6 +24,9 @@ func lookup() -> void:
 	nodes.clear()
 	unreviewed.clear()
 	_scan(app)
+	# Scan only the explicitly owned, detached root; never arbitrary windows.
+	if is_instance_valid(app.control_window):
+		_scan(app.control_window.content)
 
 func _scan(n: Node) -> void:
 	# Detached old controls are freed at frame end. Do not cross native dialogs,
@@ -239,6 +242,11 @@ func run(tool: String, args: Dictionary, dry := false) -> Dictionary:
 	if n == null: return failure("Control unavailable")
 	var before := view(id,true)
 	if tool == "get": return success(before)
+	# During a primary settings modal, detached controls remain inert for
+	# MCP as well as human input; native pending approvals are separately
+	# guarded by the existing server. Do not block that approved action.
+	if app.control_window.detached and app.settings_center.visible and n.get_window()==app.control_window:
+		return failure("Primary settings are open; detached controls are suspended")
 	if not before.enabled or not before.visible: return failure("Control hidden or disabled; navigate using inventory first")
 	if tool == "invoke":
 		if types[id] != "button": return failure("Use set for editable controls")

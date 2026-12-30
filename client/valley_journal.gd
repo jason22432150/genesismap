@@ -28,6 +28,7 @@ var _world_key := ""
 var _eligible := false
 var _language := false
 var _restoring_scroll := false
+var _detached := false
 var _scroll_revision := 0
 
 func setup(owner: Control) -> void:
@@ -150,8 +151,14 @@ func _update_buttons() -> void:
 		if key != filter_key: _filter_buttons[key].disabled = false
 	_dock.disabled = not wide
 	_wide_button.disabled = wide
+	_dock.visible = not _detached
+	_wide_button.visible = not _detached
 	_follow_button.text = _tr("跟隨開", "Follow on") if following else _tr("跟隨停", "Follow off")
 	_follow_button.tooltip_text = _tr("有新收成時自動回最新；向下瀏覽時暫停。", "Follow new harvests at the top; scrolling older pauses follow.")
+
+func set_detached(value: bool) -> void:
+	_detached = value
+	_update_buttons()
 
 func eligible() -> bool:
 	return _eligible

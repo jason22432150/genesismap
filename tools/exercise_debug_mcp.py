@@ -87,8 +87,21 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert len(rpc("tools/list",{})["tools"])==11
                 rows=action("inventory")
                 ids=[x["id"] for x in rows]
-                assert len(ids)==len(set(ids)) and len(ids)>=203
+                assert len(ids)==len(set(ids)) and len(ids)>=208
                 assert not [x["id"] for x in rows if not x["available"] and x["type"]!="human_only"], [x["id"] for x in rows if not x["available"]]
+                assert all(next(x for x in rows if x["id"]==name)["type"]=="button" for name in ("ControlWindowToggle","ControlWindowDock","ControlWindowControls","ControlWindowJournal","ControlWindowChronicle"))
+                native_toggle = next(x for x in rows if x["id"]=="ControlWindowToggle")
+                if not render:
+                    assert not native_toggle["enabled"]
+                elif native_toggle["enabled"]:
+                    button("ControlWindowToggle")
+                    detached = {x["id"]:x for x in action("inventory")}
+                    if detached["ControlWindowDock"]["visible"]:
+                        assert detached["RunPause"]["visible"]
+                        button("ControlWindowControls")
+                        button("ControlWindowDock")
+                        docked = {x["id"]:x for x in action("inventory")}
+                        assert not docked["ControlWindowDock"]["visible"] and docked["RunPause"]["visible"]
                 assert action("state")["paused"]
                 human("wizard")
                 wizard_rows = action("inventory")

@@ -64,6 +64,8 @@ var _chinese := true
 var _large := false
 var _compact := false
 var _font_scale := 1.0
+var _detached_grid: GridContainer
+var _detached_layout := false
 
 
 func _ready() -> void:
@@ -163,6 +165,25 @@ func set_active(key: String) -> void:
 	_apply_active()
 
 
+func set_detached_layout(value: bool) -> void:
+	if value == _detached_layout: return
+	_ensure_navigation()
+	_detached_layout = value
+	if value:
+		if not is_instance_valid(_detached_grid):
+			_detached_grid=GridContainer.new()
+			_detached_grid.columns=2
+			_detached_grid.add_theme_constant_override("h_separation",4)
+			_detached_grid.add_theme_constant_override("v_separation",3)
+			add_child(_detached_grid)
+		_detached_grid.show()
+		for key in SECTION_KEYS: category_buttons[key].reparent(_detached_grid,false)
+	else:
+		for key in SECTION_KEYS: category_buttons[key].reparent(self,false)
+		_detached_grid.hide()
+	_apply_layout()
+
+
 func restyle(chinese: bool, large: bool, compact: bool, font_scale := 1.0) -> void:
 	_chinese = chinese
 	_large = large
@@ -176,7 +197,7 @@ func _apply_layout() -> void:
 	add_theme_constant_override("separation", 3 if _compact else 5)
 	var title_size := (20 if _large else 17) if _compact else (24 if _large else 21)
 	var hint_size := (15 if _large else 13) if _compact else (17 if _large else 15)
-	var row_height := (52 if _large else 46) if _compact else (63 if _large else 55)
+	var row_height := (42 if _large else 36) if _detached_layout else ((52 if _large else 46) if _compact else (63 if _large else 55))
 	for key in SECTION_KEYS:
 		var localized: Array = NAV[key]
 		var index := 0 if _chinese else 2
@@ -188,15 +209,17 @@ func _apply_layout() -> void:
 		var hint: Label = _hints[key]
 		title.text = localized[index]
 		hint.text = localized[index + 1]
+		hint.visible = not _detached_layout
 		title.add_theme_font_size_override("font_size", font_pixels(title_size, _font_scale))
 		hint.add_theme_font_size_override("font_size", font_pixels(hint_size, _font_scale))
 		var icon: TextureRect = _icons[key]
-		icon.custom_minimum_size.x = 22 if _compact else 27
+		icon.custom_minimum_size.x = 18 if _detached_layout else (22 if _compact else 27)
 		var rail: Panel = _rails[key]
-		rail.custom_minimum_size.y = 26 if _compact else 34
+		rail.custom_minimum_size.y = 24 if _detached_layout else (26 if _compact else 34)
 		var margins: MarginContainer = _row_margins[key]
 		margins.add_theme_constant_override("margin_left", 4)
-		margins.add_theme_constant_override("margin_right", 11 if _compact else 15)
+		margins.add_theme_constant_override("margin_right", 5 if _detached_layout else (11 if _compact else 15))
+		_arrows[key].visible = not _detached_layout
 		margins.add_theme_constant_override("margin_top", 0)
 		margins.add_theme_constant_override("margin_bottom", 0)
 
