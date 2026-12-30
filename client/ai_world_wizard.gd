@@ -2,6 +2,7 @@ extends ColorRect
 ## Explicit human-only setup. Existing game profile and simulation rules remain authoritative.
 const BudgetDisplay = preload("res://ai_budget_display.gd")
 const Shell = preload("res://hud_shell.gd")
+const LocalAIPreset = preload("res://local_ai_preset.gd")
 var app: Control
 var step := 0
 var scenario := 0
@@ -10,6 +11,8 @@ var panel: PanelContainer
 var scroll: ScrollContainer
 var heading: Label
 var feedback: Label
+var preset_hint: Label
+var _preset_roles_id := ""
 var summary: Label
 var scenario_pick: OptionButton
 var alias: LineEdit
@@ -206,6 +209,7 @@ func _build_scenarios() -> void:
 func _build_connections() -> void:
 	var page := pages[1]
 	_hint(page, _tr("已有連線或想完全離線？直接下一步即可。新增請先填服務位址，主動測試清單或手填模型。", "Already configured or prefer offline? Continue. To add a connection, enter its base, explicitly read the catalog or type a model."))
+	preset_hint = _hint(page, "")
 	alias = _field(page, _tr("連線名稱（英數、-、_）", "Connection alias"), 32)
 	alias.name = "WizardAlias"
 	address = _field(page, _tr("服務位址，例如 http://127.0.0.1:8080", "Service base, e.g. http://127.0.0.1:8080"), 384)
@@ -338,7 +342,17 @@ func open() -> void:
 	_created_endpoint = ""
 	_created_model = ""
 	_key_needed = false
+	_preset_roles_id = ""
+	var preset: Dictionary = app.local_ai_preset
+	if preset.get("status") == "loaded":
+		alias.text = preset.profile
+		address.text = preset.base
+		model.text = preset.model
+		llama.set_pressed_no_signal(preset.llama)
 	_changed()
+	preset_hint.text = LocalAIPreset.hint(app, preset)
+	preset_hint.visible = not preset_hint.text.is_empty()
+	if not preset_hint.text.is_empty(): feedback.text = preset_hint.text
 	_return_focus = weakref(get_viewport().gui_get_focus_owner()) if get_viewport().gui_get_focus_owner() != null else weakref(app.find_child("StartAIWorld", true, false))
 	_suspend_outside_focus(app)
 	show()
@@ -470,6 +484,9 @@ func _save() -> void:
 	_clear_key()
 	app.ai_panel.refresh()
 	app._refresh_ai_profile_choices(app._read_ai_status())
+	var preset: Dictionary = app.local_ai_preset
+	if preset.get("status") == "loaded" and id == preset.profile and address.text.strip_edges() == preset.base and model_name == preset.model and not requires_key.button_pressed and not tailnet.button_pressed:
+		_preset_roles_id = id
 	var tested := model_name in _tested_models
 	feedback.text = _tr("連線已設定；%s；尚未送出推論。", "Connection configured; %s; no inference sent.") % (_tr("API／模型清單已測試", "API/catalog tested") if tested else _tr("API 未測試", "API not tested"))
 	if unlimited_local.button_pressed:
@@ -497,7 +514,10 @@ func _build_roles() -> void:
 	role_picks.clear()
 	role_caption = _role_names()
 	available = _profile_options(app._read_ai_status())
-	while role_ids.size() < role_caption.size(): role_ids.append("")
+	while role_ids.size() < role_caption.size():
+		# Only the two-valley setup receives the explicitly saved preset.
+		# Never replace an already selected role or pick a remote provider.
+		role_ids.append(_preset_roles_id if scenario == 0 and available.has(_preset_roles_id) else "")
 	for i in range(role_caption.size()):
 		_hint(roles_box, role_caption[i])
 		var pick := app._options(roles_box, [_tr("請選擇", "Choose…")], "WizardRole%d" % i) as OptionButton

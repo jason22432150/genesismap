@@ -287,3 +287,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - Foundation #7（Run 52744478956 Attempt 1，HEAD `5dc0e09`）Windows 通過（job 163245650536），Linux（job 163245650970）通過 Rust 及原生 Godot smoke（包括三欄/手札），但 1600×1000 實際截圖在第 60 Tick 因原測試硬性要求左側 observer drawer 的舊 story 元件可見而失敗。新版預設收成窄欄，手札已移入右側獨立容器，因此舊測試並非新設計的可見性契約。整體 CI 1/2，不視為通過。
 - 僅修正 `tools/valley_screens.gd`：居民頁透過原生展開控制恢復可見、觀察頁透過收合控制回到三欄；驗證左窄欄、中央地圖、右手札、分隔線同時可見且矩形不重疊，60/120 Tick 分別必須有真實 1/2 季記錄且所有列完整可見。仍輸出既有四張真實 framebuffer PNG，使用既有 synthetic localhost 模型 fixture，未變更遊戲 runtime、授權或打包驗證。
 - 隔離本機 Mac GL Compatibility 真實 1600×1000 capture rc0，四張原生 PNG 及 `GENESIS_VALLEY_RENDERED_PNG_OK` 均確認。新提交 Windows/Linux Foundation 待驗證。
+
+### P07-T16-R01 — 本機 `.env` AI 模型草稿
+
+- 使用者要求重開遊戲不必每次填寫本機模型連線。直接延續本機 `feat/three-pane-observation`（基礎使用者提交 `b43ba71`），未切換分支或建立新 worktree。新增 `.env.example` 與本機忽略 `.env`，固定由自身 source checkout 根位置讀取，僅四個白名單非秘密欄位；拒絕其他欄位、重複、展開語法、非 loopback、URL 憑證、無效 port、過長及 symlink。實際本機設定不進文件、Git 或封裝。
+- 四步嚮導與進階 AI UI 預填並標出 `.env` 來源；人工確認保存後才能建立原生連線；雙谷分配可預填本次明確儲存的連線，保留手動選擇。不限次數不由檔案授權，原人工勾選／native 驗證與 MCP 規則保留。沒有自動建立 SSH、GET、POST、開始世界、讀寫 API Key 或遊戲存檔；預覽包不讀開發 `.env`，QA 不讀真實檔案。
+- TDD 紅燈缺少 loader，實作後實際 Godot 檢測通過：安全解析、源碼根/缺失/封裝/符號連結、UI 草稿/人工儲存有限連線、雙部落與手動編輯、人工不限權限、確認前不替換世界；synthetic loopback HTTP 計數零 GET/POST。Mac 本機完整 Rust 169 pass、5 原有 ignored、0 failed，fmt/Clippy rc0；完整 Godot 53 個成功標記 rc0；MCP E2E 203 IDs rc0；Python 5/5（含 `.env`/`.env.example` 不編入 client payload，新 runtime 與 UID 完整，測試使用獨立暫存 index，不改使用者 staging）。實際正在運行的遊戲未關閉、重啟或替換，不改真實存檔／模型連線與原 native binary。未 commit/push、未執行這些修改的 Windows/Linux CI，待獨立審查。

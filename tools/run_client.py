@@ -18,6 +18,7 @@ from valley_probe import exercise_valley
 from chronicle_probe import exercise_chronicle
 from battle_probe import exercise_battle
 from wizard_probe import exercise_wizard
+from local_ai_preset_probe import exercise_preset
 from resident_ai_activity_probe import run_resident_ai_activity_probe
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -244,6 +245,7 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "valley_journal_probe.gd")], "GENESIS_VALLEY_JOURNAL_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "three_pane_probe.gd")], "GENESIS_THREE_PANE_UI_OK")
         exercise_wizard(engine, CLIENT)
+        exercise_preset(engine, CLIENT, tmp)
         run_resident_ai_activity_probe(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",
                         str(tmp / "playable-test.sqlite")], "GENESIS_PLAYABLE_NATIVE_OK")

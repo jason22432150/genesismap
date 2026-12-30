@@ -6,3 +6,8 @@
 __pycache__/
 
 /dist/
+
+# Local non-secret AI drafts; never commit machine-local .env files.
+.env
+.env.*
+!.env.example

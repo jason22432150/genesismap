@@ -29,6 +29,7 @@ const FootprintSmoke = preload("res://building_footprints_smoke.gd")
 const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
 const AIWorldWizard = preload("res://ai_world_wizard.gd")
+const LocalAIPreset = preload("res://local_ai_preset.gd")
 const AISmoke = preload("res://ai_smoke.gd")
 const TailnetProviderSmoke = preload("res://tailnet_provider_smoke.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
@@ -80,6 +81,7 @@ const INSPECTOR_INSET := 280.0
 var debug_mcp
 var debug_world_generation := 0
 var world: Object
+var local_ai_preset: Dictionary = {} # Non-secret source draft; injectable only by native isolated probes.
 var tutorial_panel: TutorialPanel
 var tutorial_active := false
 var _practice_previous := {}
@@ -237,6 +239,7 @@ func _ready() -> void:
 		if DisplayServer.get_name() == "headless":
 			get_tree().quit(2)
 		return
+	if local_ai_preset.is_empty(): local_ai_preset = LocalAIPreset.read_source()
 	world = ClassDB.instantiate("GenesisWorld")
 	world.begin_ecology_world(42, 512, 512)
 	world.set_player_mode(mode)

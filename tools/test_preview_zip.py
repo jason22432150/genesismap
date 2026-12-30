@@ -22,7 +22,7 @@ class PreviewArchiveTests(unittest.TestCase):
                 "materials/motion.gdshader": b"shader_type spatial;\n",
                 "materials/motion.gdshader.uid": b"uid://test-motion\n",
             }
-            non_runtime = {"display-preferences.cfg": b"display", "world.sqlite3": b"private"}
+            non_runtime = {"display-preferences.cfg": b"display", "world.sqlite3": b"private", ".env": b"synthetic-private", ".env.example": b"synthetic-example"}
             for name, data in (runtime | non_runtime).items():
                 (source / name).write_bytes(data)
             files = "\n".join(f"client/{path}" for path in runtime | non_runtime)
@@ -97,7 +97,7 @@ class PreviewArchiveTests(unittest.TestCase):
             # source-only list or a guide from a different branch.
             self.assertEqual(guide_file.read_bytes(), (ROOT / "docs" / "AI-GUIDE.md").read_bytes())
             self.assertEqual(registry_file.read_bytes(), (ROOT / "client" / "debug_mcp_controls.gd").read_bytes())
-            for runtime in ("hud_rail.gd", "hud_rail.gd.uid", "observation_layout.gd", "observation_layout.gd.uid"):
+            for runtime in ("hud_rail.gd", "hud_rail.gd.uid", "observation_layout.gd", "observation_layout.gd.uid", "local_ai_preset.gd", "local_ai_preset.gd.uid"):
                 self.assertEqual((game / runtime).read_bytes(), (ROOT / "client" / runtime).read_bytes())
             guide = guide_file.read_text(encoding="utf-8")
             registry = registry_file.read_text(encoding="utf-8")

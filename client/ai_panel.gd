@@ -2,6 +2,7 @@ extends VBoxContainer
 ## Model connections are optional. Only Rust talks to a configured provider.
 ## This panel does not read back credentials or display provider response text.
 const BudgetDisplay = preload("res://ai_budget_display.gd")
+const LocalAIPreset = preload("res://local_ai_preset.gd")
 const MAX_REPORTS := 8
 const ROLE_TRIBE := 0
 const ROLE_RESIDENT := 1
@@ -13,6 +14,8 @@ var scope: Label
 var feedback: Label
 var profile_status: Label
 var profile_feedback: Label
+var preset_hint: Label
+var _preset_applied := false
 var tailnet_warning: Label
 var llama_cpp_help: Label
 var config_toggle: CheckButton
@@ -64,6 +67,10 @@ func setup(owner_app: Control) -> void:
 	settings_box.name = "AISettings"
 	add_child(settings_box)
 	settings_box.add_child(app._label(app._tr("連線設定", "Provider profile"), 14, app.MINT))
+	preset_hint = app._label(LocalAIPreset.hint(app, app.local_ai_preset), 12, app.MUTED)
+	preset_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	preset_hint.visible = not preset_hint.text.is_empty()
+	settings_box.add_child(preset_hint)
 	profile_id = _field("AIProfileID", app._tr("連線 ID（英數、.、_、-）", "Profile ID (letters, digits, ., _, -)"), 32)
 	endpoint = _field("AIEndpoint", app._tr("完整 /v1/chat/completions URL", "Full /v1/chat/completions URL"), 512)
 	endpoint.tooltip_text = app._tr("請輸入完整的 Chat Completions 網址。預設使用 HTTPS；本機迴環與明確啟用的 Tailscale HTTP 另有規則。",
@@ -193,6 +200,17 @@ func _show_config(show_settings: bool) -> void:
 	_refresh_tailnet_controls()
 	llama_cpp_compatibility.disabled = not _is_god()
 	_refresh_unlimited()
+	if settings_box.visible and not _preset_applied and active_world == app.world:
+		_preset_applied = true
+		var preset: Dictionary = app.local_ai_preset
+		if preset.get("status") == "loaded" and profile_id.text.is_empty() and endpoint.text.is_empty() and model.text.is_empty():
+			profile_id.text = preset.profile
+			endpoint.text = app.world.wizard_chat_endpoint(preset.base)
+			model.text = preset.model
+			requires_key.set_pressed_no_signal(false)
+			llama_cpp_compatibility.set_pressed_no_signal(preset.llama)
+			if preset.llama: _toggle_llama_cpp(true)
+			_refresh_unlimited()
 
 func refresh_controls() -> void:
 	config_toggle.visible = _is_god()
