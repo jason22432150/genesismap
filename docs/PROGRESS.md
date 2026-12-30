@@ -239,5 +239,5 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 ## P07-T10-R01 — 四步 AI 世界嚮導
 
 - 分支：`feat/ai-world-setup-wizard`，基準 main 3dd8235；不影響既有進階控制或 MCP 145 個穩定操作 ID。
-- 本機隔離驗證：Rust workspace 164 通過、5 ignored（既有），fmt 與 Clippy -D warnings 成功；Godot 4.4.1 全套原生 smoke 共 46 成功標記，另重新驗證最終版本嚮導：雙谷／文明紀事流程、暫停選單更新、真實角色模型綁定、明確確認才替換世界、拒絕未授權 HTTP；假服務只有單 GET /v1/models、零 POST。
+- 本機隔離驗證：Rust workspace 164 通過、5 ignored（既有），fmt 與 Clippy -D warnings 成功；Godot 4.4.1 全套原生 smoke 共 46 成功標記，另重新驗證最終版本嚮導：雙谷／文明紀事流程、暫停選單更新、真實角色模型綁定、明確確認才替換世界、拒絕未授權 HTTP；假服務僅有明確觸發的四個 GET /v1/models（含取消、授權失效及重試），零 POST。獨立審查後增加真實鍵盤 Enter／Tab／Shift+Tab／Escape 回歸、模態焦點隔離與底層焦點還原，以及取消探測／模式失效時即時釋放 UI、原生實體工作者槽位完成前不並行重試。
 - 尚未推送、未跑 GitHub Linux/Windows CI、未透過 Origin 打包 Mac，未觸碰實際 AI 伺服器、存檔或遊戲中主工作樹。

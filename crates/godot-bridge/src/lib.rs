@@ -1164,9 +1164,17 @@ impl GenesisWorld {
         ))
     }
 
+    // Discard-only, safe even after leaving God mode; cannot read data or
+    // trigger another request.
+    #[func]
+    fn discard_ai_model_probe(&mut self) {
+        self.ai.discard_catalog();
+    }
+
     #[func]
     fn poll_ai_model_probe(&mut self) -> GString {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            self.ai.discard_catalog();
             return GString::from(r#"{"state":"error","error":"unauthorized"}"#);
         }
         GString::from(self.ai.poll_catalog().as_str())

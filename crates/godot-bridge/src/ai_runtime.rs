@@ -53,6 +53,7 @@ struct Finished {
 
 pub struct AiRuntime {
     catalog_worker: Option<Receiver<Result<Vec<String>, ProviderError>>>,
+    catalog_discarded: bool,
     scheduler: Scheduler,
     profiles: BTreeMap<String, Connection>,
     usage: BTreeMap<String, Usage>,
@@ -95,6 +96,7 @@ impl AiRuntime {
         Self {
             scheduler: Scheduler::new(),
             catalog_worker: None,
+            catalog_discarded: false,
             profiles: BTreeMap::new(),
             usage: BTreeMap::new(),
             profile_revision: 0,
@@ -204,6 +206,9 @@ impl AiRuntime {
         tailnet: bool,
         key: zeroize::Zeroizing<String>,
     ) -> Result<(), String> {
+        if self.catalog_discarded {
+            self.discard_catalog();
+        }
         if self.catalog_worker.is_some() {
             return Err("catalog_pending".into());
         }
@@ -228,10 +233,26 @@ impl AiRuntime {
             })
             .map_err(|_| "unavailable")?;
         self.catalog_worker = Some(rx);
+        self.catalog_discarded = false;
         Ok(())
     }
 
+    // An abandoned worker stays in its only physical slot until it finishes.
+    // Never surface any result after cancellation or authorization loss.
+    pub fn discard_catalog(&mut self) {
+        self.catalog_discarded = true;
+        if let Some(worker) = self.catalog_worker.as_ref() {
+            if !matches!(worker.try_recv(), Err(TryRecvError::Empty)) {
+                self.catalog_worker = None;
+            }
+        }
+    }
+
     pub fn poll_catalog(&mut self) -> String {
+        if self.catalog_discarded {
+            self.discard_catalog();
+            return json!({"state": if self.catalog_worker.is_some() { "pending" } else { "idle" }}).to_string();
+        }
         let Some(worker) = self.catalog_worker.as_ref() else {
             return json!({"state":"idle"}).to_string();
         };

@@ -1,9 +1,10 @@
-"""One actual Godot GUI launch against a synthetic loopback model list."""
+"""Actual Godot scene integration (headless) against a synthetic loopback model list."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import subprocess
 import threading
 import tempfile
+import time
 from pathlib import Path
 
 def exercise_wizard(engine, client):
@@ -15,6 +16,8 @@ def exercise_wizard(engine, client):
             if self.path != "/v1/models" or self.headers.get("Authorization"):
                 self.send_error(403)
                 return
+            if len(received) > 1:
+                time.sleep(0.25)
             body = b'{"data":[{"id":"wizard-fixture-a"},{"id":"wizard-fixture-b"}]}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -37,8 +40,8 @@ def exercise_wizard(engine, client):
                                     capture_output=True,text=True,env=env,timeout=90)
             print(result.stdout, result.stderr, end="")
             if result.returncode or "GENESIS_AI_WORLD_WIZARD_OK" not in result.stdout or "ERROR:" in result.stdout+result.stderr:
-                raise RuntimeError("Wizard GUI regression failed")
-            if received != ["/v1/models"]:
+                raise RuntimeError("Wizard scene integration regression failed")
+            if received != ["/v1/models"] * 4:
                 raise RuntimeError("Unexpected request: "+str(received))
         finally:
             server.shutdown()

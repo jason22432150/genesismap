@@ -42,6 +42,78 @@ var _created_endpoint := ""
 var _created_model := ""
 var _key_needed := false
 var _active_generation := 0
+var _outside_focus := {}
+var _return_focus: WeakRef
+
+# A full-screen mouse shield alone does not isolate keyboard focus. Save
+# the underlying focus modes and suspend them while setup is visible.
+func _suspend_outside_focus(node: Node) -> void:
+	if node == self:
+		return
+	if node is Control and node.focus_mode != Control.FOCUS_NONE:
+		var id := node.get_instance_id()
+		if not _outside_focus.has(id):
+			_outside_focus[id] = [weakref(node), node.focus_mode]
+		node.focus_mode = Control.FOCUS_NONE
+	for child in node.get_children(true):
+		_suspend_outside_focus(child)
+
+func _restore_outside_focus() -> void:
+	for record in _outside_focus.values():
+		var node = record[0].get_ref()
+		if is_instance_valid(node):
+			node.focus_mode = record[1]
+	_outside_focus.clear()
+	var previous = _return_focus.get_ref() if _return_focus != null else null
+	_return_focus = null
+	if is_instance_valid(previous) and previous.is_visible_in_tree() and previous.focus_mode != Control.FOCUS_NONE:
+		previous.grab_focus()
+
+func _focusable_controls(node: Node, results: Array[Control]) -> void:
+	if node is Control and not node.is_visible_in_tree():
+		return
+	if node is Control and node.focus_mode == Control.FOCUS_ALL and not (node is BaseButton and node.disabled) and not (node is LineEdit and not node.editable):
+		results.append(node)
+	for child in node.get_children():
+		_focusable_controls(child, results)
+
+func _focus_step() -> void:
+	var controls: Array[Control] = []
+	_focusable_controls(pages[step], controls)
+	if not controls.is_empty():
+		controls[0].grab_focus()
+	elif step == 3:
+		# Final confirmation is never focused by default.
+		back.grab_focus()
+	else:
+		next.grab_focus()
+
+func _input(event: InputEvent) -> void:
+	if not visible or not event is InputEventKey or not event.pressed:
+		return
+	# Catch any controls rebuilt while the scene was paused, before GUI
+	# keyboard handling and without traversing the scene every frame.
+	_suspend_outside_focus(app)
+	if event.keycode == KEY_TAB:
+		var controls: Array[Control] = []
+		_focusable_controls(pages[step], controls)
+		for button in [cancel, back, next, finish]:
+			if button.is_visible_in_tree() and not button.disabled:
+				controls.append(button)
+		if not controls.is_empty():
+			var i := controls.find(get_viewport().gui_get_focus_owner())
+			var direction := -1 if event.shift_pressed else 1
+			controls[posmod(i+direction, controls.size())].grab_focus()
+		get_viewport().set_input_as_handled()
+	elif event.keycode == KEY_ESCAPE and not event.echo:
+		close()
+		get_viewport().set_input_as_handled()
+	else:
+		var focus := get_viewport().gui_get_focus_owner()
+		if not is_instance_valid(focus) or not is_ancestor_of(focus):
+			_focus_step()
+			get_viewport().set_input_as_handled()
+
 
 func setup(owner: Control) -> void:
 	app = owner
@@ -137,7 +209,7 @@ func _build_connections() -> void:
 	key.secret = true
 	key.context_menu_enabled = false
 	key.editable = false
-	_hint(page, _tr("Mac／Linux：遠端 HTTP 請自行用 SSH 轉送到 127.0.0.1（如 ssh -N -L 8081:127.0.0.1:8080 使用者@主機），再填 http://127.0.0.1:8081；或使用 HTTPS。程式不會自行建立隧道。", "Mac/Linux: for remote HTTP, manually forward via SSH (e.g. ssh -N -L 8081:127.0.0.1:8080 user@host), then enter http://127.0.0.1:8081; or use HTTPS. No automatic SSH tunnel."))
+	_hint(page, _tr("Mac／Linux：遠端 HTTP 請自行用 SSH 轉送到 127.0.0.1（如 ssh -N -L 8081:127.0.0.1:8080 使用者@主機），再填 http://127.0.0.1:8081；或使用需要 API Key 的遠端 HTTPS。程式不會自行建立隧道。", "Mac/Linux: for remote HTTP, manually forward via SSH (e.g. ssh -N -L 8081:127.0.0.1:8080 user@host), then enter http://127.0.0.1:8081; or remote HTTPS with API key. No automatic SSH tunnel."))
 	probe_button = app._button(_tr("測試 API／讀取模型清單（不推論）", "Test API / list models (no inference)"), _probe)
 	page.add_child(probe_button)
 	catalog = app._options(page, [], "")
@@ -186,7 +258,7 @@ func _allowed() -> bool:
 	return not app.tutorial_active and app.mode == app.Mode.GOD and app.paused and app.debug_world_generation == _active_generation
 
 func open() -> void:
-	if app.tutorial_active or not app.debug_mcp.pending.is_empty():
+	if visible or app.tutorial_active or not app.debug_mcp.pending.is_empty():
 		return
 	app.tutorial_panel.hide()
 	app._set_paused(true)
@@ -213,21 +285,33 @@ func open() -> void:
 	_created_model = ""
 	_key_needed = false
 	_changed()
+	_return_focus = weakref(get_viewport().gui_get_focus_owner()) if get_viewport().gui_get_focus_owner() != null else weakref(app.find_child("StartAIWorld", true, false))
+	_suspend_outside_focus(app)
 	show()
 	_show_step(0)
 	set_process(true)
 
 func close() -> void:
+	if not visible and not _busy: return
 	_clear_key()
 	_draft_rev += 1
+	if _busy: _discard_probe()
 	hide()
+	_restore_outside_focus()
 	# Keep paused rather than restart external agents without an explicit action.
-	if not _busy: set_process(false)
+	set_process(false)
+
+func _discard_probe() -> void:
+	if is_instance_valid(_probe_world):
+		_probe_world.discard_ai_model_probe()
+	_busy = false
+	probe_button.disabled = false
+	_probe_world = null
 
 func _probe_error(code: String, status := 0) -> String:
 	match code:
 		"catalog_pending": return _tr("上一個測試尚未完成。", "Previous test still running.")
-		"invalid_profile": return _tr("位址或授權不符規則。僅允許 HTTPS、本機迴圈或明確驗證的 Windows Tailscale HTTP。", "Invalid address or permissions. Use HTTPS, loopback or explicitly verified Windows Tailnet HTTP.")
+		"invalid_profile": return _tr("位址或授權不符規則。僅允許需要 API Key 的遠端 HTTPS、本機迴圈或明確驗證的 Windows Tailscale HTTP。", "Invalid address or permissions. Use remote HTTPS with API key, loopback or explicitly verified Windows Tailnet HTTP.")
 		"credential_missing", "credential_unavailable", "invalid_key": return _tr("API Key 無法使用；請輸入有效金鑰或手填模型。", "API key unavailable. Enter a valid key or use manual model entry.")
 		"tailnet_unsupported", "tailnet_route_unverified": return _tr("Tailscale 路由未通過驗證。請用 HTTPS 或手動 SSH 轉送到本機。", "Tailnet route not verified. Use HTTPS or manual SSH loopback forwarding.")
 		"timeout": return _tr("連線逾時，請檢查服務。可手填模型後再使用。", "Connection timed out. Check the service; manual model entry is available.")
@@ -258,17 +342,20 @@ func _probe() -> void:
 func _process(_delta: float) -> void:
 	if visible and not _allowed():
 		close()
+		return
 	if not _busy:
 		if not visible: set_process(false)
 		return
 	if not is_instance_valid(_probe_world):
-		_busy = false
+		_discard_probe()
 		return
 	# Poll only the world which started this request. Do not let a stale
 	# completion change a new draft or a replacement world.
 	var data = JSON.parse_string(_probe_world.poll_ai_model_probe())
 	if not data is Dictionary or data.get("state") == "pending": return
-	if data.get("error") == "unauthorized": return
+	if data.get("error") == "unauthorized":
+		_discard_probe()
+		return
 	_busy = false
 	probe_button.disabled = false
 	if not visible or _probe_rev != _draft_rev or app.world != _probe_world: return
@@ -394,6 +481,7 @@ func _show_step(index: int) -> void:
 		lines.append(_tr("已設定不等於推論成功；世界開始後才由核心驗證決策。", "Configured does not mean inference succeeded; decisions are validated after the world starts."))
 		summary.text = "\n".join(lines)
 		finish.disabled = not _valid_roles()
+	_focus_step()
 
 func _next() -> void:
 	if not _allowed() or (step == 2 and not _valid_roles()): return

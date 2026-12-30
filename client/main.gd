@@ -1211,6 +1211,8 @@ func _set_mode(next: int) -> void:
 		mode_select.select(mode)
 		return
 	mode = next
+	if mode != Mode.GOD and is_instance_valid(ai_world_wizard) and ai_world_wizard.visible:
+		ai_world_wizard.close()
 	mode_select.select(mode)
 	if mode == Mode.EDITOR:
 		_set_paused(true)

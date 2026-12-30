@@ -9,6 +9,19 @@ func fail(message: String) -> void:
 	push_error("WIZARD_FAIL: "+message)
 	quit(1)
 
+func press_key(code: Key, shift := false) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.pressed = true
+	event.shift_pressed = shift
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+	event = event.duplicate()
+	event.pressed = false
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+	await process_frame
+
 func _run() -> void:
 	app = load("res://main.tscn").instantiate()
 	root.add_child(app)
@@ -19,13 +32,24 @@ func _run() -> void:
 		fail("Missing Start AI World entry point")
 		return
 	var before = app.world.view_json()
-	start.pressed.emit()
+	start.grab_focus()
+	await press_key(KEY_ENTER)
 	await process_frame
 	var w = app.get("ai_world_wizard")
 	if w == null or not w.visible or w.step != 0 or app.world.view_json() != before:
 		fail("Opening wizard must not change world")
 		return
-	w.next.pressed.emit()
+	if root.gui_get_focus_owner() != w.scenario_pick:
+		fail("Modal did not move keyboard focus off the main toolbar")
+		return
+	for cycle in range(10):
+		await press_key(KEY_TAB, cycle % 2 == 0)
+		var focused := root.gui_get_focus_owner()
+		if focused == null or not w.is_ancestor_of(focused) or app.world.view_json() != before:
+			fail("Tab escaped modal to underlying world controls")
+			return
+	w.next.grab_focus()
+	await press_key(KEY_ENTER)
 	if w.step != 1:
 		fail("Scenario flow did not advance")
 		return
@@ -62,12 +86,50 @@ func _run() -> void:
 	if w.step != 3 or app.world.view_json() != before:
 		fail("Summary changed world before final confirmation")
 		return
-	w.cancel.pressed.emit()
-	if w.visible or app.world.view_json() != before:
+	await press_key(KEY_ESCAPE)
+	if w.visible or app.world.view_json() != before or root.gui_get_focus_owner() != start:
 		fail("Cancel changed current world")
 		return
+	# Cancel a live, delayed catalog read. Changing player mode must not
+	# leave the probe button disabled or expose abandoned model results.
 	start.pressed.emit()
 	w.next.pressed.emit()
+	w.address.text = fixture
+	w.probe_button.pressed.emit()
+	if not w._busy:
+		fail("Expected delayed probe")
+		return
+	await create_timer(0.06).timeout
+	await press_key(KEY_ESCAPE)
+	app._set_mode(app.Mode.OBSERVER)
+	if w._busy or w.probe_button.disabled or w.visible:
+		fail("Cancel left probe active")
+		return
+	await create_timer(0.4).timeout
+	start.pressed.emit()
+	w.next.pressed.emit()
+	w.address.text = fixture
+	w.probe_button.pressed.emit()
+	if not w._busy:
+		fail("Cancelled worker slot was never released")
+		return
+	await create_timer(0.06).timeout
+	app._set_mode(app.Mode.OBSERVER)
+	await process_frame
+	if w.visible or w._busy or w.probe_button.disabled:
+		fail("Mode change left modal or probe active")
+		return
+	await create_timer(0.4).timeout
+	start.pressed.emit()
+	w.next.pressed.emit()
+	w.address.text = fixture
+	w.probe_button.pressed.emit()
+	for i in range(200):
+		if w.catalog.item_count > 0: break
+		await create_timer(0.025).timeout
+	if w.catalog.item_count != 2:
+		fail("Could not reprobe after authorization loss")
+		return
 	w.next.pressed.emit()
 	for pick in w.role_picks:
 		pick.select(1)
