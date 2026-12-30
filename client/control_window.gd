@@ -13,6 +13,7 @@ var _homes: Array = []
 var _toolbar_homes: Array = []
 var _world_toolbar: HFlowContainer
 var _controls_scroll: ScrollContainer
+var _header_scroll: ScrollContainer
 var _prior_hud_min := Vector2.ZERO
 var _dock_button: Button
 var _heading: Label
@@ -59,13 +60,21 @@ func setup(owner: Control) -> void:
 	for edge in ["left","right","top","bottom"]: margins.add_theme_constant_override("margin_"+edge,12)
 	content = margins
 	var outer := app._column(margins) as VBoxContainer
+	_header_scroll=ScrollContainer.new()
+	_header_scroll.name="ControlHeaderScroll"
+	_header_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.follow_focus=true
+	outer.add_child(_header_scroll)
 	var top := PanelContainer.new()
+	top.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	top.add_theme_stylebox_override("panel",Shell.panel_style("toolbar"))
-	outer.add_child(top)
+	_header_scroll.add_child(top)
 	var top_body := app._column(top) as VBoxContainer
 	var heading_row := app._row(top_body) as HBoxContainer
 	_heading = app._label("",19,Shell.GOLD)
 	_heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_heading.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	heading_row.add_child(_heading)
 	_dock_button = app._button("",dock,"ControlWindowDock")
 	_dock_button.custom_minimum_size.y=38
@@ -79,7 +88,8 @@ func setup(owner: Control) -> void:
 	_status = app._label("",15,app.MINT)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	top_body.add_child(_status)
-	var bar := app._equal_row(top_body) as HBoxContainer
+	var bar := HFlowContainer.new()
+	top_body.add_child(bar)
 	for key in ["controls","journal","chronicle"]:
 		var b: Button = app._button("", select_page.bind(key), "ControlWindow"+key.capitalize())
 		b.custom_minimum_size.y = 42
@@ -332,6 +342,10 @@ func _resize_controls() -> void:
 	theme = Shell.make_theme(app.hud_large_text,font_scale())
 	app._resize_label_tree(content,font_scale())
 	app._restyle_hud_navigation(font_scale())
+	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
+	_header_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.custom_minimum_size.y=minf(210.0,maxf(80.0,size.y*0.38)) if extended else 0.0
 	_sync_pages()
 
 func _unhandled_key_input(event: InputEvent) -> void:

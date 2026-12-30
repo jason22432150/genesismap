@@ -59,6 +59,8 @@ const HUD_PREFERENCES := "user://interface-preferences.cfg"
 const HUD_TEXT_POLICIES := ["auto", "compact", "standard"]
 const HUD_COMPACT_TEXT := 0.875
 const HUD_DEFAULT_FONT_SIZE := 22
+const HUD_FONT_MIN := 12
+const HUD_FONT_MAX := 32
 const HUD_KEYS := ["observe", "map", "residents", "build", "tribes", "more", "settings"]
 const TUTORIAL_PREFERENCES := "user://tutorial-preferences.cfg"
 const EDGE := AtlasView.EDGE
@@ -122,6 +124,9 @@ var hud_top: HFlowContainer
 var hud_panel: PanelContainer
 var hud_heading: HBoxContainer
 var hud_title: Label
+var _map_toolbar_scroll: ScrollContainer
+var _fixed_toolbar_scroll: ScrollContainer
+var _map_canvas: Control
 var hud_collapse: Button
 var hud_expand: HudRail
 var hud_collapsed := false
@@ -384,8 +389,15 @@ func _make_layout() -> void:
 	# accessible by wrapping to another row rather than clipping them.
 	var toolbar_column := _column(toolbar)
 	toolbar_column.add_theme_constant_override("separation", 2)
+	_fixed_toolbar_scroll=ScrollContainer.new()
+	_fixed_toolbar_scroll.name="FixedToolbarScroll"
+	_fixed_toolbar_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_fixed_toolbar_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_fixed_toolbar_scroll.follow_focus=true
+	toolbar_column.add_child(_fixed_toolbar_scroll)
 	hud_top = HFlowContainer.new()
-	toolbar_column.add_child(hud_top)
+	hud_top.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_fixed_toolbar_scroll.add_child(hud_top)
 	hud_top.name = "FixedToolbar"
 	hud_top.add_theme_constant_override("h_separation", 10)
 	hud_top.add_theme_constant_override("v_separation", 6)
@@ -408,6 +420,8 @@ func _make_layout() -> void:
 	hud_title.name = "HudHeading"
 	hud_title.theme_type_variation = "HudHeading"
 	hud_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hud_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	hud_title.tooltip_text=hud_title.text
 	hud_heading.add_child(hud_title)
 	hud_collapse = _button("‹", func(): _set_hud_collapsed(true), "HudCollapse")
 	hud_heading.add_child(hud_collapse)
@@ -476,10 +490,17 @@ func _make_layout() -> void:
 	stage.add_child(map_toolbar)
 	# The map toolbar wraps rather than pushing the right dock beyond the
 	# window on narrow canvases with English/large-text controls.
+	_map_toolbar_scroll=ScrollContainer.new()
+	_map_toolbar_scroll.name="MapToolbarScroll"
+	_map_toolbar_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_map_toolbar_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_map_toolbar_scroll.follow_focus=true
+	map_toolbar.add_child(_map_toolbar_scroll)
 	var header_row := HFlowContainer.new()
+	header_row.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	header_row.add_theme_constant_override("h_separation", 8)
 	header_row.add_theme_constant_override("v_separation", 4)
-	map_toolbar.add_child(header_row)
+	_map_toolbar_scroll.add_child(header_row)
 	full_map_button = _button("", _show_2d_map, "FullMap")
 	detail_map_button = _button("", _open_map_detail, "DetailMap")
 	fit_detail_button = _button("", _show_full_map, "FitDetail")
@@ -516,6 +537,7 @@ func _make_layout() -> void:
 	# rectangle consumes pointer input; its parent never intercepts gestures.
 	var map_stack := Control.new()
 	map_stack.name = "MapStage"
+	_map_canvas=map_stack
 	map_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_stack.custom_minimum_size = Vector2(240, 148)
 	map_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -695,7 +717,7 @@ func _read_hud_preferences() -> void:
 		if typeof(family)==TYPE_STRING and HudShell.font_family_available(family):
 			hud_font_family=family
 		var requested_size: Variant = config.get_value("interface","font_size",-1)
-		if typeof(requested_size)==TYPE_INT and (requested_size==0 or requested_size in range(12,23)):
+		if typeof(requested_size)==TYPE_INT and (requested_size==0 or requested_size in range(HUD_FONT_MIN,HUD_FONT_MAX+1)):
 			hud_font_size=requested_size
 		elif (config.has_section_key("interface","text_size") and typeof(policy)==TYPE_STRING and policy in HUD_TEXT_POLICIES) or (config.has_section_key("interface","large_text") and typeof(large)==TYPE_BOOL):
 			# Old releases wrote an explicit policy/large-text preference but
@@ -744,7 +766,7 @@ func _set_hud_font_family(family: String) -> void:
 	_save_hud_preferences()
 
 func _set_hud_font_size(requested_size: int) -> void:
-	if requested_size==hud_font_size or (requested_size!=0 and requested_size not in range(12,23)): return
+	if requested_size==hud_font_size or (requested_size!=0 and requested_size not in range(HUD_FONT_MIN,HUD_FONT_MAX+1)): return
 	hud_font_size=requested_size
 	_apply_hud_text_size()
 	_save_hud_preferences()
@@ -858,7 +880,11 @@ func _apply_hud_fonts(font_scale: float) -> void:
 	_sync_sidebar()
 	_restyle_hud_navigation(font_scale)
 	_resize_label_tree(self, font_scale)
-	if is_instance_valid(settings_center): settings_center.sync_typography(font_scale)
+	_sync_large_layout()
+	if is_instance_valid(settings_center):
+		settings_center.sync_typography(font_scale)
+		settings_center._resize()
+	if is_instance_valid(ai_world_wizard): ai_world_wizard._resize()
 	if is_instance_valid(world_atlas): world_atlas.refresh_badge_typography()
 	if is_instance_valid(control_window):
 		control_window.localize()
@@ -867,6 +893,25 @@ func _apply_hud_fonts(font_scale: float) -> void:
 	if is_instance_valid(ai_transcript_window):
 		ai_transcript_window.localize()
 		_sync_ai_transcript_toggle()
+
+func _sync_large_layout() -> void:
+	if not is_instance_valid(_map_toolbar_scroll): return
+	# Above the previous 22px limit, a many-row map toolbar can otherwise
+	# consume the entire short viewport. Preserve every button and font;
+	# reserve one actual button row and let the other rows scroll.
+	var extended:=hud_font_size>HUD_DEFAULT_FONT_SIZE
+	welcome_host.size_flags_stretch_ratio=1.0 if extended else 1.5
+	_fixed_toolbar_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+	# Derive the row from the selected font, rather than a temporarily
+	# hidden/reparented button's cached minimum during tutorial transitions.
+	var selected_px:=HudShell.font_pixels(18 if hud_large_text else 15,_hud_text_scale())
+	var glyph_height:=run_button.get_theme_font("font").get_height(selected_px) if is_instance_valid(run_button) else float(selected_px)
+	var row_height:=maxf(38.0,ceilf(glyph_height)+16.0)
+	_fixed_toolbar_scroll.custom_minimum_size.y=row_height*2.0+6.0 if extended else 0.0
+	_map_toolbar_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+	_map_toolbar_scroll.custom_minimum_size.y=row_height if extended else 0.0
+	if is_instance_valid(_map_canvas): _map_canvas.custom_minimum_size.y=96 if extended else 148
+	if is_instance_valid(chronicle_panel): chronicle_panel.set_extended_layout(extended)
 
 func _fixed_hud_line(label: Label) -> Label:
 	label.set_meta("hud_fixed_line", true)
@@ -1091,6 +1136,7 @@ func _build_sidebar() -> void:
 	_tutorial_notice.text = _tr("目前在獨立練習世界。練習不會動到正式存檔。依照上方指示操作；隨時可離開。",
 		"You are in a separate practice world. Practice never touches game saves. Follow the guide above, or leave any time.")
 	hud_title.text = _tr("控制面板", "Control panel")
+	hud_title.tooltip_text=hud_title.text
 	var observe_pane: VBoxContainer = hud_sections.observe
 	_panel_heading(observe_pane, _tr("世界狀態", "World status"))
 	state_label = _label("", 15)
@@ -1301,7 +1347,7 @@ func _build_sidebar() -> void:
 	hud_font_size_select=_options(settings,[],"HudFontSize")
 	hud_font_size_select.add_item(_tr("依上方字級模式","Use text-size preset above"))
 	hud_font_size_select.set_item_metadata(0,0)
-	for font_size in range(12,23):
+	for font_size in range(HUD_FONT_MIN,HUD_FONT_MAX+1):
 		hud_font_size_select.add_item("%d px" % font_size)
 		hud_font_size_select.set_item_metadata(hud_font_size_select.item_count-1,font_size)
 	hud_font_size_select.item_selected.connect(func(index: int): _set_hud_font_size(int(hud_font_size_select.get_item_metadata(index))))

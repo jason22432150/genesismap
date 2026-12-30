@@ -5,6 +5,7 @@ var journal: Control
 var failures: Array[String]=[]
 var sample_count := 0
 var default_22 := false
+var maximum_32 := false
 const ALIAS := "local-model-xxxxxxxxxxxxxxxxxxxx"
 
 func _initialize() -> void: call_deferred("_run")
@@ -39,14 +40,14 @@ func verify(label: String) -> void:
 		var bar: VScrollBar=header.get_v_scroll_bar()
 		check(bar.max_value-bar.page+2>=maxf(0,summary.size.y-header.size.y),label+" hidden summary content cannot be scrolled")
 		if label=="detached wide": check(bar.max_value>bar.page,"short detached summary should become scrollable")
-		elif not default_22: check(bar.max_value<=bar.page+2,label+" normal header should not need a scrollbar")
+		elif not default_22 and not maximum_32: check(bar.max_value<=bar.page+2,label+" normal header should not need a scrollbar")
 		else:
 			# Keep the original standard-size assertion above. At the new
 			# larger default, independently assess whether full summary and
 			# one complete season physically fit without the scrollbar.
 			var row_height:=maxf(60.0,journal.rows.get_child(0).size.y)
 			var gaps:=float(journal._body.get_theme_constant("separation"))*3.0
-			var room: float=journal._body.size.y-journal._top.size.y-journal._filters.size.y-gaps-row_height
+			var room: float=journal._body.size.y-journal._top_host.size.y-journal._filters_host.size.y-gaps-row_height
 			var unscrolled_text:=TextParagraph.new()
 			unscrolled_text.width=header.size.x
 			unscrolled_text.break_flags=TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
@@ -75,13 +76,43 @@ func verify(label: String) -> void:
 		check(button.text.contains(str(journal.filtered_rounds[i])) and button.text.contains("→"),label+" row lost real stock data")
 		check(button.get_parent().get_global_rect().grow(1).encloses(button.get_global_rect()),label+" row overflows frame")
 		sample_count+=1
-	check(journal.scroll.size.y>=maxf(60,journal.rows.get_child(0).size.y)-1,label+" list cannot show even one complete season")
+	var first: Control=journal.rows.get_child(0)
+	var full_row:=maxf(60.0,first.size.y)
+	if maximum_32 and journal.scroll.size.y<full_row-1:
+		# A max-font season can be physically taller than all remaining
+		# pane space. Retain the original complete-row assertion for the
+		# old sizes; prove every pixel remains reachable at the new size.
+		var room: float=journal._body.size.y-journal._top_host.size.y-journal._filters_host.size.y-header.size.y-float(journal._body.get_theme_constant("separation"))*3.0
+		check(room+2<full_row,label+" full row omitted although space exists")
+		var follow: bool=journal.following
+		journal.scroll.scroll_vertical=0
+		await settle()
+		check(first.get_global_rect().position.y>=journal.scroll.get_global_rect().position.y-2,label+" first row start unreachable")
+		journal.scroll.scroll_vertical=ceili(full_row-journal.scroll.size.y)
+		await settle()
+		check(first.get_global_rect().end.y<=journal.scroll.get_global_rect().end.y+2,label+" first row end unreachable")
+		journal.scroll.scroll_vertical=0
+		if follow: journal.jump_latest()
+		await settle()
+	else: check(journal.scroll.size.y>=full_row-1,label+" list cannot show even one complete season")
+	if maximum_32:
+		for pane: ScrollContainer in [journal._top_host,journal._filters_host]:
+			for child in pane.get_child(0).get_children():
+				if child is BaseButton and child.is_visible_in_tree():
+					pane.ensure_control_visible(child)
+					await settle()
+					check(pane.get_global_rect().grow(2).encloses(child.get_global_rect()),label+" journal action unreachable "+str([child.name,child.get_global_rect(),pane.get_global_rect()]))
 	print("JOURNAL_READABILITY ",label," pane=",journal.size," summary=",summary.size," lines=",summary.get_line_count()," row=",journal._row_buttons[0].size," required=",required_height(journal._row_buttons[0],journal._row_buttons[0].text,journal._row_buttons[0].size.x-16,true)," scroll=",journal.scroll.size)
 func _run() -> void:
 	app=load("res://main.tscn").instantiate()
 	root.add_child(app)
 	default_22=OS.get_cmdline_user_args().has("--default22")
-	if default_22:
+	maximum_32=OS.get_cmdline_user_args().has("--max32")
+	if maximum_32:
+		app._reset_hud_typography()
+		app._set_hud_font_size(32)
+		check(app.hud_font_size==32 and not app.hud_large_text,"max font baseline")
+	elif default_22:
 		app._reset_hud_typography()
 		check(app.hud_font_size==22 and not app.hud_large_text,"new default font baseline")
 	else:
@@ -127,6 +158,7 @@ func _run() -> void:
 					if not large and zh and DisplayServer.get_name()!="headless":
 						var shots:=OS.get_cmdline_user_args()
 						if shots.has("--default22"): shots.remove_at(shots.find("--default22"))
+						if shots.has("--max32"): shots.remove_at(shots.find("--max32"))
 						var path: String = shots[0] if dims==Vector2i(1920,1080) and wide and shots.size()>=1 else (shots[1] if dims==Vector2i(1120,720) and not wide and shots.size()>=2 else "")
 						if not path.is_empty():
 							await RenderingServer.frame_post_draw
@@ -158,5 +190,5 @@ func _run() -> void:
 		await verify("redocked")
 	for why in failures: print("JOURNAL_READABILITY_FAIL ",why)
 	print("JOURNAL_ROWS_MEASURED ",sample_count)
-	if failures.is_empty(): print("GENESIS_JOURNAL_DEFAULT22_READABILITY_OK" if default_22 else "GENESIS_JOURNAL_READABILITY_OK")
+	if failures.is_empty(): print("GENESIS_JOURNAL_MAX32_READABILITY_OK" if maximum_32 else ("GENESIS_JOURNAL_DEFAULT22_READABILITY_OK" if default_22 else "GENESIS_JOURNAL_READABILITY_OK"))
 	quit(0 if failures.is_empty() else 1)

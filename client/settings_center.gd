@@ -10,6 +10,7 @@ var subtitle: Label
 var body: Container
 var nav: BoxContainer
 var nav_scroll: ScrollContainer
+var _title_scroll: ScrollContainer
 var content_scroll: ScrollContainer
 var pages: Dictionary = {}
 var buttons: Dictionary = {}
@@ -46,7 +47,13 @@ func setup(owner: Control) -> void:
 	var outer := app._column(panel) as VBoxContainer
 	outer.add_theme_constant_override("separation",10)
 	var top := app._row(outer) as HBoxContainer
-	var titles := app._column(top) as VBoxContainer
+	_title_scroll=ScrollContainer.new()
+	_title_scroll.name="SettingsTitleScroll"
+	_title_scroll.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_title_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_title_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	top.add_child(_title_scroll)
+	var titles := app._column(_title_scroll) as VBoxContainer
 	titles.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	header=app._label("",25,Shell.GOLD)
 	header.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -150,6 +157,9 @@ func _relabel() -> void:
 func _resize() -> void:
 	if not is_instance_valid(panel): return
 	var wanted:=Vector2(minf(1060,size.x-28),minf(780,size.y-28))
+	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
+	_title_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+	_title_scroll.custom_minimum_size.y=minf(160.0,maxf(80.0,size.y*0.24)) if extended else 0.0
 	panel.size=wanted.max(Vector2(300,240))
 	panel.position=(size-panel.size)*0.5
 	_narrow=panel.size.x<760

@@ -132,6 +132,7 @@ func setup(owner: Control) -> void:
 	add_child(panel)
 	var body := app._column(panel) as VBoxContainer
 	heading = app._label("", 24, Shell.GOLD)
+	heading.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(heading)
 	scroll = ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -149,7 +150,8 @@ func setup(owner: Control) -> void:
 	_hint(pages[2], _tr("每個角色必須選定一個已設定模型或離線規則；其他居民仍會自主生活。", "Assign every role a configured model or offline rules. Everyone else lives autonomously."))
 	summary = _hint(pages[3], "")
 	_hint(pages[3], _tr("⚠ 開始會替換目前未儲存的世界，不覆寫現有手動或自動存檔。兩種情境均暫停自動存檔，如要保留請手動儲存。", "Starting replaces the current unsaved world, not existing saves. Autosave is disabled for both scenarios; save manually to keep the new world."))
-	var controls := app._row(body) as HBoxContainer
+	var controls := HFlowContainer.new()
+	body.add_child(controls)
 	cancel = app._button(_tr("取消", "Cancel"), close)
 	cancel.name = "WizardCancel"
 	back = app._button(_tr("上一步", "Back"), _back)
@@ -193,6 +195,9 @@ func _check(parent: Container, caption: String) -> CheckButton:
 	return button
 
 func _resize() -> void:
+	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus=true
 	var dims := Vector2(minf(680.0, size.x - 32.0), minf(590.0, size.y - 32.0))
 	panel.size = dims.max(Vector2(240, 200))
 	panel.position = (size - panel.size) * 0.5

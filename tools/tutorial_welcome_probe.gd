@@ -42,7 +42,8 @@ func _run() -> void:
 	app.tutorial_panel.hide()
 	app._set_paused(true)
 	app._show_hud_section("")
-	app._set_hud_font_size(22)
+	var maximum:=OS.get_cmdline_user_args().has("--max32")
+	app._set_hud_font_size(32 if maximum else 22)
 	if app.chinese: app._toggle_language()
 	var host: Control=app.welcome_host
 	var live: Object=app.world
@@ -93,5 +94,5 @@ func _run() -> void:
 			check(signature()==before,"closing welcome changed map geometry "+str([large,dims]))
 			check(app.world==live and live.snapshot_json()==snapshot,"welcome/practice changed original world")
 	for why in failures: print("WELCOME_FAIL ",why)
-	if failures.is_empty(): print("GENESIS_WELCOME_LAYOUT_OK")
+	if failures.is_empty(): print("GENESIS_MAX_FONT_WELCOME_OK" if maximum else "GENESIS_WELCOME_LAYOUT_OK")
 	quit(0 if failures.is_empty() else 1)

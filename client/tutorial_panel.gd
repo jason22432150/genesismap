@@ -144,6 +144,10 @@ func _render() -> void:
 	# The welcome dock has a fixed width and scrollable height; allow
 	# long translated headings to wrap without enlarging the game split.
 	heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if stage == Stage.WELCOME else TextServer.AUTOWRAP_OFF
+	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
+	start.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART if extended and stage==Stage.WELCOME else TextServer.AUTOWRAP_OFF
+	start.size_flags_horizontal=Control.SIZE_EXPAND_FILL if extended and stage==Stage.WELCOME else Control.SIZE_FILL
+	start.custom_minimum_size.x=180 if extended and stage==Stage.WELCOME else 0
 	heading.text = _tr("從一個部落開始", "Start with one tribe")
 	badge.visible = stage != Stage.WELCOME
 	badge.text = _tr("入門 · 可隨時跳過", "GETTING STARTED · OPTIONAL") if stage == Stage.WELCOME else _tr("獨立練習 · %d／4", "PRACTICE WORLD · %d / 4") % clampi(int(stage), 1, 4)

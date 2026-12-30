@@ -9,6 +9,8 @@ var scroll: ScrollContainer
 var rows: VBoxContainer
 var summary: Label
 var _summary_scroll: ScrollContainer
+var _top_host: ScrollContainer
+var _filters_host: ScrollContainer
 var _body: VBoxContainer
 var _top: HFlowContainer
 var _filters: HFlowContainer
@@ -45,11 +47,18 @@ func setup(owner: Control) -> void:
 	var body: VBoxContainer = app._column(self)
 	_body = body
 	body.add_theme_constant_override("separation", 4)
+	_top_host=ScrollContainer.new()
+	_top_host.name="JournalTitleScroll"
+	_top_host.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_top_host.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_top_host.follow_focus=true
+	body.add_child(_top_host)
 	var top := HFlowContainer.new()
+	top.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	_top = top
 	top.add_theme_constant_override("h_separation", 4)
 	top.add_theme_constant_override("v_separation", 3)
-	body.add_child(top)
+	_top_host.add_child(top)
 	_title = app._label("", 20, Shell.GOLD)
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -72,11 +81,18 @@ func setup(owner: Control) -> void:
 	# Wrap to the actual host width (including detached/narrow layouts).
 	summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	summary.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	_filters_host=ScrollContainer.new()
+	_filters_host.name="JournalFilterScroll"
+	_filters_host.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_filters_host.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_filters_host.follow_focus=true
+	body.add_child(_filters_host)
 	var filters := HFlowContainer.new()
+	filters.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	_filters = filters
 	filters.add_theme_constant_override("h_separation", 4)
 	filters.add_theme_constant_override("v_separation", 3)
-	body.add_child(filters)
+	_filters_host.add_child(filters)
 	for key in ["all", "model", "local", "aid"]:
 		_filter_buttons[key] = _button(filters, "ValleyJournal" + key.capitalize(), set_filter.bind(key))
 	_follow_button = _button(filters, "ValleyJournalFollow", _toggle_follow)
@@ -123,7 +139,7 @@ func setup(owner: Control) -> void:
 	scroll.get_v_scroll_bar().value_changed.connect(_scroll_changed)
 	scroll.gui_input.connect(_scroll_input)
 	scroll.get_v_scroll_bar().gui_input.connect(_scroll_input)
-	for control in [body, top, filters, summary, _row_buttons[0]]:
+	for control in [body, top, filters, _top_host, _filters_host, summary, _row_buttons[0]]:
 		control.resized.connect(_queue_summary_layout)
 		control.minimum_size_changed.connect(_queue_summary_layout)
 	_localize()
@@ -138,6 +154,14 @@ func _queue_summary_layout() -> void:
 func _layout_summary() -> void:
 	_summary_layout_pending = false
 	if not is_instance_valid(_body) or _body.size.y <= 0: return
+	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
+	for host: ScrollContainer in [_top_host,_filters_host]:
+		host.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+		var one_row:=0.0
+		if extended:
+			for child in host.get_child(0).get_children():
+				if child is Control and child.visible: one_row=maxf(one_row,child.get_combined_minimum_size().y)
+		host.custom_minimum_size.y=one_row
 	var row_height := 60.0
 	if _row_buttons[0].is_visible_in_tree():
 		# Reserve at least one complete collapsed season's text, with the
@@ -146,11 +170,16 @@ func _layout_summary() -> void:
 		row_height = maxf(row_height, _row_buttons[0].get_combined_minimum_size().y + first.get_theme_stylebox("panel").get_minimum_size().y)
 	var empty_height := _empty.get_combined_minimum_size().y if _empty.visible else 0.0
 	var gaps := float(_body.get_theme_constant("separation")) * (4 if _empty.visible else 3)
-	var available := _body.size.y - _top.size.y - _filters.size.y - empty_height - gaps - row_height
+	var available := _body.size.y - _top_host.size.y - _filters_host.size.y - empty_height - gaps - row_height
 	# Prefer one full season over a fixed header viewport when large
 	# text and a very short window leave less than 44px. The header
 	# text remains scrollable and its tooltip remains complete.
-	var wanted := minf(summary.get_combined_minimum_size().y, maxf(16.0, available))
+	var header_min:=16.0
+	if extended:
+		var line: float=summary.get_theme_font("font").get_height(summary.get_theme_font_size("font_size"))
+		var room:=_body.size.y-_top_host.size.y-_filters_host.size.y-empty_height-gaps-60.0
+		header_min=minf(line,maxf(16.0,room))
+	var wanted := minf(summary.get_combined_minimum_size().y, maxf(header_min, available))
 	if absf(_summary_scroll.custom_minimum_size.y - wanted) > 0.5:
 		_summary_scroll.custom_minimum_size.y = wanted
 

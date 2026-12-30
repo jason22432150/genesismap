@@ -27,6 +27,7 @@ var focus: Button
 var notice: Label
 var active := "history"
 var scroll: ScrollContainer
+var _header_scroll: ScrollContainer
 var _view := {}
 var _ai := {}
 var _profiles := {}
@@ -37,16 +38,24 @@ func setup(owner: Control) -> void:
 	custom_minimum_size.x = 330
 	add_theme_stylebox_override("panel", Shell.panel_style())
 	var body: VBoxContainer = app._column(self)
-	var top: HBoxContainer = app._row(body)
+	_header_scroll=ScrollContainer.new()
+	_header_scroll.name="ChronicleHeaderScroll"
+	_header_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.follow_focus=true
+	body.add_child(_header_scroll)
+	var header: VBoxContainer=app._column(_header_scroll)
+	header.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	var top: HBoxContainer = app._row(header)
 	var title: Label = app._label("", 23, Shell.INK)
 	title.text = _tr("文明紀事", "Living chronicle")
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
 	top.add_child(app._button("×", hide, "CloseChronicle"))
-	headline = _text(body, "", 15, Shell.GOLD)
+	headline = _text(header, "", 15, Shell.GOLD)
 	var bar := GridContainer.new()
 	bar.columns = 2
-	body.add_child(bar)
+	header.add_child(bar)
 	for key in ["history", "people", "nations", "battle", "setup"]:
 		var b: Button = app._button({"history":_tr("世界新聞","Chronicle"),"people":_tr("人物人生","Residents"),"nations":_tr("文明國家","Nations"),"battle":_tr("戰況觀察","Battles"),"setup":_tr("AI 開局","AI setup")}[key], show_tab.bind(key), "Chronicle" + key.capitalize())
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -121,6 +130,13 @@ func _text(parent: Container, value: String, px: int, color := Shell.INK) -> Lab
 	var label := _text_unparented(value, px, color)
 	parent.add_child(label)
 	return label
+
+func set_extended_layout(enabled: bool) -> void:
+	if not is_instance_valid(_header_scroll): return
+	_header_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if enabled else ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if enabled else ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL if enabled else Control.SIZE_FILL
+	_header_scroll.custom_minimum_size.y=64 if enabled else 0
 
 func _tr(zh: String, en: String) -> String:
 	return app._tr(zh, en)

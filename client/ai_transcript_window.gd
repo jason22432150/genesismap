@@ -17,6 +17,7 @@ var _list: ItemList
 var _detail: VBoxContainer
 var _panes: BoxContainer
 var _detail_scroll: ScrollContainer
+var _header_scroll: ScrollContainer
 var _observation: Label
 var _system: Label
 var _response: Label
@@ -60,19 +61,28 @@ func setup(owner: Control) -> void:
 	for edge in ["left","right","top","bottom"]: margin.add_theme_constant_override("margin_"+edge,12)
 	content=margin
 	var outer:=app._column(margin) as VBoxContainer
-	var header:=app._row(outer) as HBoxContainer
+	_header_scroll=ScrollContainer.new()
+	_header_scroll.name="TranscriptHeaderScroll"
+	_header_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.follow_focus=true
+	outer.add_child(_header_scroll)
+	var top:=app._column(_header_scroll) as VBoxContainer
+	top.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	var header:=app._row(top) as HBoxContainer
 	_heading=app._label("",22,Shell.GOLD)
 	_heading.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_heading.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	header.add_child(_heading)
 	_close=app._button("",close,"AITranscriptClose")
 	header.add_child(_close)
-	_summary=_line(outer,Shell.MUTED)
-	_modal_notice=_line(outer,Shell.GOLD)
+	_summary=_line(top,Shell.MUTED)
+	_modal_notice=_line(top,Shell.GOLD)
 	_modal_notice.hide()
 	var filters:=GridContainer.new()
 	filters.columns=4
 	filters.add_theme_constant_override("h_separation",8)
-	outer.add_child(filters)
+	top.add_child(filters)
 	_scope_filter=_filter(filters)
 	_model_filter=_filter(filters)
 	_status_filter=_filter(filters)
@@ -208,6 +218,10 @@ func _resize() -> void:
 	_list.fixed_column_width=maxi(160,int(content.size.x*(0.33 if not _panes.vertical else 0.94)))
 	_list.add_theme_font_size_override("font_size",Shell.font_pixels(19 if app.hud_large_text else 15,text_scale))
 	_filter_labels[0].get_parent().get_parent().columns=2 if _panes.vertical else 4
+	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
+	_header_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.custom_minimum_size.y=minf(225.0,maxf(100.0,size.y*0.38)) if extended else 0.0
 
 func _has_modal() -> bool:
 	return app.settings_center.visible or app.ai_world_wizard.visible or app.debug_mcp.prompt.visible or not app.debug_mcp.pending.is_empty()

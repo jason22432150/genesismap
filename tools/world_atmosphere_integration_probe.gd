@@ -158,7 +158,7 @@ func _run() -> void:
 	await settle()
 	check(status.text == Clock.describe(overlay.frame, app.chinese), "language switch updates weather caption")
 	# Respect the newly configurable T23 maximum font at every window size.
-	for font_size in [0, 22]:
+	for font_size in [0, 22, 32]:
 		app._set_hud_font_size(font_size)
 		for language in range(2):
 			if language == 1:
