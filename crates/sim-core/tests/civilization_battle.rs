@@ -148,6 +148,9 @@ fn old_v12_civilization_loads_with_neutral_battle_state_and_new_battle_is_not_le
     let s = Simulation::civilization_demo().unwrap();
     let mut value = serde_json::to_value(s.snapshot()).unwrap();
     value["version"] = 12.into();
+    for resident in value["entities"].as_array_mut().unwrap() {
+        resident.as_object_mut().unwrap().remove("food_knowledge");
+    }
     let c = value["civilization"].as_object_mut().unwrap();
     c.remove("battles");
     for culture in c

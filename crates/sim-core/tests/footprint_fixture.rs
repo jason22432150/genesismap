@@ -349,6 +349,9 @@ fn v7_compact_buildings_keep_original_home_and_reject_new_actions() {
     );
     let mut wire = serde_json::to_value(sim.snapshot()).unwrap();
     wire["version"] = serde_json::json!(7);
+    for resident in wire["entities"].as_array_mut().unwrap() {
+        resident.as_object_mut().unwrap().remove("food_knowledge");
+    }
     wire.as_object_mut().unwrap().remove("ecology");
     let imported =
         Simulation::restore(serde_json::from_value::<Snapshot>(wire.clone()).unwrap()).unwrap();

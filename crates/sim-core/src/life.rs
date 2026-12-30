@@ -93,6 +93,7 @@ impl Resident {
             food: 0,
             activity: Activity::Idle,
             nav: Navigation::default(),
+            food_knowledge: crate::FoodKnowledge::default(),
             tribe_id: None,
             combat_duty: crate::CombatDuty::default(),
         }

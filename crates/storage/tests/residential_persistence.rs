@@ -216,6 +216,9 @@ fn check_invalid_order_and_overlap(snapshot: Snapshot) {
 
     let mut unsupported_legacy = snapshot;
     unsupported_legacy.version = 9;
+    for resident in &mut unsupported_legacy.entities {
+        resident.food_knowledge = Default::default();
+    }
     assert_invalid(unsupported_legacy, "legacy snapshot contains residential");
 }
 
@@ -230,7 +233,7 @@ fn assert_invalid(snapshot: Snapshot, diagnostic: &str) {
 
 #[test]
 fn authentic_v9_is_not_written_by_loading_and_cannot_claim_new_actions() {
-    assert_eq!(SNAPSHOT_VERSION, 13);
+    assert_eq!(SNAPSHOT_VERSION, 14);
     let bytes = PREVIEW_V9.trim_end();
     let mut expected: Snapshot = serde_json::from_str(bytes).unwrap();
     assert_eq!(expected.version, 9);

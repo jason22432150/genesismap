@@ -2,14 +2,12 @@
 //! picks a branch; that branch runs one action (consume, rest, seek, or patrol).
 //! A gather consumes an authored food deposit or the current finite yield of
 //! an explicitly enabled natural source.
+use crate::foraging::{self, Point, MAX_ROUTE};
 use crate::map::{mix, Map};
-use crate::{Activity, EventKind, Resident, CHUNK_SIDE, MAX_CARRIED_FOOD, NEED_MAX};
+use crate::{Activity, EventKind, Resident, MAX_CARRIED_FOOD, NEED_MAX};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
-type Point = (u32, u32);
-const MAX_ROUTE: usize = 24;
-const SEARCH_NODES: usize = 192;
 const ACTION_INTERVAL: u64 = 4;
 const SEARCH_INTERVAL: u64 = 16;
 
@@ -39,52 +37,9 @@ impl Navigation {
     }
 }
 
-fn neighbors((x, y): Point) -> [Option<Point>; 4] {
-    [
-        x.checked_sub(1).map(|x| (x, y)),
-        y.checked_sub(1).map(|y| (x, y)),
-        x.checked_add(1).map(|x| (x, y)),
-        y.checked_add(1).map(|y| (x, y)),
-    ]
-}
-
+#[cfg(test)]
 fn nearest_food(map: &Map, from: Point) -> VecDeque<Point> {
-    // Bounded 4-connected BFS. Materialize no chunk and never search beyond
-    // the current chunk and its neighboring chunks; the unweighted frontier
-    // is stable in cardinal order rather than randomized hashmap order.
-    let from_chunk = (from.0 / CHUNK_SIDE, from.1 / CHUNK_SIDE);
-    let mut frontier = VecDeque::from([(from, 0)]);
-    let mut previous = HashMap::from([(from, from)]);
-    while let Some((point, depth)) = frontier.pop_front() {
-        if point != from && map.food_at(point.0, point.1) > 0 {
-            let mut route = VecDeque::new();
-            let mut step = point;
-            while step != from {
-                route.push_front(step);
-                step = previous[&step];
-            }
-            return route;
-        }
-        if depth >= MAX_ROUTE {
-            continue;
-        }
-        for neighbor in neighbors(point).into_iter().flatten() {
-            if previous.len() >= SEARCH_NODES {
-                break;
-            }
-            let chunk = (neighbor.0 / CHUNK_SIDE, neighbor.1 / CHUNK_SIDE);
-            if previous.contains_key(&neighbor)
-                || chunk.0.abs_diff(from_chunk.0) > 1
-                || chunk.1.abs_diff(from_chunk.1) > 1
-                || !passable(map, neighbor)
-            {
-                continue;
-            }
-            previous.insert(neighbor, point);
-            frontier.push_back((neighbor, depth + 1));
-        }
-    }
-    VecDeque::new()
+    foraging::local_food_path(map, from)
 }
 
 fn passable(map: &Map, (x, y): Point) -> bool {
@@ -99,37 +54,30 @@ enum Choice {
 }
 
 fn utility(resident: &Resident) -> Choice {
-    let hunger = resident.hunger;
-    let energy = resident.energy;
-    [
-        (
-            if resident.food > 0 && hunger >= 24 {
-                250 + hunger
-            } else {
-                0
-            },
-            Choice::Eat,
-        ),
-        (
-            if energy <= 52 { 150 + 52 - energy } else { 0 },
-            Choice::Rest,
-        ),
-        (
-            if hunger >= 22 { 100 + hunger / 4 } else { 0 },
-            Choice::Forage,
-        ),
-        (1, Choice::Patrol),
-    ]
-    .into_iter()
-    .max_by_key(|(score, _)| *score)
-    .expect("utility candidates are nonempty")
-    .1
+    if resident.food > 0 && resident.hunger >= 24 {
+        Choice::Eat
+    } else if resident.energy <= 18 {
+        Choice::Rest
+    } else if resident.food == 0 && resident.hunger >= 70 {
+        Choice::Forage
+    } else if resident.energy <= 52 {
+        Choice::Rest
+    } else if resident.hunger >= 22
+        || (resident.tribe_id.is_none() && resident.age_ticks >= 20 && resident.food < 2)
+    {
+        // Find a small real food reserve while healthy, before hunger makes a
+        // distant search impossible. Do not hoard the entire food deposit.
+        Choice::Forage
+    } else {
+        Choice::Patrol
+    }
 }
 
 fn moved(resident: &mut Resident, (x, y): Point, events: &mut Vec<EventKind>) {
     resident.x = x;
     resident.y = y;
     resident.energy = resident.energy.saturating_sub(2);
+    resident.food_knowledge.record_visit((x, y), resident.id);
     events.push(EventKind::Moved {
         id: resident.id,
         x,
@@ -139,11 +87,12 @@ fn moved(resident: &mut Resident, (x, y): Point, events: &mut Vec<EventKind>) {
 
 fn patrol(map: &Map, resident: &mut Resident, tick: u64, events: &mut Vec<EventKind>) {
     resident.nav.route.clear();
+    resident.food_knowledge.clear_goal();
     if resident.age_ticks < 20 {
         resident.activity = Activity::Idle;
         return;
     }
-    let directions = neighbors((resident.x, resident.y));
+    let directions = foraging::neighbors((resident.x, resident.y));
     let start = (mix(resident.id ^ tick.rotate_left(13)) % 4) as usize;
     for i in 0..4 {
         if let Some(point) = directions[(i + start) % 4] {
@@ -165,6 +114,9 @@ fn forage(map: &mut Map, resident: &mut Resident, tick: u64, events: &mut Vec<Ev
         resident.energy = resident.energy.saturating_sub(3);
         resident.activity = Activity::Gathering;
         resident.nav.route.clear();
+        resident
+            .food_knowledge
+            .note_gather((x, y), tick, map.food_at(x, y) > 0);
         events.push(EventKind::Gathered {
             id: resident.id,
             x,
@@ -175,31 +127,53 @@ fn forage(map: &mut Map, resident: &mut Resident, tick: u64, events: &mut Vec<Ev
         return;
     }
 
-    let reachable_destination = resident
-        .nav
-        .route
-        .back()
-        .is_some_and(|&(gx, gy)| passable(map, (gx, gy)) && map.food_at(gx, gy) > 0);
-    let safe_next_step = resident
+    if resident.food_knowledge.is_empty() {
+        if let Some(&end) = resident.nav.route.back() {
+            resident.food_knowledge.adopt_legacy_route(end, tick);
+        }
+    }
+    if resident.tribe_id.is_none() || resident.hunger >= 70 {
+        resident.food_knowledge.record_visit((x, y), resident.id);
+        resident.food_knowledge.survey_step(map, (x, y), tick);
+    }
+    let target_valid = resident
+        .food_knowledge
+        .target_still_known(map, (x, y), tick);
+    let safe_next = resident
         .nav
         .route
         .front()
         .is_some_and(|&p| passable(map, p));
-    if !reachable_destination || !safe_next_step {
+    if !target_valid || !safe_next {
         resident.nav.route.clear();
-        // Offset each resident so an entire population does not replan at once.
-        if tick
+        resident.food_knowledge.clear_goal();
+    }
+    // Offset bounded searches across the population. Exploration paths are
+    // interrupted by newly observed food; a valid food route is retained.
+    if (!resident.food_knowledge.seeking() || resident.nav.route.is_empty())
+        && tick
             .wrapping_add(resident.id)
             .is_multiple_of(SEARCH_INTERVAL)
-        {
-            resident.nav.route = nearest_food(map, (x, y));
-        }
+    {
+        resident.nav.route = foraging::plan(map, resident, tick);
     }
     if let Some(point) = resident.nav.route.pop_front() {
-        resident.activity = Activity::SeekingFood;
+        resident.activity = if resident.food_knowledge.seeking() {
+            Activity::SeekingFood
+        } else {
+            Activity::Exploring
+        };
         moved(resident, point, events);
-    } else {
+    } else if resident.tribe_id.is_some() && resident.hunger < 70 {
         patrol(map, resident, tick, events);
+    } else {
+        resident.food_knowledge.record_visit((x, y), resident.id);
+        if let Some(point) = resident.food_knowledge.scout_step(map, (x, y)) {
+            resident.activity = Activity::Exploring;
+            moved(resident, point, events);
+        } else {
+            resident.activity = Activity::Idle;
+        }
     }
 }
 
@@ -229,7 +203,10 @@ pub(crate) fn run(
             continue;
         }
         let choice = utility(resident);
-        let choice = if rest_requests.contains_key(&resident.id) && !matches!(choice, Choice::Eat) {
+        let choice = if rest_requests.contains_key(&resident.id)
+            && !matches!(choice, Choice::Eat)
+            && !(resident.food == 0 && resident.hunger >= 70 && resident.energy > 18)
+        {
             Choice::Rest
         } else {
             choice

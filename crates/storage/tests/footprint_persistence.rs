@@ -65,6 +65,9 @@ fn older_sqlite_generations_keep_implicit_camps_and_terrain_when_resaved() {
         let terrain = raster(&original);
         let mut legacy = serde_json::to_value(original.snapshot()).unwrap();
         legacy["version"] = Value::from(legacy_version);
+        for resident in legacy["entities"].as_array_mut().unwrap() {
+            resident.as_object_mut().unwrap().remove("food_knowledge");
+        }
         legacy.as_object_mut().unwrap().remove("ecology");
         if legacy_version == 6 {
             legacy.as_object_mut().unwrap().remove("terrain_generation");
@@ -229,6 +232,9 @@ fn impossible_or_overlapping_footprints_fail_through_store_without_harming_previ
     overlap["tribes"][1]["economy"]["placed"][0]["x"] = Value::from(10);
     let mut legacy_injection = legal.clone();
     legacy_injection["version"] = Value::from(7);
+    for resident in legacy_injection["entities"].as_array_mut().unwrap() {
+        resident.as_object_mut().unwrap().remove("food_knowledge");
+    }
     legacy_injection.as_object_mut().unwrap().remove("ecology");
     let mut false_built = legal.clone();
     false_built["tribes"][1]["economy"]["settlement"] = Value::Bool(false);
@@ -331,6 +337,9 @@ fn an_old_home_can_gain_an_anchored_building_without_moving_its_legacy_settlemen
     original.step();
     let mut legacy = serde_json::to_value(original.snapshot()).unwrap();
     legacy["version"] = Value::from(7);
+    for resident in legacy["entities"].as_array_mut().unwrap() {
+        resident.as_object_mut().unwrap().remove("food_knowledge");
+    }
     legacy.as_object_mut().unwrap().remove("ecology");
     let economy = legacy["tribes"][0]["economy"].as_object_mut().unwrap();
     economy.remove("placed");

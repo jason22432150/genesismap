@@ -44,6 +44,9 @@ fn new_world_ecology_is_seeded_and_old_save_remains_finite_until_user_enables_it
     }
     let mut v8 = serde_json::to_value(old.snapshot()).unwrap();
     v8["version"] = serde_json::json!(8);
+    for resident in v8["entities"].as_array_mut().unwrap() {
+        resident.as_object_mut().unwrap().remove("food_knowledge");
+    }
     v8.as_object_mut().unwrap().remove("ecology");
     let mut imported = Simulation::restore(serde_json::from_value(v8.clone()).unwrap()).unwrap();
     assert!(!imported.ecology_enabled());

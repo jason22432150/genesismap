@@ -7,6 +7,7 @@ mod combat;
 mod diplomacy;
 mod economy;
 mod footprint;
+mod foraging;
 mod life;
 mod map;
 mod tribe;
@@ -27,6 +28,7 @@ pub use economy::{
     Nation, NationPolicy, ResidentialExpansion, Stock, Territory, TribeAction,
 };
 pub use footprint::PlacedBuilding;
+pub use foraging::FoodKnowledge;
 pub use life::{Activity, DeathCause, MAX_CARRIED_FOOD, NEED_MAX};
 pub use tribe::{Tribe, DEFAULT_TRIBE_SIZE, MAX_TRIBES, MAX_TRIBE_SIZE};
 
@@ -41,7 +43,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 13;
+pub const SNAPSHOT_VERSION: u32 = 14;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -72,6 +74,8 @@ pub struct Resident {
     pub food: u16,
     pub activity: Activity,
     pub nav: Navigation,
+    #[serde(default, skip_serializing_if = "FoodKnowledge::is_empty")]
+    pub food_knowledge: FoodKnowledge,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tribe_id: Option<u64>,
     #[serde(default)]
@@ -337,6 +341,9 @@ impl TryFrom<SnapshotWire> for Snapshot {
                 (4..=SNAPSHOT_VERSION, ResidentWire::Current(current)) => current,
                 _ => return Err("resident fields do not match snapshot schema"),
             };
+            if wire.version < 14 && !resident.food_knowledge.is_empty() {
+                return Err("legacy snapshot contains food knowledge");
+            }
             entities.push(resident);
         }
         let next_resident_id = match (wire.version, wire.next_resident_id) {
@@ -1263,6 +1270,15 @@ impl Simulation {
         let mut world = World::new();
         let mut max_id = 0;
         for resident in snapshot.entities {
+            if snapshot.version < 14 && !resident.food_knowledge.is_empty() {
+                return Err("legacy snapshot contains food knowledge".into());
+            }
+            if !resident
+                .food_knowledge
+                .valid(map.width, map.height, snapshot.tick)
+            {
+                return Err("invalid resident food knowledge".into());
+            }
             if resident.id <= max_id
                 || resident.id > MAX_RESIDENT_ID
                 || (snapshot.version < 3 && resident.id != max_id + 1)
