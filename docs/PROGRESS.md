@@ -404,3 +404,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 嚮導接受 canonical Tailscale IPv4:port，macOS .env 僅預填；明確手動許可及不限次數與新世界啟動仍分開，無自動請求。
 - RED→GREEN：原生路由三測試，以及裸位址格式回歸；macOS Rust 工作區 207/0/7 ignored、fmt 與 clippy -D warnings 通過。實際編譯 Rust provider 走已簽章綁定通道的 GET /v1/models 取得 13 個模型（0.43 秒），無 POST／模型推論。Godot 4.4.1 隔離實際 native bridge 主場景 30 個成功標記、0 Script/Parse Error；.env 預填與零 request 驗收通過，獨立安全審查 GO。
 - 本機驗證不替代 Windows/Linux CI；未推送或打包。未停止運行中 Godot、未變更正式 native library、遊戲資料或系統設定。
+
+### P07-T30-R01 — 雨滴隨機分布與幀間平滑動作
+
+- 修正 0.1 秒原生 Tick 才重繪及固定同速、同長、同透明度的雨滴。新版本依照世界種子與觀察區域建立可重現的 42 滴雨／最多 60 滴雷雨，獨立長度、透明度、速度與位置；同一片雨場平滑轉換強度。原生 Tick 間以 delta 補間，最多一個原生 batch，暫停回到 Tick、倍速相符、乾燥／純雪霧不啟動每幀重繪。原天氣、光線、人物規則與世界存檔不改。
+- TDD 兩次 RED→GREEN：缺少獨立平滑雨滴與完全淡出的重繪閘。純 Godot 測試通過（seed、60 滴參數差異、範圍、native Tick 邊界、暫停、8×、淡出）；實際原生 Godot integration headless 與 Apple M2 Max OpenGL 4.1 均 rc0、v16 存讀檔完全相同、兩種解析模式選取保留、雷雨白色選取 0→80。真實 1920×1080 framebuffer 在同一 Tick 的移動畫面與暫停不同，而起始／暫停 PNG 的 SHA256 相同（89d75ef6...），不是概念圖或 FPS 基準。
+- 本機 Rust 工作區 207/0/7 ignored、fmt/clippy -D warnings；主場景 30 成功標記無 Script/Parse Error（其後僅一般雨的固定數量微調為 42，重跑純及 headless/原生圖形整合成功）。以上均隔離合成世界，本機現有遊戲與原存檔未變動、無推論、無 Origin 或遠端 CI。

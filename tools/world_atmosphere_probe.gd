@@ -102,6 +102,52 @@ func _run() -> void:
 	root.add_child(native_view)
 	overlay.apply_lighting(native_view)
 	check(is_equal_approx(light.light_energy, float(midnight.light_energy)) and is_equal_approx(around.environment.ambient_light_energy, float(midnight.ambient_energy)), "actual 3D lights synchronized")
+	if not overlay.has_method("rain_drop") or not overlay.has_method("set_animation_clock"):
+		check(false, "rain lacks continuous independent droplet sampling")
+	else:
+		var rain_state: Dictionary = noon.duplicate(true)
+		rain_state.previous_weather = "rain"
+		rain_state.next_weather = "rain"
+		overlay.present(rain_state)
+		check(rain_state.has("visual_seed"), "seeded cosmetic field")
+		check(weather.RAIN_BASE_LINES == 42 and weather.RAIN_LINES == 60, "bounded normal and storm density")
+		var lengths := {}
+		var opacities := {}
+		var speeds := {}
+		for i in range(60):
+			var a: Vector4 = overlay.rain_drop(17, i, 5, 0.0, overlay.size)
+			var b: Vector4 = overlay.rain_drop(17, i, 5, 0.1, overlay.size)
+			var c: Vector4 = overlay.rain_drop(18, i, 5, 0.0, overlay.size)
+			check(a == overlay.rain_drop(17, i, 5, 0.0, overlay.size), "repeatable seed")
+			check(a != c and a != b, "seed variation plus sub-tick motion")
+			check(a.x >= 0.0 and a.x < overlay.size.x and a.y >= 0.0 and a.y < overlay.size.y and a.z >= 7.0 and a.z <= 22.0 and a.w > 0.0 and a.w <= 0.37, "bounded droplets")
+			lengths[a.z] = true
+			opacities[a.w] = true
+			speeds[roundf(fposmod(b.y - a.y, overlay.size.y) * 100.0)] = true
+		check(lengths.size() > 12 and opacities.size() > 12 and speeds.size() > 12, "independent drop length, alpha, speed")
+		check(overlay.rain_drop(17, 7, 6, 0.0, overlay.size).is_equal_approx(overlay.rain_drop(17, 7, 5, 1.0, overlay.size)), "subtick continuity at native tick boundary")
+		overlay.set_animation_clock(true, 1.0, 0.1)
+		overlay._process(0.016)
+		check(overlay.visual_subtick > 0.0 and overlay.visual_subtick < 1.0, "smooth delta before native tick")
+		overlay._process(4.0)
+		check(is_equal_approx(overlay.visual_subtick, 1.0), "bounded to native tick")
+		overlay.set_animation_clock(false, 1.0, 0.1)
+		overlay._process(0.016)
+		check(is_zero_approx(overlay.visual_subtick), "pause snaps to authoritative tick and freezes")
+		overlay.set_animation_clock(true, 8.0, 0.1)
+		overlay._process(0.05)
+		check(is_equal_approx(overlay.visual_subtick, 4.0), "batch speed interpolation")
+		var next_state := rain_state.duplicate(true)
+		next_state.tick += 8
+		overlay.present(next_state)
+		check(is_zero_approx(overlay.visual_subtick), "native tick reanchors phase")
+		var dry_state := next_state.duplicate(true)
+		dry_state.previous_weather = "rain"
+		dry_state.next_weather = "clear"
+		dry_state.blend = 1.0
+		overlay.present(dry_state)
+		check(not overlay.is_processing(), "fully faded rain stops per-frame redraw")
+		overlay.set_animation_clock(false, 1.0, 0.1)
 	overlay.present(noon)
 	overlay.apply_lighting(native_view)
 	check(light.light_energy > float(midnight.light_energy), "daylight brightens real scene")

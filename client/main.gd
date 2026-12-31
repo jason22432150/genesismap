@@ -1650,6 +1650,8 @@ func _update_mode_controls() -> void:
 
 func _sync_resident_animation() -> void:
 	var running := not paused and not tutorial_active and mode != Mode.EDITOR
+	if is_instance_valid(world_atmosphere):
+		world_atmosphere.set_animation_clock(running, float(SPEEDS[speed_index]), BASE_SECONDS)
 	if is_instance_valid(world_atlas) and is_instance_valid(world_atlas.resident_layer):
 		world_atlas.resident_layer.set_animation_clock(running and world_atlas.visible, float(SPEEDS[speed_index]))
 	if is_instance_valid(atlas) and is_instance_valid(atlas.resident_layer):

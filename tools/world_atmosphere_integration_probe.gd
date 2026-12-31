@@ -190,7 +190,25 @@ func _run() -> void:
 	if rain_tick >= 0:
 		await advance_to(rain_tick)
 		check(overlay.frame.weather in ["rain", "thunderstorm"], "actual rainy scene state")
+		app.speed_select.select(0)
+		app.speed_select.item_selected.emit(0)
 		await capture("weather-rain")
+		var rain_snapshot: String = app.world.snapshot_json()
+		app._set_paused(false)
+		# Keep the probe on one real authoritative tick. The actual visual node
+		# advances within it through normal process frames, not simulation.
+		app.timeline.stop()
+		check(overlay.is_processing(), "real rain clock connected to running mode")
+		await create_timer(0.026).timeout
+		check(overlay.visual_subtick > 0.0 and overlay.visual_subtick <= 1.0, "live render-frame interpolation")
+		await capture("weather-rain-motion")
+		check(app.world.snapshot_json() == rain_snapshot and overlay.frame.tick == rain_tick, "rain motion does not advance world")
+		app._set_paused(true)
+		check(not overlay.is_processing() and is_zero_approx(overlay.visual_subtick), "actual pause freezes rain")
+		await create_timer(0.026).timeout
+		check(is_zero_approx(overlay.visual_subtick), "paused frames cannot drift")
+		await capture("weather-rain-paused")
+
 	# Exercise all six actual drawable weather pathways, using deterministic
 	# seed, region and terrain. Every capture is from the live native scene.
 	for kind in ["clear", "cloudy", "rain", "thunderstorm", "snow", "fog"]:
