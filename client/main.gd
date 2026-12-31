@@ -612,8 +612,13 @@ func _make_layout() -> void:
 	status_label.custom_minimum_size.y = 34
 	readout.add_child(status_label)
 	chronicle_panel = ChroniclePanel.new()
-	body.add_child(chronicle_panel)
+	observation_layout.add_child(chronicle_panel)
 	chronicle_panel.setup(self)
+	observation_layout.setup_workspace(body,hud_panel,chronicle_panel)
+	var workspace_config := ConfigFile.new()
+	workspace_config.load(_hud_path())
+	observation_layout.restore(workspace_config)
+	observation_layout.workspace_changed.connect(_save_hud_preferences)
 	chronicle_panel.visibility_changed.connect(_sync_observation_layout)
 	_make_tile_context()
 	_build_sidebar()
@@ -734,6 +739,7 @@ func _save_hud_preferences() -> void:
 	config.set_value("interface", "text_size", hud_text_size_policy)
 	config.set_value("interface","font_family",hud_font_family)
 	config.set_value("interface","font_size",hud_font_size)
+	if is_instance_valid(observation_layout): observation_layout.store(config)
 	var target := ProjectSettings.globalize_path(_hud_path())
 	var temp := target + "." + str(OS.get_process_id()) + ".tmp"
 	_hud_preferences_saved = config.save(temp) == OK and DirAccess.rename_absolute(temp, target) == OK
@@ -990,6 +996,10 @@ func _build_fixed_toolbar() -> void:
 	hud_settings = _button(_tr("設定", "Settings"), _on_hud_navigation.bind("settings"), "Settings")
 	hud_settings.custom_minimum_size = Vector2(77, 38)
 	hud_top.add_child(hud_settings)
+	var workspace_preset := _options(hud_top, [], "WorkspacePreset")
+	workspace_preset.size_flags_horizontal=Control.SIZE_SHRINK_END
+	workspace_preset.custom_minimum_size.x=132
+	observation_layout.bind_selector(workspace_preset,chinese)
 	if is_instance_valid(control_window) and control_window.detached: control_window.borrow_toolbar()
 
 func _set_speed(next: int) -> void:
@@ -1477,7 +1487,7 @@ func _sync_sidebar() -> void:
 	var detached := is_instance_valid(control_window) and control_window.detached
 	var narrow := hud_collapsed and not tutorial_active and not welcome and not detached
 	hud_navigation.set_detached_layout(detached)
-	hud_panel.custom_minimum_size.x = 0.0 if detached else ((110.0 if hud_large_text or not chinese else 92.0) if narrow else (290.0 if hud_large_text else 272.0))
+	observation_layout.set_left_state(narrow,detached,290.0 if hud_large_text else 272.0,110.0 if hud_large_text or not chinese else 92.0)
 	hud_heading.visible = not narrow
 	hud_collapse.visible = not narrow and not tutorial_active and not welcome and not detached
 	hud_expand.visible = narrow
@@ -1534,6 +1544,7 @@ func _sync_observation_layout() -> void:
 	journal_map_toggle.visible = valley_journal.eligible() and not tutorial_active
 	var detached := is_instance_valid(control_window) and control_window.detached
 	journal_map_toggle.disabled = chapter_open and not detached
+	observation_layout.set_chronicle(chapter_open and not detached)
 	observation_layout.set_journal(valley_journal.visible and not chapter_open and not tutorial_active and not detached, valley_journal.wide if not detached else false)
 	if detached: control_window.content_changed()
 

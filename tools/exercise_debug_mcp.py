@@ -88,6 +88,13 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 rows=action("inventory")
                 ids=[x["id"] for x in rows]
                 assert len(ids)==len(set(ids)) and len(ids)>=210
+                workspace = next(x for x in rows if x["id"]=="WorkspacePreset")
+                assert workspace["type"]=="choice" and workspace["available"]
+                edit("WorkspacePreset",1); edit("WorkspacePreset",0)
+                action("set",False,id="WorkspacePreset",value=3)
+                for name in ("AILearningLimit","AILearningLimitApply","AILearningToggle1","AILearningRollback1","AILearningToggle2","AILearningRollback2"):
+                    assert next(x for x in rows if x["id"]==name)["type"]=="human_only"
+                action("set",False,id="AILearningToggle1",value=True)
                 assert not [x["id"] for x in rows if not x["available"] and x["type"]!="human_only"], [x["id"] for x in rows if not x["available"]]
                 assert all(next(x for x in rows if x["id"]==name)["type"]=="button" for name in ("AITranscriptToggle","AITranscriptClose","ControlWindowToggle","ControlWindowDock","ControlWindowControls","ControlWindowJournal","ControlWindowChronicle"))
                 transcript_toggle = next(x for x in rows if x["id"]=="AITranscriptToggle")

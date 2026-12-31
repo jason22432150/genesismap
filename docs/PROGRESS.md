@@ -475,3 +475,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 使用者回報文明紀事批次選單僅出現離線規則；實查 .env 只是草稿，已確認連線原本只在程序記憶。核准修正：進階 AI 與開局嚮導加入人工「儲存並記住無金鑰連線」，保存最多 8 筆非秘密白名單 ID／端點／模型／相容模式／Tailscale 明確許可。16 KiB 限制、非法／symlink 檔拒絕、同目錄暫存檔原子替換、忘記指定 ID 不影響當前世界；既有僅本次有效按鈕保留。下次進入上帝模式重新經 native 驗證，批次／個別／嚮導模型可選；既有 session alias 不覆蓋。不自動指派、讀清單、推論或保存不限次數/API Key；MCP 三個新增控制皆 human_only。
 - Mac 實查官方 Standalone VPN 已連線，當時核心回報 direct 100.64.0.0/10 CLONING+STATIC，而舊 native 僅接受 HOST+IFSCOPE，故單純保存仍會失敗。TDD 原生聚合路由測試 RED→GREEN；僅接受已驗證官方 service 精確相同的前綴、連續遮罩、目的與介面，禁止 gateway/default、錯誤來源／不符前綴／危險或未知 flags，仍保留官方簽章、路由查核、IP_BOUND_IF、來源綁定、連後重驗，無一般 HTTP fallback。實際 Mac native route 還原合成 profile 成功、零模型請求；原生安全 GET 清單取得 13 模型（0.70 秒），未發送推論、憑證或世界資料。
 - 本機 Rust workspace 262 pass／0 fail／7 既有 ignored，fmt、Clippy -D warnings、bridge build PASS；獨立唯讀安全複審 GO。Godot 完整 UI/整合套件（最終 GDScript，路由修正前 bridge）83 成功標記、exit 0；使用最終原生 bridge 的主場景30標記、兩程序記憶與 .env 原回歸、合成 localhost 零 GET/POST 均 exit 0 無 SCRIPT ERROR。Python MCP/封裝5/5；設定檔不入包。未修改使用者真實 .env、偏好、存檔、正在運行的 binary；首次使用須親自按記住，重啟仍需確認不限次數。未推送，必要 Windows/Linux CI 待授權；未打包或正式發布。
+
+### P07-T40-R01 — 主頁雙側可調整布局（2027-01-01）
+- 使用者批准設計圖，直接在本機原專案實作及 Commit，不另建 worktree、不推送。左右新增可拖曳分隔線；平衡、地圖優先、觀察優先及自訂配置，偏好保存後重啟恢復，視窗縮小不覆寫。右側手札／文明紀事統一幾何、保留原本收合和獨立副窗，字體與地圖相機不隨內容改動。
+- 1920×1080 原生畫面實測左 380、中央 932、右 520。獨立審查指出三個幾何邊界與 MCP 登錄問題，均修正並複審 GO。基準 HEAD 亦有六個未登錄的自我適配控制；本次僅顯式登錄為人工限定，拒絕 MCP 啟動/變更，不擴大權限。
+- 驗證：Godot 完整標準 smoke 84 成功標記（含 LEARNING_UI_PASS）／exit 0，最終原生 Mac 微調、兩欄、重啟、脫離與停駐、MCP 237、Python 5、Rust 262 通過／7 ignored、fmt、Clippy、bridge build 皆通過。跨平台 CI 未觸發、未打包。
+- 下一步待本機使用者操作驗收；如獲明確授權再推送並查 Windows/Linux CI。任務總分母未定，不推算整體進度。

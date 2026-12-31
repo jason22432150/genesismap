@@ -80,3 +80,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 - 標準 smoke 新增兩個獨立 Godot 程序：進階與嚮導各保存合成無金鑰 profile；重新啟動僅進入上帝模式後載入，批次六個角色及嚮導可選；忘記僅指定 ID，拒絕非法欄位與 URL，MCP 人工限定；合成 HTTP fixture 確認零請求。
 - Mac native /10 直連路由 RED→GREEN：與 signed service 前綴遮罩完全一致才接受；拒絕 gateway/default、錯誤介面/遮罩、重複欄位、假 host、黑洞。保留 HOST + IFSCOPE 路徑及 TCP 綁定。
 - 另行進行授權 Mac live read-only catalog 驗證與隔離 route-only restore；實際清單取得 13 模型，未推論。真實玩家存檔不參與測試；跨平台 CI 尚未觸發。
+
+### P07-T40-R01 可調整主頁工作區
+- 真實 Godot 回歸 `tools/workspace_layout_probe.gd` 已納入標準 smoke：1920 預設左 380／右 520；左右實際滑鼠輸入、三種預設、另開場景重讀偏好、1120 保留地圖、720 右側至少 330、3840 大寬度重新載入，頁籤不抖動且手動攝影機姿態不變。初次缺兩分隔線及寬度 RED，另有副窗／720／3840 RED→GREEN。
+- macOS M2 Max OpenGL 實際原生視窗驗收，右側寬頁脫離再縮至 560×600、不裁切、重新停駐仍保留原寬。實際 1920×1080 截圖量測 380／932／520（其餘為間距及分隔線）。地圖與手札取自隔離雙谷原生遊戲，不是生成圖。
+- Godot 4.4.1 標準 smoke exit 0，83 個 GENESIS 成功標記＋1 個 LEARNING_UI_PASS，無 Script Error；UI 測試使用更新後完整幾何及初版 MCP 註冊，最終 MCP 另獨立驗證共 237 個登錄、choice 禁止選自訂、既有六個未登錄學習控制明確保護為 human_only（不增加模型授權）。Python 5/5、Rust workspace 262/0/7 ignored、fmt、Clippy、bridge build 全通過。獨立複審 GO。
+- 不呼叫真實外部模型、不讀寫玩家存檔、不替換正在執行的應用。隔離測試留必要日誌與本機實際截圖，Windows/Linux CI 尚未觸發。
