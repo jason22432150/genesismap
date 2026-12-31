@@ -1100,3 +1100,103 @@ fn local_unlimited_preserves_finite_counts_across_mode_switch_and_retry_limits()
         Some("agent_budget")
     );
 }
+
+#[test]
+fn valley_dispatches_only_the_effective_donor() {
+    let mut world = Simulation::valley_demo().unwrap();
+    let mut sched = Scheduler::new();
+    let a = AgentId::Tribe(1);
+    let b = AgentId::Tribe(2);
+    for actor in [a, b] {
+        let mut cfg = config(actor, "fixture", 10);
+        cfg.period_ticks = 10;
+        sched.configure(cfg).unwrap();
+    }
+    let first = sched.poll(&world, 0);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].agent, a);
+    let observed = serde_json::to_value(&first[0].observation).unwrap();
+    assert_eq!(observed["valley"]["forecast"]["donor"], 1);
+    assert_eq!(observed["valley"]["forecast"]["gift_if_share"], 6);
+    assert!(observed["valley"]["goal"].is_string());
+    sched
+        .complete(
+            &mut world,
+            first[0].ticket,
+            1,
+            r#"{"action":"granary","choice":"keep"}"#,
+        )
+        .unwrap();
+    let events = world.step();
+    sched.notify_events(&world, &events);
+    assert!(sched
+        .public_reports()
+        .iter()
+        .any(|r| r.outcome == PublicOutcome::PledgeRecorded));
+    let resident_id = world
+        .residents()
+        .iter()
+        .find(|r| r.tribe_id == Some(1))
+        .unwrap()
+        .id;
+    sched.notify_events(
+        &world,
+        &[Event {
+            tick: world.tick(),
+            kind: EventKind::Born {
+                id: resident_id,
+                parent: 1,
+                other_parent: 2,
+            },
+        }],
+    );
+    assert!(
+        sched.poll(&world, 300).is_empty(),
+        "lifecycle triggers must not duplicate a council request"
+    );
+    while world.tick() < 60 {
+        assert!(sched.poll(&world, 301 + world.tick()).is_empty());
+        world.step();
+    }
+    assert_eq!(sched.total_attempts(), 1);
+    let second = sched.poll(&world, 2000);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].agent, b);
+}
+
+#[test]
+fn valley_wait_does_not_revoke_an_existing_pledge() {
+    let mut world = Simulation::valley_demo().unwrap();
+    let mut sched = Scheduler::new();
+    let actor = AgentId::Tribe(1);
+    sched.configure(config(actor, "fixture", 4)).unwrap();
+    let first = sched.poll(&world, 0).pop().unwrap();
+    sched
+        .complete(
+            &mut world,
+            first.ticket,
+            1,
+            r#"{"action":"granary","choice":"keep"}"#,
+        )
+        .unwrap();
+    let events = world.step();
+    sched.notify_events(&world, &events);
+    sched.trigger(actor).unwrap();
+    let second = sched.poll(&world, 300).pop().unwrap();
+    let observed = serde_json::to_value(&second.observation).unwrap();
+    assert_eq!(observed["valley"]["recorded_pledge"]["choice"], "keep");
+    sched
+        .complete(&mut world, second.ticket, 301, r#"{"action":"wait"}"#)
+        .unwrap();
+    while world.tick() < 60 {
+        world.step();
+    }
+    let settled = world.valley().unwrap().history.last().unwrap();
+    assert_eq!(settled.choice, genesis_core::GranaryChoice::Keep);
+    assert!(settled.model);
+    assert_eq!(settled.gift, 0);
+    assert_eq!(
+        sched.public_reports().last().unwrap().outcome,
+        PublicOutcome::Wait
+    );
+}

@@ -74,3 +74,25 @@ fn legacy_and_corrupt_records_are_rejected_and_history_is_bounded() {
     old.version = 10;
     assert!(Simulation::restore(old).is_err());
 }
+
+#[test]
+fn council_forecast_is_native_and_wrong_donor_is_rejected() {
+    let mut s = Simulation::valley_demo().unwrap();
+    let quote = s.valley_forecast().unwrap();
+    assert_eq!(quote.round, 1);
+    assert_eq!(quote.donor, 1);
+    assert_eq!(quote.settle_tick, 60);
+    assert_eq!(quote.stock_before_harvest, [10, 2]);
+    assert_eq!(quote.harvest, 18);
+    assert_eq!(quote.spoiled, 2);
+    assert_eq!(quote.stock_after_harvest, [28, 0]);
+    assert_eq!(quote.gift_if_share, 6);
+    assert_eq!(quote.gift_if_reciprocate, 0);
+    decide(&mut s, 2, GranaryChoice::Share);
+    assert!(s.step().iter().any(|e| matches!(
+        e.kind,
+        genesis_core::EventKind::ModelResolved { applied: false, .. }
+    )));
+    assert!(s.valley().unwrap().mandates[1].is_none());
+    assert!(s.valley_forecast().is_some());
+}

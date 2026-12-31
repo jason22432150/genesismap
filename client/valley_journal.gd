@@ -327,7 +327,8 @@ func _choice(raw: String) -> String:
 	match raw:
 		"share": return _tr("分享餘糧", "Share surplus")
 		"reciprocate": return _tr("有欠才還", "Repay favours")
-		_: return _tr("留糧自保", "Keep reserves")
+		"keep": return _tr("留糧自保", "Keep reserves")
+		_: return _tr("未知糧約", "Unknown pledge")
 
 func _matches(record: Dictionary) -> bool:
 	match filter_key:

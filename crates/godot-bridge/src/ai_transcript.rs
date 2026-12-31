@@ -241,7 +241,9 @@ impl Transcript {
             if let Some(id) = report.decision_id {
                 let id = json!(id);
                 let status = match report.outcome {
-                    PublicOutcome::Wait | PublicOutcome::Executed => "accepted",
+                    PublicOutcome::Wait => "accepted",
+                    PublicOutcome::Executed => "applied",
+                    PublicOutcome::PledgeRecorded => "pledge_recorded",
                     PublicOutcome::Rejected => "rejected",
                     PublicOutcome::Queued => "queued",
                     _ => continue,

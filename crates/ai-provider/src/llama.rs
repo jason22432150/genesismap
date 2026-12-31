@@ -18,6 +18,7 @@ pub enum ProviderCompatibility {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProposalScope {
     Tribe,
+    ValleyCouncil,
     Resident,
     ChronicleTribe,
     ChronicleResident,
@@ -68,15 +69,18 @@ impl ProposalScope {
                 }
                 "genesismap_resident_action"
             }
+            Self::ValleyCouncil => {
+                actions.push(action(
+                    "granary",
+                    Some((
+                        "choice",
+                        json!({"type":"string","enum":["keep","share","reciprocate"]}),
+                    )),
+                ));
+                "genesismap_valley_council"
+            }
             Self::Tribe | Self::ChronicleTribe => {
                 actions.extend([
-                    action(
-                        "granary",
-                        Some((
-                            "choice",
-                            json!({"type":"string","enum":["keep","share","reciprocate"]}),
-                        )),
-                    ),
                     action(
                         "build",
                         Some((
@@ -97,7 +101,6 @@ impl ProposalScope {
                     ),
                 ]);
                 if self == Self::ChronicleTribe {
-                    actions.retain(|item| item["properties"]["action"]["enum"][0] != "granary");
                     actions.push(action("civilization", Some(("choice",json!({"type":"string","enum":["trade","pact","betray","peace","faith","found_nation","declare_war","defend","withdraw"]})))));
                 }
                 "genesismap_tribe_action"

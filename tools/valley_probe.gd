@@ -69,6 +69,18 @@ func _run() -> void:
 					_fail("aid filter did not reflect actual gifts")
 					return
 				journal.set_filter("all")
+				var records: Array = JSON.parse_string(scene.world.ai_transcript_json()).get("rows", [])
+				var pledges := 0
+				for record: Dictionary in records:
+					if record.get("status") == "pledge_recorded": pledges += 1
+				if pledges != 2 or scene.ai_transcript_window._status_text("pledge_recorded") == scene.ai_transcript_window._status_text("accepted"):
+					print("VALLEY_PLEDGE_STATUS_DEBUG ", records.map(func(record): return [record.get("status"), record.get("actor_id"), record.get("tick")]), " pledges=", pledges)
+					_fail("actual model pledge tracking must distinguish registration from settlement")
+					return
+				if journal._choice("invalid_fixture") == journal._choice("keep") or panel._choice("invalid_fixture") == panel._choice("keep"):
+					_fail("unknown choice must never resemble keep")
+					return
+
 				print("GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK")
 				quit(0)
 				return

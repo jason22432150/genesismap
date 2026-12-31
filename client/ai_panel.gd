@@ -598,8 +598,9 @@ func _report(report: Dictionary, kind: String, target: int) -> String:
 	var labels := {
 		"local_rules": app._tr("傳統規則", "Offline rules"),
 		"queued": app._tr("提案通過檢查，等候套用", "Proposal validated, awaiting application"),
-		"wait": app._tr("決策：等待", "Decision: wait"),
+		"wait": app._tr("決策：等待（未新增指令）", "Decision: wait (no new order)"),
 		"executed": app._tr("已由核心執行", "Applied by core"),
+		"pledge_recorded": app._tr("糧約已登記（未結算）", "Pledge recorded, not settled"),
 		"rejected": app._tr("執行時遭核心拒絕", "Rejected by core"),
 		"fallback": app._tr("改用傳統規則", "Offline fallback"),
 		"paused": app._tr("代理已暫停", "Agent paused"),

@@ -14,7 +14,7 @@ mod tribe;
 mod valley;
 mod world_setup;
 pub use civilization::*;
-pub use valley::{Council, GranaryChoice, Mandate, Valley, COUNCIL_PERIOD};
+pub use valley::{Council, GranaryChoice, Mandate, Valley, ValleyForecast, COUNCIL_PERIOD};
 pub use world_setup::{MapPreset, Scenario, VillageSpec, WorldSetup};
 
 pub use authority::{Capability, Role};
@@ -832,17 +832,16 @@ impl Simulation {
                         }));
                         EventKind::ModelResolved { serial, applied }
                     } else if let ModelAction::Granary { tribe_id, choice } = action {
-                        let alive = matches!(tribe_id, 1 | 2)
+                        let round = self.tick.div_ceil(COUNCIL_PERIOD);
+                        let donor = (round.saturating_sub(1) % 2) + 1;
+                        let alive = tribe_id == donor
                             && self
                                 .world
                                 .query::<&Resident>()
                                 .iter()
                                 .any(|(_, r)| r.tribe_id == Some(tribe_id) && r.health > 0);
                         let applied = if let Some(v) = self.valley.as_mut().filter(|_| alive) {
-                            v.mandates[(tribe_id - 1) as usize] = Some(Mandate {
-                                round: self.tick.div_ceil(COUNCIL_PERIOD),
-                                choice,
-                            });
+                            v.mandates[(tribe_id - 1) as usize] = Some(Mandate { round, choice });
                             true
                         } else {
                             false

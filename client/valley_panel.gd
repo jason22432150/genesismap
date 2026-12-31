@@ -35,7 +35,8 @@ func _choice(raw: String) -> String:
 	match raw:
 		"share": return app._tr("分享餘糧", "Share surplus")
 		"reciprocate": return app._tr("有欠才還", "Repay favours")
-		_: return app._tr("留糧自保", "Keep reserves")
+		"keep": return app._tr("留糧自保", "Keep reserves")
+		_: return app._tr("未知糧約", "Unknown pledge")
 
 func _start() -> void:
 	if app.tutorial_active or app.mode != app.Mode.GOD or not app.paused:
@@ -63,7 +64,7 @@ func complete_start(chosen: Array[String]) -> void:
 	var center := Vector2i(roundi((float(camps[0].x) + float(camps[1].x)) / 2.0), roundi((float(camps[0].y) + float(camps[1].y)) / 2.0))
 	app.world_atlas.focus_tile(center, true, 22.0)
 	app._set_paused(false)
-	app.message = app._tr("代理指派未完成，未接上的村落採離線規則。", "An assignment failed; unassigned villages use offline rules.") if failed else app._tr("觀察開始。每 60 Tick 收成一次，看看誰會在鄰居缺糧時伸出援手。", "Watch each 60-tick harvest. Who helps when the other village runs short?")
+	app.message = app._tr("代理指派未完成，未接上的村落採離線規則。", "An assignment failed; unassigned villages use offline rules.") if failed else app._tr("觀察開始。每 60 Tick 收成一次，只請收成村決定糧約；逾期採離線規則。", "Each 60-tick harvest asks only its donor; late proposals use offline rules.")
 	app._update_readout()
 
 func refresh_profiles(ai: Dictionary) -> void:

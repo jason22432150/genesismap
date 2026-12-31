@@ -157,8 +157,23 @@ pub struct ValleyNews {
     neighbour_population: usize,
     net_food_given: i32,
     last_council: Option<genesis_core::Council>,
+    forecast: genesis_core::ValleyForecast,
+    goal: &'static str,
+    ticks_until_settlement: u64,
+    foodless_hungry_residents: [usize; 2],
+    recent_councils: Vec<genesis_core::Council>,
+    recorded_pledge: Option<genesis_core::Mandate>,
 }
 impl Observation {
+    pub fn in_valley(&self) -> bool {
+        matches!(
+            self,
+            Self::Tribe {
+                valley: Some(_),
+                ..
+            }
+        )
+    }
     pub fn in_civilization(&self) -> bool {
         match self {
             Self::Tribe { civilization, .. } | Self::Resident { civilization, .. } => {
@@ -202,11 +217,8 @@ impl Observation {
         match agent {
             AgentId::Tribe(id) => {
                 let tribe = world.tribes().into_iter().find(|tribe| tribe.id == id)?;
-                let living_members = world
-                    .residents()
-                    .iter()
-                    .filter(|r| r.tribe_id == Some(id))
-                    .count();
+                let residents = world.residents();
+                let living_members = residents.iter().filter(|r| r.tribe_id == Some(id)).count();
                 if living_members == 0 {
                     return None;
                 }
@@ -217,7 +229,6 @@ impl Observation {
                     y: tribe.y,
                     living_members,
                     civilization: world.civilization().map(|c| {
-                        let residents = world.residents();
                         let neighbours: Vec<_> = world.tribes().into_iter().filter(|t| t.id != id).take(8).map(|t| serde_json::json!({
                             "id": t.id, "relation": world.relation_status(id, t.id), "food": t.economy.stock.food,
                             "wood": t.economy.stock.wood, "stone": t.economy.stock.stone,
@@ -242,8 +253,7 @@ impl Observation {
                                 round,
                                 next_harvest_tribe: (round - 1) % 2 + 1,
                                 neighbour_food: other.economy.stock.food,
-                                neighbour_population: world
-                                    .residents()
+                                neighbour_population: residents
                                     .iter()
                                     .filter(|r| r.tribe_id == Some(other.id))
                                     .count(),
@@ -253,6 +263,12 @@ impl Observation {
                                     v.balance.saturating_neg()
                                 },
                                 last_council: v.history.last().copied(),
+                                forecast: world.valley_forecast()?,
+                                goal: if id == 1 { "cooperative_resilience" } else { "reciprocal_resilience" },
+                                ticks_until_settlement: (round.saturating_mul(genesis_core::COUNCIL_PERIOD)).saturating_sub(world.tick()),
+                                foodless_hungry_residents: [1, 2].map(|tribe_id| residents.iter().filter(|r| r.tribe_id == Some(tribe_id) && r.health > 0 && r.food == 0 && r.hunger >= 70).count()),
+                                recent_councils: v.history.iter().rev().take(4).copied().collect(),
+                                recorded_pledge: v.mandates[(id - 1) as usize].filter(|p| p.round == round),
                             }))
                         }),
                 })
@@ -336,6 +352,7 @@ pub enum PublicOutcome {
     LocalRules,
     Queued,
     Executed,
+    PledgeRecorded,
     Rejected,
     Wait,
     Fallback,
@@ -419,6 +436,7 @@ struct Slot {
     assignment_id: PublicSequence,
     timing: DecisionTiming,
     next_tick: u64,
+    last_valley_round: Option<u64>,
     next_manual_ms: u64,
     followup: bool,
     revision: u64,
@@ -530,6 +548,7 @@ impl Scheduler {
                 assignment_id: PublicSequence(assignment),
                 timing,
                 next_tick: 0,
+                last_valley_round: None,
                 next_manual_ms: 0,
                 followup: false,
                 revision,
@@ -661,7 +680,9 @@ impl Scheduler {
         for event in events {
             if let EventKind::ModelResolved { serial, applied } = event.kind {
                 if let Some(receipt) = self.awaiting.remove(&serial) {
-                    let outcome = if applied {
+                    let outcome = if applied && matches!(receipt.action, Proposal::Granary { .. }) {
+                        PublicOutcome::PledgeRecorded
+                    } else if applied {
                         PublicOutcome::Executed
                     } else {
                         PublicOutcome::Rejected
@@ -681,6 +702,11 @@ impl Scheduler {
                 _ => None,
             };
             if let Some(agent) = agent {
+                // A council is scheduled by harvest round, not births/founding.
+                // Lifecycle events must not open the manual re-evaluation path.
+                if world.valley().is_some() && matches!(agent, AgentId::Tribe(1 | 2)) {
+                    continue;
+                }
                 let _ = self.trigger(agent);
             }
         }
@@ -864,6 +890,9 @@ impl Scheduler {
             order.rotate_left(offset);
         }
         let mut requests = Vec::new();
+        let valley_round = world
+            .valley()
+            .map(|_| tick / genesis_core::COUNCIL_PERIOD + 1);
         for id in order {
             if self.awaiting.values().any(|receipt| receipt.agent == id) {
                 continue;
@@ -871,6 +900,22 @@ impl Scheduler {
             let slot = self.agents.get_mut(&id).expect("known agent");
             if slot.paused {
                 continue;
+            }
+            // Only the actual donor may submit the next council mandate. A
+            // non-donor neither burns budget nor postpones its next eligible poll.
+            let council_round = valley_round.filter(|_| matches!(id, AgentId::Tribe(1 | 2)));
+            if let Some(round) = council_round {
+                if id != AgentId::Tribe((round - 1) % 2 + 1) {
+                    continue;
+                }
+                // Automatic polling may be configured below 60 ticks. Still
+                // request once per round; explicit queued re-evaluation is allowed.
+                if matches!(slot.work, Work::Idle)
+                    && slot.last_valley_round == Some(round)
+                    && !slot.followup
+                {
+                    continue;
+                }
             }
             if slot.followup && matches!(slot.work, Work::Idle) {
                 slot.work = Work::Queued;
@@ -916,6 +961,7 @@ impl Scheduler {
                 }
                 Work::Idle | Work::Queued => {
                     slot.next_tick = tick.saturating_add(slot.config.period_ticks);
+                    slot.last_valley_round = council_round;
                     slot.next_manual_ms = now.saturating_add(RETRY_DELAY_MS);
                     let Some(observation) = Observation::current(world, id) else {
                         self.fallback(id, tick, ScheduleError::UnknownAgent);
@@ -1038,6 +1084,10 @@ impl Scheduler {
         }
         let verified = (|| {
             let proposal = Proposal::parse(json)?;
+            let valley = live.decision.observation.in_valley();
+            if valley && !matches!(proposal, Proposal::Granary { .. } | Proposal::Wait) {
+                return Err(ScheduleError::Unauthorized);
+            }
             // A council vote is a conditional policy, not an immediate spend.
             // Its mandate expires at the council boundary; the core rechecks
             // food and living members at settlement. Economic orders keep their
@@ -1057,7 +1107,9 @@ impl Scheduler {
                 {
                     return Err(ScheduleError::Stale);
                 }
-            } else if matches!(proposal, Proposal::Granary { .. }) {
+            } else if matches!(proposal, Proposal::Granary { .. })
+                || valley && proposal == Proposal::Wait
+            {
                 let Observation::Tribe {
                     valley: Some(old), ..
                 } = &live.decision.observation
@@ -1067,6 +1119,7 @@ impl Scheduler {
                 if !Self::same_clock(world, &live.decision, now)
                     || world.valley().is_none()
                     || world.tick() / genesis_core::COUNCIL_PERIOD + 1 != old.round
+                    || ticket.agent != AgentId::Tribe(old.forecast.donor)
                 {
                     return Err(ScheduleError::Stale);
                 }

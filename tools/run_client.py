@@ -141,7 +141,6 @@ def validate_mock_llama(payload, scope):
         cases[action] = {k: v for k, v in fields.items() if k != "action"}
     want = {"wait": {}, "rest": {}} if scope == "resident" else {
         "wait": {},
-        "granary":{"choice":{"type":"string","enum":["keep","share","reciprocate"]}},
         "build": {"building": {"type": "string", "enum": ["settlement", "warehouse", "workshop"]}},
         "craft": {"batches": {"type": "integer", "minimum": 1, "maximum": 4}},
         "set_policy": {"policy": {"type": "string", "enum": ["subsistence", "craft", "territorial"]}},

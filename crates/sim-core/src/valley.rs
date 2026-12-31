@@ -47,6 +47,31 @@ pub struct Valley {
     pub history: Vec<Council>,
 }
 
+/// Read-only estimate if the next council settled against the current world.
+/// The very same calculation is used at actual settlement; workers, hunger
+/// and available stock can change between an estimate and the council.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct ValleyForecast {
+    pub round: u64,
+    pub donor: u64,
+    pub settle_tick: u64,
+    pub living: [u16; 2],
+    pub stock_before_harvest: [u32; 2],
+    pub stock_after_harvest: [u32; 2],
+    pub harvest: u8,
+    pub spoiled: u8,
+    pub donor_capacity: u32,
+    pub donor_minimum_food: u32,
+    pub receiver_capacity: u32,
+    pub receiver_room_after_spoilage: u32,
+    pub receiver_food_target: u32,
+    pub receiver_food_shortfall: u32,
+    pub donor_owes_receiver: bool,
+    pub gift_if_share: u8,
+    pub gift_if_reciprocate: u8,
+    pub stock_if_share: [u32; 2],
+}
+
 impl Valley {
     pub(crate) fn valid(&self, tick: u64, tribes: &[Tribe]) -> bool {
         if tribes.len() < 2 || self.history.len() > HISTORY {
@@ -94,32 +119,78 @@ impl Valley {
             && self.history.last().map_or(0, |v| v.balance_after) == self.balance
             && self.mandates.iter().flatten().all(|m| m.round == end + 1)
     }
-    pub(crate) fn council(&mut self, tick: u64, tribes: &mut [Tribe], living: [u16; 2]) {
-        if !tick.is_multiple_of(COUNCIL_PERIOD) {
-            return;
-        }
-        let round = tick / COUNCIL_PERIOD;
+    fn forecast(&self, round: u64, tribes: &[Tribe], living: [u16; 2]) -> ValleyForecast {
         let from = ((round - 1) % 2) as usize;
         let to = 1 - from;
-        let rich = &mut tribes[from].economy;
+        let rich = &tribes[from].economy;
+        let poor = &tribes[to].economy;
         let harvest = if living[from] > 0 {
-            (u64::from(rich.capacity()).saturating_sub(rich.stock.total())).min(18) as u8
+            u64::from(rich.capacity())
+                .saturating_sub(rich.stock.total())
+                .min(18) as u8
         } else {
             0
         };
-        rich.stock.food += u32::from(harvest);
-        let poor = &mut tribes[to].economy;
         let spoiled = poor.stock.food.min(14) as u8;
-        poor.stock.food -= u32::from(spoiled);
         let stock_before = [tribes[0].economy.stock.food, tribes[1].economy.stock.food];
+        let mut stock_after = stock_before;
+        stock_after[from] += u32::from(harvest);
+        stock_after[to] -= u32::from(spoiled);
         let owed = if from == 0 {
             self.balance < 0
         } else {
             self.balance > 0
         };
+        let target = u32::from(living[to]).clamp(4, 12);
+        let need = target.saturating_sub(stock_after[to]);
+        let room = u64::from(poor.capacity())
+            .saturating_sub(poor.stock.total().saturating_sub(u64::from(spoiled)))
+            as u32;
+        let gift = if living[from] > 0 && living[to] > 0 {
+            6.min(stock_after[from].saturating_sub(4))
+                .min(need)
+                .min(room) as u8
+        } else {
+            0
+        };
+        let mut stock_if_share = stock_after;
+        stock_if_share[from] -= u32::from(gift);
+        stock_if_share[to] += u32::from(gift);
+        ValleyForecast {
+            round,
+            donor: from as u64 + 1,
+            settle_tick: round.saturating_mul(COUNCIL_PERIOD),
+            living,
+            stock_before_harvest: stock_before,
+            stock_after_harvest: stock_after,
+            harvest,
+            spoiled,
+            donor_capacity: rich.capacity(),
+            donor_minimum_food: 4,
+            receiver_capacity: poor.capacity(),
+            receiver_room_after_spoilage: room,
+            receiver_food_target: target,
+            receiver_food_shortfall: need,
+            donor_owes_receiver: owed,
+            gift_if_share: gift,
+            gift_if_reciprocate: if owed { gift } else { 0 },
+            stock_if_share,
+        }
+    }
+    pub(crate) fn council(&mut self, tick: u64, tribes: &mut [Tribe], living: [u16; 2]) {
+        if !tick.is_multiple_of(COUNCIL_PERIOD) {
+            return;
+        }
+        let round = tick / COUNCIL_PERIOD;
+        let quote = self.forecast(round, tribes, living);
+        let from = (quote.donor - 1) as usize;
+        let to = 1 - from;
+        let harvest = quote.harvest;
+        let spoiled = quote.spoiled;
+        let stock_before = quote.stock_after_harvest;
+        tribes[from].economy.stock.food += u32::from(harvest);
+        tribes[to].economy.stock.food -= u32::from(spoiled);
         let plan = self.mandates[from].filter(|p| p.round == round);
-        // West keeps four rations but helps without a prior debt. East normally
-        // repays gifts; if its neighbour has never helped it keeps a buffer.
         let choice = plan.map_or(
             if from == 0 {
                 GranaryChoice::Share
@@ -128,22 +199,13 @@ impl Valley {
             },
             |p| p.choice,
         );
-        let neighbour_need = u32::from(living[to])
-            .clamp(4, 12)
-            .saturating_sub(stock_before[to]);
-        let room =
-            (u64::from(tribes[to].economy.capacity()) - tribes[to].economy.stock.total()) as u32;
-        let willing =
-            choice == GranaryChoice::Share || (choice == GranaryChoice::Reciprocate && owed);
-        let mut gift = 0;
-        if willing && living[from] > 0 && living[to] > 0 {
-            gift = 6
-                .min(stock_before[from].saturating_sub(4))
-                .min(neighbour_need)
-                .min(room) as u8;
-            tribes[from].economy.stock.food -= u32::from(gift);
-            tribes[to].economy.stock.food += u32::from(gift);
-        }
+        let gift = match choice {
+            GranaryChoice::Keep => 0,
+            GranaryChoice::Share => quote.gift_if_share,
+            GranaryChoice::Reciprocate => quote.gift_if_reciprocate,
+        };
+        tribes[from].economy.stock.food -= u32::from(gift);
+        tribes[to].economy.stock.food += u32::from(gift);
         self.balance = self.balance.saturating_add(if from == 0 {
             i32::from(gift)
         } else {
@@ -173,6 +235,16 @@ impl Valley {
 impl Simulation {
     pub fn valley(&self) -> Option<&Valley> {
         self.valley.as_ref()
+    }
+    pub fn valley_forecast(&self) -> Option<ValleyForecast> {
+        let valley = self.valley.as_ref()?;
+        let mut living = [0; 2];
+        for r in self.residents() {
+            if let Some(id @ (1 | 2)) = r.tribe_id.filter(|_| r.health > 0) {
+                living[(id - 1) as usize] += 1;
+            }
+        }
+        Some(valley.forecast(self.tick / COUNCIL_PERIOD + 1, &self.tribes, living))
     }
     pub fn valley_demo() -> Result<Self, String> {
         let mut s = Self::with_scenario_ecology(81, 64, 48).map_err(|_| "dimensions")?;
@@ -234,5 +306,70 @@ impl Simulation {
         }
         s.valley = Some(Valley::default());
         Self::restore(s.snapshot())
+    }
+}
+
+#[cfg(test)]
+mod forecast_tests {
+    use super::*;
+
+    #[test]
+    fn exact_forecast_matches_settlement_for_distinct_risks_and_choices() {
+        let s = Simulation::valley_demo().unwrap();
+        for (from_food, to_food, living, balance) in [
+            (0, 0, [8, 8], 0),
+            (10, 2, [8, 8], -4),
+            (10, 40, [8, 8], 0),
+            (10, 2, [8, 0], 0),
+            (10, 2, [0, 8], -4),
+            (10, 2, [4, 12], -4),
+        ] {
+            for choice in [
+                GranaryChoice::Keep,
+                GranaryChoice::Share,
+                GranaryChoice::Reciprocate,
+            ] {
+                let mut tribes = s.tribes.clone();
+                tribes[0].economy.stock.food = from_food;
+                tribes[1].economy.stock.food = to_food;
+                let mut valley = Valley {
+                    balance,
+                    ..Valley::default()
+                };
+                let quote = valley.forecast(1, &tribes, living);
+                valley.mandates[0] = Some(Mandate { round: 1, choice });
+                valley.council(60, &mut tribes, living);
+                let result = valley.history.last().unwrap();
+                let gift = match choice {
+                    GranaryChoice::Keep => 0,
+                    GranaryChoice::Share => quote.gift_if_share,
+                    GranaryChoice::Reciprocate => quote.gift_if_reciprocate,
+                };
+                assert_eq!(
+                    (
+                        result.harvest,
+                        result.spoiled,
+                        result.stock_before,
+                        result.gift
+                    ),
+                    (
+                        quote.harvest,
+                        quote.spoiled,
+                        quote.stock_after_harvest,
+                        gift
+                    )
+                );
+                assert_eq!(
+                    result.stock_before.iter().sum::<u32>(),
+                    result.stock_after.iter().sum::<u32>()
+                );
+                if gift > 0 {
+                    assert!(result.stock_after[0] >= quote.donor_minimum_food);
+                }
+                if choice == GranaryChoice::Share {
+                    assert_eq!(result.stock_after, quote.stock_if_share);
+                }
+            }
+        }
     }
 }

@@ -750,7 +750,9 @@ func _show_step(index: int) -> void:
 		lines.append(_village_summary())
 		finish_feedback.text = ""
 		finish_feedback.hide()
-		lines.append(_tr("每 60 Tick 決策；有限模式每位最多 %d 次、連線 40 次、工作階段有限請求 100 次。標記不限次數的自架模型不受上述次數限制。", "Decide every 60 ticks; limited mode: %d per agent, 40 per profile, 100 limited attempts per session. Confirmed self-hosted unlimited models are exempt from these attempt caps.") % (8 if scenario == 0 else int(budget.value)))
+		if scenario == 0:
+			lines.append(_tr("雙谷每 60 Tick 收成，只詢問當季收成村。倍速會縮短可用時間，逾期保留本機規則。", "Two-Valley asks only the harvesting village every 60 ticks. Higher speeds shorten the window; late proposals leave offline rules in place."))
+		lines.append(_tr("有限模式每位最多 %d 次、連線 40 次、工作階段有限請求 100 次。標記不限次數的自架模型不受上述次數限制。", "Limited mode: %d per agent, 40 per profile, 100 limited attempts per session. Confirmed self-hosted unlimited models are exempt from these attempt caps.") % (8 if scenario == 0 else int(budget.value)))
 		for i in range(role_caption.size()): lines.append("%s：%s" % [role_caption[i], available.get(role_ids[i], "?")])
 		lines.append(_tr("已設定不等於推論成功；世界開始後才由核心驗證決策。", "Configured does not mean inference succeeded; decisions are validated after the world starts."))
 		summary.text = "\n".join(lines)

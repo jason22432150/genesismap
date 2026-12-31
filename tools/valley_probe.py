@@ -22,6 +22,12 @@ def exercise_valley(check):
                     return self.send_error(400)
                 round_no = observation["valley"]["round"]
                 self.seen.append((observation["id"], round_no))
+                forecast = observation["valley"]["forecast"]
+                assert forecast["donor"] == observation["id"] == (round_no - 1) % 2 + 1
+                assert forecast["settle_tick"] == round_no * 60 and 0 <= forecast["gift_if_share"] <= 6
+                assert observation["valley"]["goal"] in ("cooperative_resilience", "reciprocal_resilience")
+                assert "Return one strict JSON object only" in data["messages"][0]["content"]
+                assert "native maximum transfers, not obligations" in data["messages"][0]["content"]
                 if model == "granary-west" and round_no >= 2:
                     return self.send_error(400)
                 content = json.dumps({"action": "granary", "choice": choice})
@@ -46,5 +52,5 @@ def exercise_valley(check):
             ports.append(str(server.server_port))
         check(ports)
         for actor, handler in enumerate(handlers, 1):
-            if not handler.seen or any(source != actor for source, _ in handler.seen):
+            if not handler.seen or any(source != actor or source != (round_no - 1) % 2 + 1 for source, round_no in handler.seen):
                 raise AssertionError("provider received wrong scoped resident or tribe")
