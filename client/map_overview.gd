@@ -33,6 +33,7 @@ var texture_updates := 0
 var _source: Object
 var _revision := -1
 var _camps: Array[Vector2i] = []
+var _wildlife: Array[Dictionary] = []
 var _buildings: Array[Dictionary] = []
 var selected_footprint := Rect2i()
 var preview_footprint := Rect2i()
@@ -53,7 +54,7 @@ func _ready() -> void:
 		if not is_visible_in_tree():
 			_right_down = false)
 
-func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array) -> void:
+func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array, wildlife: Dictionary = {}) -> void:
 	if world == null:
 		return
 	var dimensions: Vector2i = world.map_size()
@@ -87,6 +88,16 @@ func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array) ->
 	if next != _camps:
 		_camps = next
 		changed = true
+	var animal_markers: Array[Dictionary] = []
+	for animal in wildlife.get("animals",[]):
+		if animal_markers.size()>=512: break
+		if not animal is Dictionary or int(animal.get("health",0))<=0: continue
+		var tile:=Vector2i(int(animal.get("x",-1)),int(animal.get("y",-1)))
+		if _valid(tile):
+			animal_markers.append({"tile":tile,"water":str(animal.get("species",""))=="fish"})
+	if animal_markers!=_wildlife:
+		_wildlife=animal_markers
+		changed=true
 	var occupied := false
 	if _valid(selection):
 		for person: Dictionary in people:
@@ -181,6 +192,10 @@ func _draw() -> void:
 		return
 	draw_texture_rect(texture, fitted, false, _weather_tint)
 	draw_rect(fitted.grow(1), Color("#98b69f"), false, 1.0)
+	for animal in _wildlife:
+		var at:=tile_center(animal.tile)
+		draw_circle(at,2.6,Color("#17362e"))
+		draw_circle(at,1.7,Color("#8fd9ef") if animal.water else Color("#eac283"))
 	for camp in _camps:
 		var center := tile_center(camp)
 		var diamond := PackedVector2Array([center + Vector2(0, -5), center + Vector2(5, 0),

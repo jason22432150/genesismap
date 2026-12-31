@@ -7,6 +7,10 @@ mod combat;
 mod diplomacy;
 mod economy;
 mod food_dispute;
+mod wildlife;
+pub use wildlife::{
+    Animal, AnimalEvent, AnimalEventType, AnimalSpecies, AnimalState, Wildlife, WILDLIFE_LIMIT,
+};
 mod footprint;
 mod foraging;
 mod life;
@@ -53,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 19;
+pub const SNAPSHOT_VERSION: u32 = 20;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -304,6 +308,8 @@ pub struct Snapshot {
     pub relations: Vec<Relation>,
     pub combat_enabled: bool,
     pub ecology: EcologySnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wildlife: Option<Wildlife>,
     pub edits: Vec<TileEdit>,
     pub pending: Vec<Command>,
 }
@@ -328,6 +334,7 @@ struct SnapshotWire {
     relations: Option<Vec<Relation>>,
     combat_enabled: Option<bool>,
     ecology: Option<EcologySnapshot>,
+    wildlife: Option<Wildlife>,
     edits: Vec<TileEdit>,
     pending: Vec<Command>,
 }
@@ -406,7 +413,13 @@ impl TryFrom<SnapshotWire> for Snapshot {
             }
             _ => return Err("ecology state does not match snapshot schema"),
         };
+        if wire.version < 20 && wire.wildlife.is_some()
+            || wire.version >= 20 && wire.wildlife.is_some() != ecology.enabled_since.is_some()
+        {
+            return Err("wildlife state does not match snapshot schema");
+        }
         Ok(Self {
+            wildlife: wire.wildlife,
             version: wire.version,
             valley: wire.valley,
             civilization: wire.civilization,
@@ -476,7 +489,13 @@ impl Simulation {
 
     /// One-way world setting. No terrain or finite deposit is rewritten.
     pub fn enable_ecology(&mut self) -> bool {
-        self.map.enable_ecology()
+        let enabled = self.map.enable_ecology();
+        self.map.enable_wildlife();
+        enabled
+    }
+
+    pub fn wildlife(&self) -> Option<&Wildlife> {
+        self.map.wildlife.as_ref()
     }
 
     pub fn ecology_at(&self, x: u32, y: u32) -> Option<EcologyView> {
@@ -608,6 +627,7 @@ impl Simulation {
 
     fn invalidate_routes(&mut self, outcome: &EditOutcome) {
         if outcome.changed_tiles != 0 {
+            self.map.remove_invalid_wildlife();
             for (_, resident) in self.world.query_mut::<&mut Resident>() {
                 resident.nav = Navigation::default();
             }
@@ -1002,6 +1022,7 @@ impl Simulation {
                 kind,
             });
         }
+        self.map.advance_wildlife(self.tick);
         self.life_step(
             first_new_id,
             &rest_requests,
@@ -1074,6 +1095,7 @@ impl Simulation {
             &mut kinds,
             self.civilization.is_none(),
         );
+        self.map.remove_invalid_wildlife();
         if let Some(v) = self.valley.as_mut() {
             if self.tick.is_multiple_of(COUNCIL_PERIOD) {
                 let mut living = [0; 2];
@@ -1197,6 +1219,7 @@ impl Simulation {
             relations: self.relations(),
             combat_enabled: self.combat_enabled,
             ecology: self.map.ecology_snapshot(),
+            wildlife: self.map.wildlife.clone(),
             edits: self.map.edits(),
             pending: self.pending.clone(),
         }
@@ -1446,6 +1469,24 @@ impl Simulation {
             for &placement in &tribe.economy.placed {
                 map.occupy_ecology_footprint(placement);
             }
+        }
+        if snapshot.version < 20 {
+            if snapshot.wildlife.is_some() {
+                return Err("legacy snapshot contains wildlife".into());
+            }
+            map.enable_wildlife();
+        } else {
+            if snapshot.wildlife.is_some() != map.ecology_enabled() {
+                return Err("wildlife state does not match ecology".into());
+            }
+            if snapshot
+                .wildlife
+                .as_ref()
+                .is_some_and(|w| !w.validate(&map, snapshot.tick, snapshot.next_resident_id))
+            {
+                return Err("invalid wildlife state".into());
+            }
+            map.wildlife = snapshot.wildlife;
         }
         let relations = Relations::restore(snapshot.relations, &tribes, snapshot.tick)?;
         let mut world = World::new();

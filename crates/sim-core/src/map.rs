@@ -102,6 +102,7 @@ pub(crate) struct Map {
     edits: BTreeMap<(u32, u32), Tile>,
     history: editing::History,
     ecology: Ecology,
+    pub(crate) wildlife: Option<crate::Wildlife>,
 }
 
 pub(crate) fn mix(mut value: u64) -> u64 {
@@ -130,6 +131,7 @@ impl Map {
             edits: BTreeMap::new(),
             history: Default::default(),
             ecology: Ecology::default(),
+            wildlife: None,
         }
     }
 
@@ -186,6 +188,41 @@ impl Map {
             });
     }
 
+    pub(crate) fn enable_wildlife(&mut self) {
+        if self.ecology_enabled() && self.wildlife.is_none() {
+            self.wildlife = Some(Default::default());
+        }
+    }
+    pub(crate) fn advance_wildlife(&mut self, tick: u64) {
+        if let Some(mut animals) = self.wildlife.take() {
+            animals.advance(self, self.seed, tick);
+            self.wildlife = Some(animals);
+        }
+    }
+    pub(crate) fn remove_invalid_wildlife(&mut self) {
+        if let Some(mut animals) = self.wildlife.take() {
+            animals.remove_invalid(self);
+            self.wildlife = Some(animals);
+        }
+    }
+    pub(crate) fn animal_tile_open(&self, x: u32, y: u32) -> bool {
+        self.tile(x, y).is_some_and(|t| t.deposit.is_none()) && !self.ecology.is_occupied(x, y)
+    }
+    pub(crate) fn wildlife_source(&self, region: (u32, u32)) -> Option<(u32, u32)> {
+        let p = self.ecology.wildlife_source(self.seed, region);
+        self.ecology_at(p.0, p.1)
+            .is_some_and(|v| v.kind == EcologyKind::Wildlife && v.available > 0)
+            .then_some(p)
+    }
+    pub(crate) fn claim_wildlife(&mut self, p: (u32, u32)) -> u16 {
+        let Some(v) = self
+            .ecology_at(p.0, p.1)
+            .filter(|v| v.kind == EcologyKind::Wildlife)
+        else {
+            return 0;
+        };
+        self.ecology.take(p.0, p.1, v, v.available)
+    }
     pub(crate) fn migrate_random_ecology(&mut self) {
         self.ecology.migrate_random(self.seed);
     }
@@ -267,7 +304,10 @@ impl Map {
             };
         }
         self.ecology_on_tile(x, y, tile)
-            .filter(|source| source.kind.resource() == resource)
+            .filter(|source| {
+                source.kind.resource() == resource
+                    && (self.wildlife.is_none() || source.kind != EcologyKind::Wildlife)
+            })
             .map_or(0, |source| source.available)
     }
 
@@ -292,7 +332,10 @@ impl Map {
         let Some(mut stock) = tile.deposit else {
             return self
                 .ecology_on_tile(x, y, tile)
-                .filter(|source| source.kind.resource() == resource)
+                .filter(|source| {
+                    source.kind.resource() == resource
+                        && (self.wildlife.is_none() || source.kind != EcologyKind::Wildlife)
+                })
                 .map_or(0, |source| self.ecology.take(x, y, source, requested));
         };
         if stock.resource != resource {

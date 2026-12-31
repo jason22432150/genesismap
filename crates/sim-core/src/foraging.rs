@@ -328,6 +328,23 @@ pub(crate) fn local_food_path(map: &Map, from: Point) -> VecDeque<Point> {
         .map_or_else(VecDeque::new, |&(p, _)| route(&scan.previous, from, p))
 }
 
+pub(crate) fn animal_route(
+    map: &Map,
+    from: Point,
+    candidates: &[(u64, Point)],
+) -> Option<(u64, VecDeque<Point>)> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let scan = local_search(map, from);
+    for &(p, _) in &scan.visited {
+        if let Some(&(id, _)) = candidates.iter().find(|(_, q)| distance(p, *q) <= 1) {
+            return Some((id, route(&scan.previous, from, p)));
+        }
+    }
+    None
+}
+
 // A* only towards a location the resident has actually observed. Each search
 // visits at most SEARCH_NODES and yields at most MAX_ROUTE cardinal steps;
 // unknown distant food is never queried. Partial routes must make progress.

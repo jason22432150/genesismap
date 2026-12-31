@@ -132,6 +132,8 @@ pub enum Observation {
         living_members: usize,
         economy: Economy,
         #[serde(skip_serializing_if = "Option::is_none")]
+        wildlife: Option<WildlifeSummary>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         food_dispute: Option<Box<genesis_core::FoodDisputeQuote>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         valley: Option<Box<ValleyNews>>,
@@ -149,8 +151,37 @@ pub enum Observation {
         health: u16,
         activity: Activity,
         #[serde(skip_serializing_if = "Option::is_none")]
+        wildlife: Option<WildlifeSummary>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         civilization: Option<Box<serde_json::Value>>,
     },
+}
+/// Aggregate local sensing; never include animal coordinates, identities,
+/// health or remote population totals in a model request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct WildlifeSummary {
+    nearby_land: usize,
+    nearby_fish: usize,
+}
+impl WildlifeSummary {
+    fn nearby(world: &Simulation, x: u32, y: u32) -> Option<Self> {
+        let animals = &world.wildlife()?.animals;
+        let mut summary = Self {
+            nearby_land: 0,
+            nearby_fish: 0,
+        };
+        for a in animals
+            .iter()
+            .filter(|a| a.x.abs_diff(x).saturating_add(a.y.abs_diff(y)) <= 9)
+        {
+            if a.species == genesis_core::AnimalSpecies::Fish {
+                summary.nearby_fish += 1;
+            } else {
+                summary.nearby_land += 1;
+            }
+        }
+        Some(summary)
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ValleyNews {
@@ -246,6 +277,7 @@ impl Observation {
                     x: tribe.x,
                     y: tribe.y,
                     living_members,
+                    wildlife:WildlifeSummary::nearby(world,tribe.x,tribe.y),
                     civilization: world.civilization().map(|c| {
                         let neighbours: Vec<_> = world.tribes().into_iter().filter(|t| t.id != id).take(8).map(|t| serde_json::json!({
                             "id": t.id, "relation": world.relation_status(id, t.id), "food": t.economy.stock.food,
@@ -307,6 +339,7 @@ impl Observation {
                     energy: r.energy,
                     health: r.health,
                     activity: r.activity,
+                    wildlife:WildlifeSummary::nearby(world,r.x,r.y),
                     civilization: world.civilization().map(|c| {
                         let residents = world.residents();
                         let peers: Vec<_> = residents.iter().filter(|other| other.id != id && other.tribe_id == r.tribe_id && other.x.abs_diff(r.x).saturating_add(other.y.abs_diff(r.y)) <= 8).take(8).map(|other| serde_json::json!({
@@ -349,7 +382,38 @@ impl Observation {
                     ..
                 },
             ) => (a, b, c, d, e) == (f, g, h, i, j),
-            _ => self == current,
+            (
+                Self::Tribe {
+                    id: a,
+                    species: b,
+                    x: c,
+                    y: d,
+                    living_members: e,
+                    economy: f,
+                    food_dispute: g,
+                    valley: h,
+                    civilization: i,
+                    ..
+                },
+                Self::Tribe {
+                    id: j,
+                    species: k,
+                    x: l,
+                    y: m,
+                    living_members: n,
+                    economy: o,
+                    food_dispute: p,
+                    valley: q,
+                    civilization: r,
+                    ..
+                },
+            ) => {
+                // Wildlife is advisory only and changes with independent
+                // movement. Preserve every previous freshness condition,
+                // without invalidating an unrelated decision when it moves.
+                (a, b, c, d, e, f, g, h, i) == (j, k, l, m, n, o, p, q, r)
+            }
+            _ => false,
         }
     }
 }
@@ -1341,5 +1405,28 @@ impl Scheduler {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod wildlife_advisory_freshness_tests {
+    use super::*;
+    #[test]
+    fn wildlife_movement_does_not_invalidate_fresh_economic_proposals() {
+        let world = Simulation::valley_demo().unwrap();
+        let observed = Observation::current(&world, AgentId::Tribe(1)).unwrap();
+        let mut moved = observed.clone();
+        if let Observation::Tribe { wildlife, .. } = &mut moved {
+            *wildlife = Some(WildlifeSummary {
+                nearby_land: 19,
+                nearby_fish: 5,
+            });
+        }
+        assert_ne!(observed, moved);
+        assert!(observed.still_current(&moved));
+        if let Observation::Tribe { economy, .. } = &mut moved {
+            economy.stock.food += 1;
+        }
+        assert!(!observed.still_current(&moved));
     }
 }

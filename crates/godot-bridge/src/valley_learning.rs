@@ -1613,7 +1613,7 @@ mod tests {
             std::env::temp_dir().join(format!("genesis-learning-meta-{}", std::process::id()));
         std::fs::create_dir(&scratch).unwrap();
         let path = scratch.join("world.sqlite");
-        // Previous learning mechanics remain untouched and v3 uses a fresh sidecar.
+        // Previous learning mechanics remain untouched and v4 uses a fresh sidecar.
         let old_sidecar = path.with_file_name(format!(
             "{}.learning.sqlite",
             path.file_name().unwrap().to_string_lossy()
@@ -1634,6 +1634,14 @@ mod tests {
         old_payload["mechanics"] = json!(2);
         genesis_storage::save(&v2, &old_payload.to_string()).unwrap();
         let v2_bytes = std::fs::read(&v2).unwrap();
+        let v3 = path.with_file_name(format!(
+            "{}.learning-v3.sqlite",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        assert_ne!(sidecar, v3);
+        old_payload["mechanics"] = json!(3);
+        genesis_storage::save(&v3, &old_payload.to_string()).unwrap();
+        let v3_bytes = std::fs::read(&v3).unwrap();
         assert!(
             Learning::publish_new_sidecar(&sidecar, &payload, |_, _| Err(
                 "simulated_first_write_failure"
@@ -1734,6 +1742,7 @@ mod tests {
         assert_eq!(std::fs::read(&bad_sidecar).unwrap(), b"not sqlite");
         assert_eq!(std::fs::read(&old_sidecar).unwrap(), old_bytes);
         assert_eq!(std::fs::read(&v2).unwrap(), v2_bytes);
+        assert_eq!(std::fs::read(&v3).unwrap(), v3_bytes);
         #[cfg(unix)]
         {
             use std::os::unix::fs::{symlink, PermissionsExt};

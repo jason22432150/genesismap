@@ -209,7 +209,11 @@ fn maximum_dimensions_have_bounded_local_views_and_no_idle_ecology_records() {
     let snapshot = sim.snapshot();
     assert!(snapshot.ecology.changes.is_empty());
     assert!(snapshot.edits.is_empty());
-    assert!(serde_json::to_vec(&snapshot).unwrap().len() < 1024);
+    // Independent live animals require persisted native state; the sparse
+    // ecology records remain bounded by converted populations, never map area.
+    assert!(snapshot.wildlife.as_ref().unwrap().animals.len() <= genesis_core::WILDLIFE_LIMIT);
+    assert!(snapshot.ecology.random.as_ref().unwrap().len() <= genesis_core::WILDLIFE_LIMIT);
+    assert!(serde_json::to_vec(&snapshot).unwrap().len() < 200_000);
 }
 
 #[test]
@@ -275,6 +279,7 @@ fn v18_enabled_migration_and_v19_closed_schema_roundtrip() {
     let world = Simulation::with_ecology(17, 96, 96).unwrap();
     let mut old = world.snapshot();
     old.version = 18;
+    old.wildlife = None;
     old.ecology.random = None;
     let (x, y, v) = natural_sources(&world)
         .into_iter()
@@ -311,6 +316,7 @@ fn v18_enabled_migration_and_v19_closed_schema_roundtrip() {
     assert!(Simulation::restore(forged).is_err());
     let mut forged = now;
     forged.version = 18;
+    forged.wildlife = None;
     assert!(serde_json::from_str::<Snapshot>(&serde_json::to_string(&forged).unwrap()).is_err());
     assert!(Simulation::restore(forged).is_err());
 }

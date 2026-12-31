@@ -229,6 +229,7 @@ fn old_v12_civilization_loads_with_neutral_battle_state_and_new_battle_is_not_le
     let mut snapshot = s.snapshot();
     snapshot.version = 12;
     snapshot.ecology.random = None;
+    snapshot.wildlife = None;
     assert!(Simulation::restore(snapshot).is_err());
 }
 
@@ -361,6 +362,7 @@ fn resource_dispute_needs_native_food_pressure_and_declaration_transfers_nothing
     let mut old = snapshot;
     old.version = 17;
     old.ecology.random = None;
+    old.wildlife = None;
     assert!(Simulation::restore(old).is_err());
 }
 
@@ -468,6 +470,7 @@ fn v17_native_civilization_and_previous_dual_valley_restore_without_new_disputes
         let mut old = world.snapshot();
         old.version = 17;
         old.ecology.random = None;
+        old.wildlife = None;
         let restored = Simulation::restore(
             serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap(),
         )

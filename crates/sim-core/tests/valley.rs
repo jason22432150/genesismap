@@ -138,6 +138,7 @@ fn crisis_requires_an_eligible_receiver_and_round_and_cannot_duplicate() {
     let mut invalid_old = sim.snapshot();
     invalid_old.version = 16;
     invalid_old.ecology.random = None;
+    invalid_old.wildlife = None;
     assert!(Simulation::restore(invalid_old).is_err());
 }
 
@@ -147,6 +148,7 @@ fn ordinary_eight_season_benchmark_preserves_peace_and_v16_legacy() {
     let mut old = world.snapshot();
     old.version = 16;
     old.ecology.random = None;
+    old.wildlife = None;
     let old: genesis_core::Snapshot =
         serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
     let mut loaded = Simulation::restore(old).unwrap();

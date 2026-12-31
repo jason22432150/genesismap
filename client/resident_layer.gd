@@ -171,6 +171,16 @@ func set_motion_events(events: Array, tick: int) -> void:
 					_attack_ticks[actor] = maxi(int(_attack_ticks.get(actor,-1000)),at)
 					_native_hit_ticks[defender] = maxi(int(_native_hit_ticks.get(defender,-1000)),at)
 
+## Hunting events are authoritative but not resident-versus-resident combat.
+func set_wildlife_events(events: Array, tick: int) -> void:
+	for event in events:
+		if not event is Dictionary or str(event.get("species","")) == "fish": continue
+		if str(event.get("type","")) not in ["hit","harvested"]: continue
+		var at := int(event.get("tick",-1))
+		var actor := int(event.get("resident_id",0))
+		if actor>0 and at>=0 and at<=tick and tick-at<ACTION_TICKS:
+			_attack_ticks[actor]=maxi(int(_attack_ticks.get(actor,-1000)),at)
+
 func reset_residents() -> void:
 	_events_tick = -1
 	_hit_ticks.clear()

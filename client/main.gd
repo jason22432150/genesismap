@@ -1654,6 +1654,7 @@ func _sync_resident_animation() -> void:
 		world_atmosphere.set_animation_clock(running, float(SPEEDS[speed_index]), BASE_SECONDS)
 	if is_instance_valid(world_atlas) and is_instance_valid(world_atlas.resident_layer):
 		world_atlas.resident_layer.set_animation_clock(running and world_atlas.visible, float(SPEEDS[speed_index]))
+		world_atlas.wildlife_layer.set_animation_clock(running and world_atlas.visible, float(SPEEDS[speed_index]))
 	if is_instance_valid(atlas) and is_instance_valid(atlas.resident_layer):
 		# The separate tutorial uses explicit single step/batches, not ambient clock.
 		atlas.resident_layer.set_animation_clock(false, 1.0)
@@ -1916,6 +1917,7 @@ func _after_world_change() -> void:
 	world_title_code = ""
 	_sync_autosave_note()
 	world_atlas.resident_layer.reset_residents()
+	world_atlas.reset_wildlife_presentation()
 	full_map = false
 	follow_camera_enabled = true
 	_sync_map_presentation()
@@ -2158,6 +2160,11 @@ func _species_name(raw: String) -> String:
 
 func _refresh() -> void:
 	ui_snapshot = JSON.parse_string(world.view_json())
+	var wildlife: Dictionary = {}
+	if world.has_method("wildlife_json"):
+		var native_wildlife: Variant = JSON.parse_string(world.wildlife_json())
+		if native_wildlife is Dictionary:
+			wildlife = native_wildlife
 	var ai_state := _read_ai_status()
 	if is_instance_valid(ai_transcript_window) and ai_transcript_window.visible: ai_transcript_window.refresh()
 	if is_instance_valid(control_window):
@@ -2184,10 +2191,10 @@ func _refresh() -> void:
 		atlas.redraw(world, region, ui_snapshot.residents, tribes, int(ui_snapshot.tick))
 	elif full_map:
 		overview.chinese = chinese
-		overview.redraw(world, selected, tribes, ui_snapshot.residents)
+		overview.redraw(world, selected, tribes, ui_snapshot.residents,wildlife)
 	else:
 		world_atlas.chinese = chinese
-		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings, int(ui_snapshot.tick))
+		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings, int(ui_snapshot.tick),wildlife)
 		world_atlas.set_selection_overlay(selected, selection)
 		if follow_camera_enabled and follow_id != 0 and selected != INVALID \
 				and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
@@ -2198,6 +2205,7 @@ func _refresh() -> void:
 	campaign_panel.refresh()
 	valley_panel.refresh_sim(ui_snapshot, ai_state)
 	valley_journal.refresh_sim(ui_snapshot, ai_state)
+	chronicle_panel.refresh_wildlife(wildlife)
 	chronicle_panel.refresh_sim(ui_snapshot, ai_state)
 	_update_readout()
 	_tutorial_sync()

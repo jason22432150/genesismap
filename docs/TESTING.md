@@ -69,3 +69,8 @@ python3 tools/run_client.py --fetch-engine --smoke
 
 ### P07-T37-R01 批次模型開局
 - `tools/chronicle_batch_profile_probe.gd` 實際 Godot 主場景、既有 native profile fixture、viewport 點擊，檢查全部／議會／代表居民、離線選項與個別覆寫、alias 重排與移除、MCP 安全草稿操作、無原生世界和 AI 狀態變更；不呼叫模型。RED 缺欄位，GREEN PASS。標準 smoke 接入，主場景 30 標記及不限次數 UI probe PASS；Python 5/5、Rust 251/0/7、fmt/Clippy PASS；跨平台 CI 尚未觸發。
+
+### P07-T38-R01 動物、生態及 AI 觀察
+- Rust 原生 wildlife fixture：陸水通行、受傷零糧逃離、捕魚/狩獵一次性收益、v20 持久重播、v19 餘量、地形清除、拒絕偽造與重複、容量及普通採集防繞過。Scheduler: 附近9格正值、遠方不洩漏、停用省略、白名單與經濟 freshness 保留。workspace 261/0/7；fmt、Clippy、bridge build 通過。
+- `tools/wildlife_visual_probe.gd`：四模型 RGB/關節/HP、512/96/64 budgets、移動與暫停、事件與歷史載入 floor、scope UI/手札、移除/重置。初次真實 OpenGL 全黑已增 pigment RED→GREEN；獨立複審暫停 redraw 及舊事件重播修正後 GO。
+- `tools/wildlife_native_probe.gd`：從隔離自然世界實際找到陸生與河魚、真實移動、原生居民自然飢餓後岸邊魚 hit/harvest 與陸生 hit/harvest（無人為傷害、不注入飢餓、不連外部模型），真實 Godot 主場景圖與收穫一致。兩 probe 納入標準 smoke。最終本機主場景30+兩 probe，原生自然地形與既有居民動作回歸 PASS，無 Script Error；Python 5/5。跨平台 CI 未觸發。

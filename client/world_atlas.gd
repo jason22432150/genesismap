@@ -10,6 +10,7 @@ signal camera_changed()
 signal context_requested(tile: Vector2i, viewport_position: Vector2)
 
 const ResidentLayer = preload("res://resident_layer.gd")
+const WildlifeLayer = preload("res://wildlife_layer.gd")
 const ResidentAIStatus = preload("res://resident_ai_status.gd")
 const ObjectLayer = preload("res://object_layer.gd")
 const EcologyView = preload("res://ecology_view.gd")
@@ -77,6 +78,11 @@ var show_grid := true
 var viewport: SubViewport
 var camera: Camera3D
 var resident_layer: ResidentLayer
+var wildlife_layer: WildlifeLayer
+var wildlife_data := {}
+var _wildlife_event_floor := -1
+var _wildlife_reset_pending := true
+var _current_wildlife_events: Array = []
 var object_layer: ObjectLayer
 var turn := 0
 var zoom := 26.0
@@ -249,6 +255,9 @@ void fragment() {
 	resident_layer = ResidentLayer.new()
 	resident_layer.name = "ResidentModels"
 	viewport.add_child(resident_layer)
+	wildlife_layer = WildlifeLayer.new()
+	wildlife_layer.name = "WildlifeModels"
+	viewport.add_child(wildlife_layer)
 	_lines = ImmediateMesh.new()
 	var overlay := MeshInstance3D.new()
 	overlay.mesh = _lines
@@ -315,7 +324,7 @@ func _ground_ceiling() -> float:
 func _fit_aim_y() -> float:
 	return 12.0 if _natural_mode else CAMERA_AIM_Y
 
-func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: Array[Dictionary] = [], simulation_tick: int = -1) -> void:
+func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: Array[Dictionary] = [], simulation_tick: int = -1, wildlife: Dictionary = {}) -> void:
 	if world == null or not is_instance_valid(world) or not is_instance_valid(camera):
 		return
 	var dims: Vector2i = world.map_size()
@@ -330,11 +339,24 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 		_detail_revision = -1
 		set_resident_ai_activity({}, false)
 		resident_layer.reset_residents()
+		reset_wildlife_presentation()
 	_world = world
+	if _wildlife_reset_pending or simulation_tick < _source_tick:
+		_wildlife_event_floor = simulation_tick
+		_wildlife_reset_pending = false
 	_source_tick = simulation_tick
 	if world.has_method("motion_events_json") or world.has_method("last_events_json"):
 		var events: Variant = JSON.parse_string(world.motion_events_json() if world.has_method("motion_events_json") else world.last_events_json())
 		resident_layer.set_motion_events(events if events is Array else [], simulation_tick)
+	wildlife_data = wildlife
+	if wildlife_data.is_empty() and world.has_method("wildlife_json"):
+		var parsed: Variant = JSON.parse_string(world.wildlife_json())
+		wildlife_data = parsed if parsed is Dictionary else {}
+	_current_wildlife_events = []
+	for event in wildlife_data.get("events",[]):
+		if event is Dictionary and int(event.get("tick",-1))>_wildlife_event_floor:
+			_current_wildlife_events.append(event)
+	resident_layer.set_wildlife_events(_current_wildlife_events,simulation_tick)
 	_people = people
 	_camps = tribal_sites
 	if new_world or structures != _buildings:
@@ -813,7 +835,7 @@ func _sync_ecology() -> void:
 			if index + EcologyView.STRIDE > cells.size() or cells[index] == EcologyView.Kind.NONE:
 				continue
 			var state := EcologyView.mesh_name(cells[index], cells[index + 1], cells[index + 2])
-			if state.is_empty():
+			if state.is_empty() or (state == "wildlife" and _world.has_method("wildlife_json")):
 				continue
 			var h := _top(_detail[(z * detail_region.size.x + x) * 4 + 1])
 			entries.append({"kind": state, "position": Vector3(tile.x, h, tile.y), "tile": tile,
@@ -849,6 +871,33 @@ func _refresh_pieces() -> void:
 			"position": Vector3(p.x, y, p.y), "detail": detail, "distance": centroid.distance_squared_to(center)})
 	object_layer.update_buildings(placed, zoom)
 	_refresh_residents()
+	_refresh_wildlife()
+
+func reset_wildlife_presentation() -> void:
+	_wildlife_reset_pending = true
+	wildlife_data = {}
+	_current_wildlife_events.clear()
+	if is_instance_valid(wildlife_layer): wildlife_layer.reset_animals()
+
+func _refresh_wildlife() -> void:
+	var entries: Array[Dictionary] = []
+	for raw in wildlife_data.get("animals",[]):
+		if entries.size() >= WildlifeLayer.MAX_ANIMALS: break
+		if not raw is Dictionary: continue
+		var tile := Vector2i(int(raw.get("x",-1)),int(raw.get("y",-1)))
+		if not _in_map(tile): continue
+		var at := Vector2(tile)
+		entries.append({"animal":raw,"position":Vector3(at.x,_surface(at),at.y),"detail":detail_region.has_point(tile),"distance":at.distance_squared_to(center)})
+	wildlife_layer.update_animals(entries,zoom,_source_tick,camera.global_transform.basis.x)
+	var event_entries: Array[Dictionary] = []
+	for event in _current_wildlife_events:
+		if event_entries.size()>=128: break
+		if not event is Dictionary: continue
+		var tile:=Vector2i(int(event.get("x",-1)),int(event.get("y",-1)))
+		if not _in_map(tile): continue
+		var at:=Vector2(tile)
+		event_entries.append({"event":event,"position":Vector3(at.x,_surface(at),at.y),"detail":detail_region.has_point(tile)})
+	wildlife_layer.set_events(event_entries,_source_tick,chinese)
 
 func _refresh_residents() -> void:
 	_indoor_focus_id = 0

@@ -17,6 +17,8 @@ var residents: OptionButton
 var selected_resident := 0
 var resident_ids: Array[int] = []
 var story: Label
+var wildlife_story: Label
+var _wildlife := {}
 var people_story: Label
 var nation_story: Label
 var battle_story: Label
@@ -61,8 +63,8 @@ func setup(owner: Control) -> void:
 	var bar := GridContainer.new()
 	bar.columns = 2
 	header.add_child(bar)
-	for key in ["history", "people", "nations", "battle", "setup"]:
-		var b: Button = app._button({"history":_tr("世界新聞","Chronicle"),"people":_tr("人物人生","Residents"),"nations":_tr("文明國家","Nations"),"battle":_tr("戰況觀察","Battles"),"setup":_tr("AI 開局","AI setup")}[key], show_tab.bind(key), "Chronicle" + key.capitalize())
+	for key in ["history", "people", "nations", "battle", "wildlife", "setup"]:
+		var b: Button = app._button({"history":_tr("世界新聞","Chronicle"),"people":_tr("人物人生","Residents"),"nations":_tr("文明國家","Nations"),"battle":_tr("戰況觀察","Battles"),"wildlife":_tr("野生動物","Wildlife"),"setup":_tr("AI 開局","AI setup")}[key], show_tab.bind(key), "Chronicle" + key.capitalize())
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		bar.add_child(b)
 		tabs[key] = b
@@ -85,6 +87,8 @@ func setup(owner: Control) -> void:
 	model_only.toggled.connect(func(_value: bool): render())
 	panes.history.add_child(model_only)
 	story = _text(panes.history, "", 16)
+	wildlife_story = _text(panes.wildlife, "", 16)
+	wildlife_story.name = "WildlifeStory"
 	residents = app._options(panes.people, [], "ChronicleResident")
 	residents.item_selected.connect(_select)
 	focus = app._button(_tr("定位並追蹤此居民", "Locate and follow resident"), _locate, "ChronicleFollow")
@@ -360,7 +364,58 @@ func _event(r: Dictionary) -> String:
 		return _tr("時刻 %d · %s\n發起 %s｜對象 %s · %s\n%s","Tick %d · %s\nInitiator %s | Other village %s · %s\n%s") % [int(r.get("tick",0)),dispute_origin,subject,other,_action(code),effect]
 	return "%s %d · %s\n%s · %s%s\n%s" % [_tr("時刻","Tick"),int(r.get("tick",0)),origin,subject,_action(code),(" → " + other) if target > 0 and target != actor else "",effect]
 
+func refresh_wildlife(data: Dictionary) -> void:
+	if data==_wildlife: return
+	_wildlife=data
+	if visible and active=="wildlife": _render_wildlife()
+
+func _animal_name(species: String) -> String:
+	return {"rabbit":_tr("兔","Rabbit"),"deer":_tr("鹿","Deer"),"boar":_tr("野豬","Boar"),"fish":_tr("河魚","River fish")}.get(species,_tr("動物","Animal"))
+
+func _render_wildlife() -> void:
+	var animals: Array = _wildlife.get("animals",[])
+	var events: Array = _wildlife.get("events",[])
+	var land:=0
+	var water:=0
+	var ranked: Array[Dictionary]=[]
+	for animal in animals:
+		if ranked.size()>=512: break
+		if not animal is Dictionary or int(animal.get("health",0))<=0: continue
+		if str(animal.get("species",""))=="fish": water+=1
+		else: land+=1
+		ranked.append(animal)
+	ranked.sort_custom(func(a:Dictionary,b:Dictionary)->bool:
+		var af:=str(a.get("state",""))=="fleeing"
+		var bf:=str(b.get("state",""))=="fleeing"
+		if af!=bf: return af
+		var ah:=float(a.health)/maxf(1.0,float(a.max_health))
+		var bh:=float(b.health)/maxf(1.0,float(b.max_health))
+		return ah<bh if ah!=bh else int(a.id)<int(b.id))
+	var lines:=PackedStringArray([_tr("野生動物｜陸生 %d · 水生 %d","Wildlife | Land %d · Water %d") % [land,water],_tr("目前個體","Current animals")])
+	for i in mini(ranked.size(),8):
+		var a:=ranked[i]
+		var state: String={"idle":_tr("休息","Idle"),"wandering":_tr("漫遊","Wandering"),"fleeing":_tr("逃跑","Fleeing")}.get(str(a.get("state","idle")),_tr("未知","Unknown"))
+		if str(a.species)=="fish" and state==_tr("漫遊","Wandering"): state=_tr("游動","Swimming")
+		lines.append("%s #%d｜%s｜%d/%d" % [_animal_name(str(a.species)),int(a.id),state,int(a.health),int(a.max_health)])
+	if ranked.is_empty(): lines.append(_tr("尚無野生動物。","No wildlife yet."))
+	lines.append("")
+	lines.append(_tr("近期狩獵與捕魚紀事","Recent hunting and fishing"))
+	for i in range(events.size()-1,maxi(-1,events.size()-13),-1):
+		var e=events[i]
+		if not e is Dictionary: continue
+		var fish:=str(e.get("species",""))=="fish"
+		var action:=str(e.get("type",""))
+		if action=="harvested":
+			lines.append(_tr("Tick %d｜%s｜%s +%d","Tick %d | %s | %s +%d") % [int(e.tick),_animal_name(str(e.species)),_tr("魚類","Fish") if fish else _tr("肉類","Meat"),int(e.get("food",0))])
+		elif action=="hit":
+			lines.append(_tr("Tick %d｜%s｜%s（尚未產糧）","Tick %d | %s | %s (no food yet)") % [int(e.tick),_animal_name(str(e.species)),_tr("捕魚接觸","Fishing contact") if fish else _tr("狩獵接觸","Hunting contact")])
+	wildlife_story.text="\n".join(lines)
+
 func render() -> void:
+	if active=="wildlife":
+		_render_wildlife()
+		headline.text=_tr("原生生態與狩獵紀錄","Native wildlife and harvesting")
+		return
 	var civ = _view.get("civilization")
 	if not civ is Dictionary:
 		headline.text = _tr("尚未開始文明世界","No civilization world yet")

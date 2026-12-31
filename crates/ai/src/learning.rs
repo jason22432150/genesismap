@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_LESSON_BYTES: usize = 512;
 pub const MAX_REPLAY_BYTES: usize = 1_048_576;
-pub const MECHANICS_VERSION: u32 = 3;
+pub const MECHANICS_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1567,6 +1567,28 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn wildlife_json(&self) -> GString {
+        let value = self
+            .sim
+            .wildlife()
+            .map(|w| {
+                let animals: Vec<_> = w
+                    .animals
+                    .iter()
+                    .map(|a| {
+                        serde_json::json!({
+                            "id":a.id,"species":a.species,"x":a.x,"y":a.y,"health":a.health,
+                            "max_health":a.max_health,"state":a.state,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({"animals":animals,"events":w.events})
+            })
+            .unwrap_or(serde_json::json!({"animals":[],"events":[]}));
+        GString::from(value.to_string().as_str())
+    }
+
+    #[func]
     fn view_json(&self) -> GString {
         let people = self.sim.residents();
         let mut counts = std::collections::BTreeMap::<u64, usize>::new();
@@ -1649,6 +1671,7 @@ impl GenesisWorld {
         };
         self.sim
             .ecology_at(x, y)
+            .filter(|source| source.kind != genesis_core::EcologyKind::Wildlife)
             .map(|source| PackedInt32Array::from(ecology_codes(Some(source)).as_slice()))
             .unwrap_or_default()
     }
@@ -1665,7 +1688,9 @@ impl GenesisWorld {
             .sim
             .ecology_chunk(cx, cy)
             .into_iter()
-            .flat_map(ecology_codes)
+            .flat_map(|source| {
+                ecology_codes(source.filter(|v| v.kind != genesis_core::EcologyKind::Wildlife))
+            })
             .collect();
         PackedInt32Array::from(codes.as_slice())
     }

@@ -1352,3 +1352,108 @@ fn civilization_resource_dispute_requires_observed_native_eligibility_and_closed
         PublicOutcome::DisputeRecorded
     );
 }
+
+#[test]
+fn wildlife_observation_is_optional_local_and_never_a_model_action() {
+    let world = setup();
+    let mut scheduler = Scheduler::new();
+    scheduler
+        .configure(config(AgentId::Tribe(1), "fixture", 6))
+        .unwrap();
+    let req = scheduler.poll(&world, 0).pop().unwrap();
+    assert!(serde_json::to_value(req.observation)
+        .unwrap()
+        .get("wildlife")
+        .is_none());
+
+    let mut world = Simulation::with_ecology(27, 64, 64).unwrap();
+    for (terrain, y0, y1) in [(Terrain::Grassland, 0, 63), (Terrain::River, 30, 34)] {
+        world
+            .edit(MapEdit {
+                area: EditArea::Rectangle(genesis_core::Rect {
+                    x0: 0,
+                    y0,
+                    x1: 63,
+                    y1,
+                }),
+                operation: EditOperation::SetTerrain(terrain),
+            })
+            .unwrap();
+    }
+    for _ in 0..1000 {
+        world.step();
+    }
+    world
+        .queue(Command::FoundTribe {
+            species: Species::Human,
+            count: 1,
+            x: 4,
+            y: 4,
+        })
+        .unwrap();
+    world.step();
+    let fish_x = world
+        .wildlife()
+        .unwrap()
+        .animals
+        .iter()
+        .find(|a| a.species == genesis_core::AnimalSpecies::Fish)
+        .unwrap()
+        .x;
+    world
+        .queue(Command::SpawnAt {
+            species: Species::Human,
+            x: fish_x,
+            y: 29,
+        })
+        .unwrap();
+    world.step();
+    let resident = world
+        .residents()
+        .into_iter()
+        .find(|r| r.tribe_id.is_none())
+        .unwrap();
+    let animals = &world.wildlife().unwrap().animals;
+    assert!(animals
+        .iter()
+        .any(|a| a.species == genesis_core::AnimalSpecies::Fish
+            && a.x.abs_diff(4) + a.y.abs_diff(4) > 9));
+    for (agent, x, y) in [
+        (AgentId::Tribe(1), 4, 4),
+        (AgentId::Resident(resident.id), resident.x, resident.y),
+    ] {
+        let mut scheduler = Scheduler::new();
+        scheduler.configure(config(agent, "fixture", 6)).unwrap();
+        let req = scheduler.poll(&world, 0).pop().unwrap();
+        let observation = serde_json::to_value(req.observation).unwrap();
+        let nearby = animals
+            .iter()
+            .filter(|a| a.x.abs_diff(x) + a.y.abs_diff(y) <= 9);
+        let land = nearby
+            .clone()
+            .filter(|a| a.species != genesis_core::AnimalSpecies::Fish)
+            .count();
+        let fish = nearby
+            .filter(|a| a.species == genesis_core::AnimalSpecies::Fish)
+            .count();
+        assert!(
+            land + fish < animals.len(),
+            "distant population must not leak"
+        );
+        if matches!(agent, AgentId::Resident(_)) {
+            assert!(
+                fish > 0,
+                "resident must actually receive a nearby fish signal"
+            );
+        }
+
+        assert_eq!(
+            observation["wildlife"],
+            serde_json::json!({"nearby_land":land,"nearby_fish":fish})
+        );
+    }
+    assert_eq!(
+        Proposal::parse(r#"{"action":"hunt","animal_id":1}"#),
+        Err(ScheduleError::InvalidProposal)
+    );
+}

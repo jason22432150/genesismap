@@ -16,8 +16,8 @@ static func exercise(app: Control) -> String:
 	if not world.ecology_enabled() or world.map_size() != Vector2i(96, 96):
 		return "new-world UI did not create enabled native ecology"
 	var sources := _sources(world)
-	if not sources.has(View.Kind.FRUIT) or not sources.has(View.Kind.WILDLIFE) or not sources.has(View.Kind.STONE):
-		return "seeded ecology did not provide fruit, wildlife and stone"
+	if not sources.has(View.Kind.FRUIT) or not sources.has(View.Kind.STONE) or sources.has(View.Kind.WILDLIFE):
+		return "seeded ecology must show fruit and stone but no fixed wildlife source"
 	var tree: Vector2i = sources.get(View.Kind.TREE, Vector2i(-1, -1))
 	var home := _home(world, tree)
 	if home.x < 0:
@@ -72,6 +72,17 @@ static func exercise(app: Control) -> String:
 	if layer.source_state(moved).get("kind") != "tree" or not layer.source_state(tree).is_empty():
 		return "native relocation was not reflected in actual 3D objects"
 
+	var living: Dictionary = JSON.parse_string(world.wildlife_json())
+	if living.animals.is_empty():
+		for i in 15:
+			world.advance_ticks(100)
+			living=JSON.parse_string(world.wildlife_json())
+			if not living.animals.is_empty(): break
+	if living.animals.is_empty():
+		return "native ecology lottery produced no independent wildlife"
+	for a: Dictionary in living.animals:
+		if int(a.health)<=0 or int(a.health)>int(a.max_health):
+			return "native wildlife has invalid HP"
 	var failure := await _autonomy(app)
 	await UI._mode(app, 0)
 	if failure.is_empty():

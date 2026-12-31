@@ -40,7 +40,7 @@ func _run() -> void:
 	var first_ms := (Time.get_ticks_usec() - start) / 1000.0
 	check(world.terrain_generation_code() == 2, "V3 native generator")
 	var snapshot: Dictionary = JSON.parse_string(world.snapshot_json())
-	check(snapshot.version == 19 and snapshot.terrain_generation == "natural_relief_v3", "snapshot identity")
+	check(snapshot.version == 20 and snapshot.terrain_generation == "natural_relief_v3", "snapshot identity")
 	check(atlas._natural_mode and atlas._natural_marks.visible, "native natural visual mode")
 	check(atlas.broad_vertices <= 65*65, "bounded broad mesh")
 	check(atlas._natural_marks.tree_count() > 0 and atlas._natural_marks.tree_count() <= 900, "bounded forests")

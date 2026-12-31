@@ -250,6 +250,8 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_layout_probe.gd")], "GENESIS_SETTINGS_LAYOUT_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "unlimited_ui_probe.gd")], "GENESIS_LOCAL_UNLIMITED_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "chronicle_batch_profile_probe.gd")], "GENESIS_CHRONICLE_BATCH_PROFILE_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "wildlife_visual_probe.gd")], "GENESIS_WILDLIFE_VISUAL_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "wildlife_native_probe.gd")], "GENESIS_WILDLIFE_NATIVE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "valley_journal_probe.gd")], "GENESIS_VALLEY_JOURNAL_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "valley_crisis_probe.gd")], "GENESIS_VALLEY_CRISIS_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "civ_dispute_probe.gd")], "GENESIS_CIV_DISPUTE_UI_OK")

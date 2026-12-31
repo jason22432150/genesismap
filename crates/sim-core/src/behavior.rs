@@ -127,6 +127,46 @@ fn forage(map: &mut Map, resident: &mut Resident, tick: u64, events: &mut Vec<Ev
         return;
     }
 
+    if resident.food == 0 && resident.hunger >= 55 && resident.energy > 18 && passable(map, (x, y))
+    {
+        let candidates = map
+            .wildlife
+            .as_ref()
+            .map(|w| w.local_candidates((x, y)))
+            .unwrap_or_default();
+        if let Some((animal, mut route)) = foraging::animal_route(map, (x, y), &candidates) {
+            resident.nav.route.clear();
+            resident.food_knowledge.clear_goal();
+            if let Some(point) = route.pop_front() {
+                resident.activity = Activity::SeekingFood;
+                moved(resident, point, events);
+                return;
+            }
+            if let Some(food) = map.wildlife.as_mut().and_then(|w| {
+                w.interact(
+                    animal,
+                    resident.id,
+                    (x, y),
+                    MAX_CARRIED_FOOD - resident.food,
+                    tick,
+                )
+            }) {
+                resident.food += food;
+                resident.energy = resident.energy.saturating_sub(3);
+                resident.activity = Activity::Gathering;
+                if food > 0 {
+                    events.push(EventKind::Gathered {
+                        id: resident.id,
+                        x,
+                        y,
+                        resource: Resource::Food,
+                        amount: food,
+                    });
+                }
+                return;
+            }
+        }
+    }
     if resident.food_knowledge.is_empty() {
         if let Some(&end) = resident.nav.route.back() {
             resident.food_knowledge.adopt_legacy_route(end, tick);

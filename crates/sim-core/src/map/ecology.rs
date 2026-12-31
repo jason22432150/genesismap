@@ -206,6 +206,17 @@ impl Ecology {
         self.enabled_since.is_some()
     }
 
+    pub(super) fn is_occupied(&self, x: u32, y: u32) -> bool {
+        self.occupied.contains(&(x, y))
+    }
+    pub(super) fn wildlife_source(&self, seed: u64, region: (u32, u32)) -> Point {
+        self.relocated
+            .get(&(region.0, region.1, false))
+            .map_or_else(
+                || original_point(seed, (region.0, region.1, false)),
+                |r| r.point(),
+            )
+    }
     pub(super) fn occupy(&mut self, x: u32, y: u32) {
         self.occupied.insert((x, y));
     }

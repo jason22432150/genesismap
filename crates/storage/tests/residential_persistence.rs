@@ -239,7 +239,7 @@ fn assert_invalid(snapshot: Snapshot, diagnostic: &str) {
 
 #[test]
 fn authentic_v9_is_not_written_by_loading_and_cannot_claim_new_actions() {
-    assert_eq!(SNAPSHOT_VERSION, 19);
+    assert_eq!(SNAPSHOT_VERSION, 20);
     let bytes = PREVIEW_V9.trim_end();
     let mut expected: Snapshot = serde_json::from_str(bytes).unwrap();
     assert_eq!(expected.version, 9);
@@ -296,6 +296,7 @@ fn authentic_v9_is_not_written_by_loading_and_cannot_claim_new_actions() {
     assert_eq!(load(&path, Slot::Current).unwrap(), bytes);
 
     expected.version = SNAPSHOT_VERSION;
+    expected.wildlife = Some(Default::default());
     // Authentic v9 fixture has three partly harvested sites and two depleted
     // ones. Preserve every other bit of world data; depleted natural sites
     // become exact vacant v19 slots, not instantly filled resources.
