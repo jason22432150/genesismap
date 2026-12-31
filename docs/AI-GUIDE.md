@@ -7,7 +7,7 @@
 - [P05 多 AI](#p05-ai)
 - [llama.cpp 相容模式](#llama-cpp-compatibility)
 - [自架 llama.cpp 不限次數](#llama-unlimited)
-- [Windows 透過 Tailscale 連線到 llama.cpp](#tailscale-llama)
+- [Windows／macOS 透過 Tailscale 連線到 llama.cpp](#tailscale-llama)
 - [給 AI 查修 GenesisMap：本機 MCP](#debug-mcp)
 - [P07-T08 本機 MCP：遊戲控制對照表](#debug-mcp-inventory)
 - [P07-T08：本機查修 MCP（使用者已同意）](#debug-mcp-plan)
@@ -25,7 +25,7 @@
 5. 分配模型：每位參與者選已儲存的模型或「離線規則」。選單立即反映連線變動，不需推進遊戲時間。文明紀事可設定每位代理的外部請求次數。
 6. 核對種子、尺寸、種族、總人口、代理、決策與請求上限，再按「開始觀察」才替換目前未儲存的世界。建立失敗時原世界不變。不覆寫任何存檔；兩種情境均沿用既有「暫停自動存檔」規則，內容需手動儲存。
 
-「已設定」不等於 API 可用；「API／清單測試成功」也不等於模型推論或遊戲決策成功。開始之後才會依既有安全與預算規則送出遊戲決策。Mac/Linux 遠端 HTTP 需手動 SSH 轉送到本機迴圈，或使用需要 API Key 的遠端 HTTPS；Windows Tailscale HTTP 保留既有驗證與明確同意，不能傳 API Key。進階控制仍可使用。取消不替換世界，保持暫停以避免意外啟動外部代理。
+「已設定」不等於 API 可用；「API／清單測試成功」也不等於模型推論或遊戲決策成功。開始之後才會依既有安全與預算規則送出遊戲決策。Linux 或無法驗證通道的裝置，遠端 HTTP 需手動 SSH 轉送到本機迴圈，或使用需要 API Key 的遠端 HTTPS；Windows／macOS Tailscale HTTP 保留既有驗證與明確同意，不能傳 API Key。進階控制仍可使用。取消不替換世界，保持暫停以避免意外啟動外部代理。
 
 ### 本機 `.env` 預填連線（源碼開發版）
 
@@ -38,13 +38,13 @@ GENESIS_AI_MODEL=your-local-model
 GENESIS_AI_LLAMA_CPP=true
 ```
 
-重新開啟遊戲，「開始 AI 世界」第 4 步與進階 AI 設定會預填並標記 `.env` 來源。只支援 `127.0.0.1`、`localhost`、`[::1]` 的本機無金鑰連線；遠端 HTTPS/Tailscale 仍走既有手動設定。請核對模型後按「儲存此連線」；未保存不建立連線，未主動測試不讀取模型清單，不自行推論、建立 SSH 或開始世界。雙谷新分配可預選剛確認的同一連線，仍可自由更改並按最後「開始觀察」。不限次數仍須真人每次確認，不能從 `.env` 開啟。`API Key`、Token 等禁止加入；須用系統安全憑證儲存。未知、重複、展開、URL 夾帶憑證等不合法內容會整份忽略，回到手動填寫。
+重新開啟遊戲，「開始 AI 世界」第 4 步與進階 AI 設定會預填並標記 `.env` 來源。支援 `127.0.0.1`、`localhost`、`[::1]` 的本機無金鑰連線；macOS 也允許預填精確 Tailscale IPv4:port 草稿，仍須親自勾選許可，且原生驗證路由。遠端 HTTPS 走既有手動設定。請核對模型後按「儲存此連線」；未保存不建立連線，未主動測試不讀取模型清單，不自行推論、建立 SSH 或開始世界。雙谷新分配可預選剛確認的同一連線，仍可自由更改並按最後「開始觀察」。不限次數仍須真人每次確認，不能從 `.env` 開啟。`API Key`、Token 等禁止加入；須用系統安全憑證儲存。未知、重複、展開、URL 夾帶憑證等不合法內容會整份忽略，回到手動填寫。
 
 `.env` 是 Git 忽略的本機檔案，不能提交；只有不含個人資料的 `.env.example` 進入版本控制。源碼版只從自身專案根讀取，不搜尋執行目錄；正式預覽包不包含、不讀此檔。既有存檔與已運行的世界不受影響。
 
 ### 在完全離線或自訂模型間切換
 
-預設完全離線，部落及居民使用本機傳統規則。啟動雙部落示範後可切「上帝」，打開「更多 → AI」指定一個部落或重要人物；選 `local` 不發網路請求。外部連線只在你建立連線並指派 Agent 後使用，詳見 [P05 模型設定與限制](#p05-ai)。 Windows 上，不需要 API Key 的 llama.cpp 也可明確設定為 [透過 Tailscale 連線](#tailscale-llama)，不用另外開 SSH。
+預設完全離線，部落及居民使用本機傳統規則。啟動雙部落示範後可切「上帝」，打開「更多 → AI」指定一個部落或重要人物；選 `local` 不發網路請求。外部連線只在你建立連線並指派 Agent 後使用，詳見 [P05 模型設定與限制](#p05-ai)。 Windows／macOS 上，不需要 API Key 的 llama.cpp 也可明確設定為 [透過 Tailscale 連線](#tailscale-llama)，不用另外開 SSH。
 
 
 <a name="p05-ai"></a>
@@ -56,7 +56,7 @@ GENESIS_AI_LLAMA_CPP=true
 GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立或連接任何服務。切到「上帝」後開啟 AI 管理：
 
 1. 試用雙部落示範。用部落或重要人物的 ID 綁定 `local`，可在不連網、不付費的情況看狀態。處理提案與讀取結果在固定 Tick 邊界。
-2. 若你要使用 OpenAI-compatible API，給連線一個別名，填入完整的 `.../chat/completions` HTTPS 網址及模型名稱。非 loopback 的 HTTPS 連線需要 API Key；本機無金鑰伺服器可用 `http://127.0.0.1:<port>/v1/chat/completions`。唯一非本機例外是本預覽的 [Windows Tailscale HTTP 選項](#tailscale-llama)；任何其他 HTTP 主機都會拒絕，不使用代理或跟隨重新導向。不是所有名為「兼容」的服務都回傳此版所需欄位；沒有宣稱測過真實帳戶。
+2. 若你要使用 OpenAI-compatible API，給連線一個別名，填入完整的 `.../chat/completions` HTTPS 網址及模型名稱。非 loopback 的 HTTPS 連線需要 API Key；本機無金鑰伺服器可用 `http://127.0.0.1:<port>/v1/chat/completions`。唯一非本機例外是本預覽的 [Windows／macOS Tailscale HTTP 選項](#tailscale-llama)；任何其他 HTTP 主機都會拒絕，不使用代理或跟隨重新導向。不是所有名為「兼容」的服務都回傳此版所需欄位；沒有宣稱測過真實帳戶。
 3. 需要 API Key 時，勾選後由金鑰欄寫入系統安全儲存。macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service。無法使用或被鎖定時不改用明文。輸入框清空，不提供讀回金鑰，勿把密鑰貼到網址、專案、聊天室或遊戲名稱。連線與綁定目前只保留在這次執行；重新啟動後請用相同別名及端點重新建立連線以使用已保存的金鑰。端點改變時不自動搬移原金鑰。
 4. 觀察者只能讀取經過刪減的狀態、公開處理結果與 Provider 回報的用量；上帝才能連線、綁定、要求下一次決策或編輯憑證。這是本機模式，不是遠端登入機制。
 
@@ -77,12 +77,12 @@ GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立
 
 ## 自架 llama.cpp 不限次數
 
-1. 「開始 AI 世界」第 4 步，或「設定 → AI 模型 → 進階 AI 設定」的連線設定，選 llama.cpp 相容模式、關閉 API Key，填寫本人控制的本機迴環連線（含你自行建立的 SSH 轉送）或 Windows 已驗證 Tailnet HTTP。
+1. 「開始 AI 世界」第 4 步，或「設定 → AI 模型 → 進階 AI 設定」的連線設定，選 llama.cpp 相容模式、關閉 API Key，填寫本人控制的本機迴環連線（含你自行建立的 SSH 轉送）或 Windows／macOS 已驗證 Tailnet HTTP。
 2. **只有確認是自己管理、非付費代理的 llama.cpp**，才手動勾「自架 llama.cpp：不限次數」，再儲存連線並指派角色。預設有限；更改身分、端點、模型、憑證／信任或相容模式會撤銷草稿勾選，重新儲存不勾選即回有限模式。僅本執行階段有效；不能由 MCP 啟用或代為儲存不限連線。URL 和相容勾選不代表已確認服務所有權。HTTPS 遠端付費服務、需金鑰連線均保持有限額度。
 3. 觀察畫面可見每位代理實際嘗試數、連線實際派發數、有限用量與上限、暫停原因。有限模式耗用的額度獨立於不限模式，不會因更換 alias 的設定、重開世界或在兩模式間切換而補回連線或全階段額度。單一世界的角色額度與舊版一致。
 4. 不限次數只解除累計配額（角色、連線、工作階段）；仍受每位代理間隔、每次決策最多兩次、12 秒請求／27 秒決策、四個實體並行工作、128 輸出 token、安全傳輸與結構化提案驗證限制。逾時或服務失敗仍按原備援設定執行。暫停代理和暫停世界是不同狀態。
 
-不保證零成本：由本機端點轉送到第三方可能計費，必須由你確認；程式沒有探測伺服器所有權或費用。Windows Tailnet 連線仍須既有 OS 路由驗證，每次請求重新確認；Mac/Linux 只支援自行轉送的 loopback 或既有 HTTPS 有限模式。模型用量缺失仍不等於零 Token。世界存檔不含端點、金鑰、授權或推理原文。
+不保證零成本：由本機端點轉送到第三方可能計費，必須由你確認；程式沒有探測伺服器所有權或費用。Windows／macOS Tailnet 連線仍須 OS 路由驗證，每次請求重新確認；Linux 只支援自行轉送的 loopback 或既有 HTTPS 有限模式。模型用量缺失仍不等於零 Token。世界存檔不含端點、金鑰、授權或推理原文。
 
 <a name="llama-cpp-compatibility"></a>
 
@@ -91,7 +91,7 @@ GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立
 供確實支援 OpenAI 相容 Chat Completions 與 JSON Schema 的 llama.cpp 伺服器使用。只改該連線送出的遊戲決策格式，其他服務預設不變。
 
 1. 切到上帝模式，開啟「更多 → AI → AI 設定 → 連線設定」。
-2. 輸入服務的完整 `/v1/chat/completions`，以及伺服器列出的完整模型 ID。若使用 Windows 已驗證的 Tailscale HTTP 路由，另勾「允許 Tailscale HTTP（此連線）」並保持 API Key 關閉。如果走 HTTPS 或本機，沿用原本的連線規則。
+2. 輸入服務的完整 `/v1/chat/completions`，以及伺服器列出的完整模型 ID。若使用 Windows／macOS 已驗證的 Tailscale HTTP 路由，另勾「允許 Tailscale HTTP（此連線）」並保持 API Key 關閉。如果走 HTTPS 或本機，沿用原本的連線規則。
 3. 勾選「llama.cpp 相容模式」，儲存此連線，再把部落或居民的模型設定指向該連線。這項選擇只存在本次執行的連線，不寫入遊戲存檔；切換連線時請重新核對設定。
 
 ### 功能界線
@@ -99,20 +99,20 @@ GenesisMap 預設使用本機規則；沒有模型相依，也不會自動建立
 - 相容模式傳送關閉思考的樣板選項與嚴格 JSON Schema：部落可等待、提出已支援建造、製造和基本政策；居民只可等待或休息。提議仍須通過遊戲現行權限、狀態和成本驗證。沒有工具、任意命令、歷史／存檔或憑證存取。
 - 只有正常結束的結果才能驗證。模型先把額度用在思考、輸出截斷、拒答或回傳不合規資料時，不會猜測行動或放寬規則，改走原先指定的本地規則／暫停備援。
 - 一般連線每次至多 5 秒；相容模式每次至多 12 秒、同一次決策總上限 27 秒；維持原有最多兩次及每次 128 個輸出 token。失效的工作若底層仍未返回，保留其既定的最多四個並行槽之一，不重複派出同一角色的請求。此期限不是要求所有模型都能在時限內完成。
-- 私人 Tailscale HTTP 仍限 Windows 的原生路由驗證，禁止 API Key、代理及重新導向；沒有新增明文遠端通道。失敗分類不存放原始回應或推理內容。
+- 私人 Tailscale HTTP 僅限 Windows／macOS 的原生路由驗證，禁止 API Key、代理及重新導向；沒有新增明文遠端通道。失敗分類不存放原始回應或推理內容。
 
 
 ---
 
 <a name="tailscale-llama"></a>
 
-## Windows 透過 Tailscale 連線到 llama.cpp
+## Windows／macOS 透過 Tailscale 連線到 llama.cpp
 
-GenesisMap 預設離線、使用本機規則。在 Windows 預覽，若你的無金鑰 llama.cpp 伺服器只能由同一個 Tailnet 存取，可明確允許該條模型連線走 Tailscale HTTP，而不用自己先開 SSH。普通區域網路、其他 VPN、公開 HTTP、主機名稱（含 MagicDNS）、使用者名稱、金鑰、查詢字串及重新導向均不適用這個例外。
+GenesisMap 預設離線、使用本機規則。在 Windows／macOS 預覽，若你的無金鑰 llama.cpp 伺服器只能由同一個 Tailnet 存取，可明確允許該條模型連線走 Tailscale HTTP，而不用自己先開 SSH。普通區域網路、其他 VPN、公開 HTTP、主機名稱（含 MagicDNS）、使用者名稱、金鑰、查詢字串及重新導向均不適用這個例外。
 
 ### 開始前
 
-- Windows 電腦與模型主機都需登入同一個 Tailnet，且允許這台 Windows 電腦存取模型服務連接埠。Windows PowerShell 執行 `tailscale status`，對照模型主機名稱和 Tailscale IPv4。請勿把 Tailnet 裝置清單張貼出去。
+- Windows／macOS 電腦與模型主機都需登入同一個 Tailnet，且允許這台電腦存取模型服務連接埠。Windows PowerShell 或 macOS 終端機執行 `tailscale status`，對照模型主機名稱和 Tailscale IPv4。請勿把 Tailnet 裝置清單張貼出去。
 - 模型服務只應接受你在 Tailnet 內授權的裝置。不要為了免金鑰連線而在路由器開啟轉發、公開服務，或取消需要的防火牆限制。若服務原本要求 API Key，保留其驗證，改用 **HTTPS**。
 - 用模型伺服器實際提供的模型 ID 或啟動時設定的別名。遊戲不會自動掃描或探測模型主機。
 
@@ -123,13 +123,17 @@ GenesisMap 預設離線、使用本機規則。在 Windows 預覽，若你的無
 3. 勾「允許 Tailscale HTTP（此連線）」。遊戲會停用「此連線需要 API Key」和金鑰欄。按「儲存連線（僅本次工作階段）」，再依 [AI 操作](#p05-ai) 指派部落或重要人物並讓時間前進。儲存設定不等於模型已成功回覆；請看 AI 提案的實際狀態。
 4. 連線與此同意只保留在本次執行。重新啟動要重新設定；在表單變更網址等資料時也要重新確認。
 
+嚮導可直接填寫精確的 Tailscale IPv4:port（例如 `100.100.1.2:8080`），程式自動補完端點；其他裸 IP 不會自動轉成 HTTP。
+
 ### 安全邊界及疑難排解
 
-Windows 必須實際選到已啟用的 Tailscale 通道；僅符合 `100.64.0.0/10` 的 IP 並不足以允許連線。程式儲存設定時只查 Windows 本機路由，不傳資料。真的要送出模型請求時，會再次確認 Windows 選出的路由、已啟用且符合官方 Tailscale Tunnel 身分的介面、來源 IPv4 和具體的節點網段路由（不接受 exit node 單純提供的預設路由）。之後將一條 TCP 連線綁定到該介面與來源位址，連上後再次核對來源、目的及目前路由，全部符合才送模型請求。沒有代理、重新導向、API Key 或驗證標頭，也沒有平行嘗試其他網路。模型只看到既有的結構化遊戲觀察；它的提案仍需通過原生白名單和遊戲規則。
+Windows／macOS 必須實際選到已啟用的 Tailscale 通道；僅符合 `100.64.0.0/10` 的 IP 並不足以允許連線。程式儲存設定時只查本機路由，不傳資料。真的要送出模型請求時，會再次確認系統選出的路由、已啟用且符合官方 Tailscale Tunnel 身分的介面、來源 IPv4 和具體的節點網段路由（不接受 exit node 單純提供的預設路由）。之後將一條 TCP 連線綁定到該介面與來源位址，連上後再次核對來源、目的及目前路由，全部符合才送模型請求。沒有代理、重新導向、API Key 或驗證標頭，也沒有平行嘗試其他網路。模型只看到既有的結構化遊戲觀察；它的提案仍需通過原生白名單和遊戲規則。
 
-- 顯示無法驗證 Tailscale 通道：檢查 Windows Tailscale 已連線、IP 正確、路由確實經過 Tailscale；不要改用其他 HTTP 主機。使用者空間代理模式或無法驗證成官方 Windows 介面的自訂安裝亦會拒絕。
-- 已有有效路由但逾時：檢查模型伺服器正在運作、連接埠正確、Tailnet 權限與主機防火牆。Windows 的路由檢查不證明伺服器接受連線或模型 ID 正確。
-- macOS、Linux 或目前沒有可驗證 Windows 通道：改用有 API Key 的 HTTPS 端點，或先自行建立 SSH 本機轉送，再在既有設定使用 `http://127.0.0.1:<本機轉送埠>/v1/chat/completions`。不會靜默降級成直接 HTTP。
+macOS 僅支援已驗證的官方 Standalone 系統延伸功能：系統啟用狀態、Apple 程式碼簽章與 Team ID、原生連線 service 和介面、來源 IPv4、精確目的路由皆須一致；TCP 使用 IP_BOUND_IF 和來源位址綁定，連線後再次查核。App Store 或自訂 Tailscale 模式尚未驗證，拒絕而非降級。
+
+- 顯示無法驗證 Tailscale 通道：檢查 Tailscale 已連線、IP 正確、路由確實經過 Tailscale；不要改用其他 HTTP 主機。使用者空間代理模式或無法驗證成官方 Tailscale 介面的自訂安裝亦會拒絕。
+- 已有有效路由但逾時：檢查模型伺服器正在運作、連接埠正確、Tailnet 權限與主機防火牆。本機的路由檢查不證明伺服器接受連線或模型 ID 正確。
+- Linux 或目前沒有可驗證的 Tailscale 通道：改用有 API Key 的 HTTPS 端點，或先自行建立 SSH 本機轉送，再在既有設定使用 `http://127.0.0.1:<本機轉送埠>/v1/chat/completions`。不會靜默降級成直接 HTTP。
 - 對已授權的模型主機，Tailscale 保護 Tailnet 傳輸；HTTP 本身沒有 TLS，也不驗證模型服務身分。不要用此模式傳 API Key；需要 HTTP 層的金鑰或服務身分驗證時選 HTTPS。
 
 參考：[Tailscale IPv4 位址與範圍](https://tailscale.com/docs/concepts/tailscale-ip-addresses)、[CGNAT 路由衝突](https://tailscale.com/docs/reference/troubleshooting/network-configuration/cgnat-conflicts)、[Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli)、[Windows IP socket 選項](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options)。

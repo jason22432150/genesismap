@@ -1,4 +1,4 @@
-//! Explicit credential-free HTTP over an already verified Windows Tailnet.
+//! Explicit credential-free HTTP over an already verified native Tailnet.
 //! Numeric address validation is necessary but never a trust decision.
 use crate::ProviderError;
 use reqwest::Url;
@@ -11,6 +11,10 @@ const PATH: &str = "/v1/chat/completions";
 
 #[cfg(target_os = "windows")]
 #[path = "tailnet_windows.rs"]
+mod platform;
+
+#[cfg(target_os = "macos")]
+#[path = "tailnet_macos.rs"]
 mod platform;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,12 +62,12 @@ pub(super) fn verify(target: Target) -> Result<(), ProviderError> {
     platform::verified_route(*target.0.ip()).map(|_| ())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(super) fn verify(_: Target) -> Result<(), ProviderError> {
     Err(ProviderError::TailnetUnsupported)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(super) fn request(_: Target, _: Vec<u8>, _: Instant) -> Result<Vec<u8>, ProviderError> {
     Err(ProviderError::TailnetUnsupported)
 }
@@ -83,7 +87,7 @@ pub(super) fn request(
     )
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(super) fn request_models(_: Target, _: Instant) -> Result<Vec<u8>, ProviderError> {
     Err(ProviderError::TailnetUnsupported)
 }
@@ -99,9 +103,44 @@ pub(super) fn request_models(target: Target, deadline: Instant) -> Result<Vec<u8
     )
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn verify(target: Target) -> Result<(), ProviderError> {
+    platform::verified_route(
+        *target.0.ip(),
+        Instant::now() + std::time::Duration::from_secs(5),
+    )
+    .map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn request(
+    target: Target,
+    payload: Vec<u8>,
+    deadline: Instant,
+) -> Result<Vec<u8>, ProviderError> {
+    only_verified(
+        || platform::verified_route(*target.0.ip(), deadline),
+        |route| {
+            let stream = platform::connect(route, target.0, deadline)?;
+            exchange(stream, &target.0.to_string(), payload, deadline)
+        },
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn request_models(target: Target, deadline: Instant) -> Result<Vec<u8>, ProviderError> {
+    only_verified(
+        || platform::verified_route(*target.0.ip(), deadline),
+        |route| {
+            let stream = platform::connect(route, target.0, deadline)?;
+            exchange_inner(stream, &target.0.to_string(), None, deadline)
+        },
+    )
+}
+
 // The production caller is fixed above, never selectable from a Profile or
 // test flag. Failure to establish route identity never attempts a socket.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn only_verified<T, R>(
     verifier: impl FnOnce() -> Result<T, ProviderError>,
     exchange: impl FnOnce(T) -> Result<R, ProviderError>,
@@ -109,7 +148,7 @@ fn only_verified<T, R>(
     exchange(verifier()?)
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn valid_route_address(
     destination: Ipv4Addr,
     source: Ipv4Addr,
@@ -138,7 +177,7 @@ fn valid_route_address(
 
 // Standard Hyper HTTP/1.1 over the single verified connected stream: no
 // HTTP Client connector, DNS, environment proxies, retries, or redirects.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn exchange(
     stream: std::net::TcpStream,
     host: &str,
@@ -148,7 +187,7 @@ fn exchange(
     exchange_inner(stream, host, Some(payload), deadline)
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn exchange_inner(
     stream: std::net::TcpStream,
     host: &str,

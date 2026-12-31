@@ -480,8 +480,16 @@ fn wizard_normalizes_address_without_trusting_or_scanning_other_destinations() {
         wizard_chat_endpoint("http://127.0.0.1:8080/v1/chat/completions").unwrap(),
         "http://127.0.0.1:8080/v1/chat/completions"
     );
+    assert_eq!(
+        wizard_chat_endpoint("100.100.1.2:8080").unwrap(),
+        "http://100.100.1.2:8080/v1/chat/completions"
+    );
     for bad in [
         "127.0.0.1:8080",
+        "100.63.0.1:8080",
+        "100.100.001.2:8080",
+        "100.100.1.2:08080",
+        "100.100.1.2:8080/v1",
         "http://a@localhost",
         "http://localhost?a=b",
         "https://example.net/#frag",

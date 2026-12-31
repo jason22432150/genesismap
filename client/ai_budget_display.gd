@@ -2,7 +2,7 @@ extends RefCounted
 ## UI hints only; native Profile validation remains authoritative.
 
 static func consent(app: Control) -> String:
-	return app._tr("只在你確認連線是自架 llama.cpp（無金鑰、本機迴環或 Windows 已驗證 Tailscale）時啟用。不限請求次數，不代表沒有費用；遠端付費 HTTPS 不適用。重試、逾時與並行限制仍有效。重新儲存未勾選時會切回有限模式。", "Enable only for your own self-hosted llama.cpp (keyless loopback or Windows verified Tailscale). Unlimited attempts does not mean free; remote paid HTTPS is not eligible. Retry, timeout and concurrency safeguards remain. Saving again without this selection returns to limited mode.")
+	return app._tr("只在你確認連線是自架 llama.cpp（無金鑰、本機迴環或 Windows／macOS 已驗證 Tailscale）時啟用。不限請求次數，不代表沒有費用；遠端付費 HTTPS 不適用。重試、逾時與並行限制仍有效。重新儲存未勾選時會切回有限模式。", "Enable only for your own self-hosted llama.cpp (keyless loopback or Windows/macOS verified Tailscale). Unlimited attempts does not mean free; remote paid HTTPS is not eligible. Retry, timeout and concurrency safeguards remain. Saving again without this selection returns to limited mode.")
 
 static func eligible(endpoint: String, keyed: bool, verified_tailnet_opt_in: bool, llama: bool) -> bool:
 	if keyed or not llama: return false

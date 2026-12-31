@@ -645,6 +645,13 @@ pub fn wizard_chat_endpoint(base: &str) -> Result<String, ProviderError> {
     {
         return Err(InvalidProfile);
     }
+    if !base.contains("://") && base.contains(':') && !base.contains('/') {
+        let result = format!("http://{base}/v1/chat/completions");
+        let parsed = Url::parse(&result).map_err(|_| InvalidProfile)?;
+        return tailnet::Target::parse(&result, &parsed)
+            .map(|_| result)
+            .ok_or(InvalidProfile);
+    }
     let (scheme, rest) = base.split_once("://").ok_or(InvalidProfile)?;
     if !matches!(scheme, "http" | "https") || rest.is_empty() {
         return Err(InvalidProfile);

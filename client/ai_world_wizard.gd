@@ -388,12 +388,12 @@ func _build_connections() -> void:
 	preset_hint = _hint(page, "")
 	alias = _field(page, _tr("連線名稱（英數、-、_）", "Connection alias"), 32)
 	alias.name = "WizardAlias"
-	address = _field(page, _tr("服務位址，例如 http://127.0.0.1:8080", "Service base, e.g. http://127.0.0.1:8080"), 384)
+	address = _field(page, _tr("服務位址（本機 URL 或 Tailscale IP:port）", "Service base (local URL or Tailnet IP:port)"), 384)
 	address.name = "WizardAddress"
 	endpoint_label = _hint(page, "")
 	requires_key = _check(page, _tr("此服務需要 API Key", "API key required"))
 	requires_key.name = "WizardRequiresKey"
-	tailnet = _check(page, _tr("允許 Tailscale HTTP（Windows，僅此連線）", "Allow Tailscale HTTP (Windows, this connection only)"))
+	tailnet = _check(page, _tr("允許 Tailscale HTTP（Windows／macOS，僅此連線）", "Allow Tailscale HTTP (Windows/macOS, this connection only)"))
 	tailnet.name = "WizardTailnet"
 	llama = _check(page, _tr("llama.cpp 相容模式", "llama.cpp compatibility"))
 	llama.name = "WizardLlama"
@@ -402,7 +402,7 @@ func _build_connections() -> void:
 	key.secret = true
 	key.context_menu_enabled = false
 	key.editable = false
-	_hint(page, _tr("Mac／Linux：遠端 HTTP 請自行用 SSH 轉送到 127.0.0.1（如 ssh -N -L 8081:127.0.0.1:8080 使用者@主機），再填 http://127.0.0.1:8081；或使用需要 API Key 的遠端 HTTPS。程式不會自行建立隧道。", "Mac/Linux: for remote HTTP, manually forward via SSH (e.g. ssh -N -L 8081:127.0.0.1:8080 user@host), then enter http://127.0.0.1:8081; or remote HTTPS with API key. No automatic SSH tunnel."))
+	_hint(page, _tr("Linux 或未能驗證通道的裝置：遠端 HTTP 請自行用 SSH 轉送到 127.0.0.1（如 ssh -N -L 8081:127.0.0.1:8080 使用者@主機），再填 http://127.0.0.1:8081；或使用需要 API Key 的遠端 HTTPS。程式不會自行建立隧道。", "Linux or devices without a verified tunnel: for remote HTTP, manually forward via SSH (e.g. ssh -N -L 8081:127.0.0.1:8080 user@host), then enter http://127.0.0.1:8081; or remote HTTPS with API key. No automatic SSH tunnel."))
 	probe_button = app._button(_tr("測試 API／讀取模型清單（不推論）", "Test API / list models (no inference)"), _probe)
 	probe_button.name = "WizardProbe"
 	page.add_child(probe_button)
@@ -478,7 +478,7 @@ func _reset_unlimited() -> void:
 	_unlimited_identity.clear()
 
 func _refresh_unlimited() -> void:
-	unlimited_local.disabled = not BudgetDisplay.eligible(address.text, requires_key.button_pressed, tailnet.button_pressed and app.world.ai_tailscale_http_supported(), llama.button_pressed)
+	unlimited_local.disabled = not BudgetDisplay.eligible(app.world.wizard_chat_endpoint(address.text), requires_key.button_pressed, tailnet.button_pressed and app.world.ai_tailscale_http_supported(), llama.button_pressed)
 	if unlimited_local.disabled: _reset_unlimited()
 
 func _toggle_unlimited(enabled: bool) -> void:
@@ -560,7 +560,7 @@ func _probe_error(code: String, status := 0) -> String:
 	match code:
 		"unlimited_local_llama_required": return BudgetDisplay.consent(app)
 		"catalog_pending": return _tr("上一個測試尚未完成。", "Previous test still running.")
-		"invalid_profile": return _tr("位址或授權不符規則。僅允許需要 API Key 的遠端 HTTPS、本機迴圈或明確驗證的 Windows Tailscale HTTP。", "Invalid address or permissions. Use remote HTTPS with API key, loopback or explicitly verified Windows Tailnet HTTP.")
+		"invalid_profile": return _tr("位址或授權不符規則。僅允許需要 API Key 的遠端 HTTPS、本機迴圈或明確驗證的 Windows／macOS Tailscale HTTP。", "Invalid address or permissions. Use remote HTTPS with API key, loopback or explicitly verified Windows/macOS Tailnet HTTP.")
 		"credential_missing", "credential_unavailable", "invalid_key": return _tr("API Key 無法使用；請輸入有效金鑰或手填模型。", "API key unavailable. Enter a valid key or use manual model entry.")
 		"tailnet_unsupported", "tailnet_route_unverified": return _tr("Tailscale 路由未通過驗證。請用 HTTPS 或手動 SSH 轉送到本機。", "Tailnet route not verified. Use HTTPS or manual SSH loopback forwarding.")
 		"timeout": return _tr("連線逾時，請檢查服務。可手填模型後再使用。", "Connection timed out. Check the service; manual model entry is available.")
@@ -640,7 +640,7 @@ func _save() -> void:
 			feedback.text = _tr("需要 API Key 時請輸入金鑰；已存在的金鑰請從進階設定管理。", "Enter the required API key. Existing credentials can be managed in advanced settings.")
 			return
 		var unlimited := unlimited_local.button_pressed
-		if unlimited and (_unlimited_identity != _unlimited_signature() or not BudgetDisplay.eligible(address.text, requires_key.button_pressed, tailnet.button_pressed and app.world.ai_tailscale_http_supported(), llama.button_pressed)):
+		if unlimited and (_unlimited_identity != _unlimited_signature() or not BudgetDisplay.eligible(app.world.wizard_chat_endpoint(address.text), requires_key.button_pressed, tailnet.button_pressed and app.world.ai_tailscale_http_supported(), llama.button_pressed)):
 			_reset_unlimited()
 			feedback.text = BudgetDisplay.consent(app)
 			return

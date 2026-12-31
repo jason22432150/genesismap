@@ -1210,7 +1210,7 @@ impl GenesisWorld {
 
     #[func]
     fn ai_tailscale_http_supported(&self) -> bool {
-        cfg!(windows)
+        cfg!(any(target_os = "windows", target_os = "macos"))
     }
 
     #[func]

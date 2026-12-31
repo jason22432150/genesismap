@@ -397,3 +397,10 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 核准的低多邊形地形方向：一般新生世界使用 V3（整數種子、連續高程、雨影、水系有向圖與低地湖）；保存 V1/V2 舊世界與所有舊地形編輯；既有情境維持 V2。快照 v16 讀 v1～v15，禁止舊版宣告 V3 或新版本 17，外層 SQLite 不變。正常新世界不造免費資源、不改飢餓/AI；純視覺剪影可隱藏於近景。未操作使用者存檔、現有遊戲、外部模型或 Origin。
 - V2 舊原生 seed42、64×48 的格種類＋i16高度 FNV-1a 0xee9f4e2b017362dd 與 v16 讀回相同；V1 歷史指紋原地保留。TDD 先驗證紅燈，V3 512² 三個 seed 全七種地形與約2–3%連通水域、10–12支流匯合、3湖；多 seed 與長方形檢查水連通、大小限制和無免費存量。4096² 粗格16,641、樣本記憶約 552KB（非整圖快取）。Mac M2 Max 獨立 release harness 20次 p95 512² 生成0.887ms、4096² 生成2.584ms，完整512²採樣7.913ms、4096²降採樣1024² 17.478ms（不是遊戲 FPS）。
 - Mac 原生 Godot 4.4.1 實際 512² 3D，headless 與 Apple M2 Max OpenGL4.1 均通過 `GENESIS_NATURAL_TERRAIN_UI_OK`，脊谷四方向拾取與相機還原，V2 轉換，遠近景限制；真實全圖、山脊、近景三張畫面確認，892 樹叢、260 岩石，不改原生狀態。此為遊戲實際畫面，不是概念設計圖。原生 atlas 10 seeds 實測 headless debug p95：512² 建立6.488ms／重建124.818ms、4096² 建立26.307ms／重建419.45ms；不是 FPS 保證。Rust 205/0/6 ignored（其中一項新效能測量）、fmt/clippy -D warnings、Python5/5 及實際 helper/UID 封裝驗證均通過，原生 V3 自然營地 seed1 (23,62) 達原真收成、住宿、雙裝備同等驗收（247 tick，人口9）；不保證任意自然出生點都能生存。完整主場景30個成功標記，獨立 reviewer GO。標準 runner 首次在 max32 前置設定的 SettingsCenter probe 因地形投影變化而錯點正式 HudLargeText 開關；實際 font32 large true→false、聚焦該按鈕，非地圖漏接或無故抖動。測試調整為真的可拾取地圖格、位於遮罩且設定面板外，保留所有幾何和攔截斷言、增加字體不變。max32 前置與 SettingsCenter 兩尺寸重跑通過；完整 R2 Foundation 標準 runner rc0、71 個成功標記、0 Script/Parse Error，重跑來源 280 檔 SHA256 比對零差異（凍結源碼清單 SHA256 95f32372e4daa0ae041a7ca9e8286f750acccf91b0716f4edb3d34430b3e7b1a；其後僅本進度結果更新）。同一凍結隔離源碼原生 MCP headless/rendered 各223控制項 rc0（真正 stdio/loopback/Godot、合成 mock），獨立 reviewer 對 R2 測試修正再次 FINAL GO；未進行 Windows/Linux 遠端 CI。
+
+### P07-T29-R01 — macOS 原生 Tailscale 直連
+
+- 完成官方 Standalone macOS 系統延伸功能之簽章與 OS service、utun、來源、精確路由驗證及 socket 綁定；連後重驗，不開通一般 HTTP，不傳金鑰。Windows 原行為、Linux fail-closed 保留。系統同步原生呼叫沒有硬性中斷保證。
+- 嚮導接受 canonical Tailscale IPv4:port，macOS .env 僅預填；明確手動許可及不限次數與新世界啟動仍分開，無自動請求。
+- RED→GREEN：原生路由三測試，以及裸位址格式回歸；macOS Rust 工作區 207/0/7 ignored、fmt 與 clippy -D warnings 通過。實際編譯 Rust provider 走已簽章綁定通道的 GET /v1/models 取得 13 個模型（0.43 秒），無 POST／模型推論。Godot 4.4.1 隔離實際 native bridge 主場景 30 個成功標記、0 Script/Parse Error；.env 預填與零 request 驗收通過，獨立安全審查 GO。
+- 本機驗證不替代 Windows/Linux CI；未推送或打包。未停止運行中 Godot、未變更正式 native library、遊戲資料或系統設定。

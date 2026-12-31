@@ -382,11 +382,11 @@ func _refresh_tailnet_controls() -> void:
 		_clear_credential()
 	var warning: String
 	if supported:
-		warning = app._tr("預設關閉。Windows 必須確認 IPv4 流量經 Tailscale 通道，不使用 API Key。HTTP 本身沒有 TLS；只連你信任的 Tailnet 裝置。",
-			"Off by default. Windows must verify an IPv4 route through Tailscale. No API key. HTTP itself has no TLS; use only a trusted tailnet peer.")
+		warning = app._tr("預設關閉。Windows／macOS 必須確認 IPv4 流量經 Tailscale 通道，不使用 API Key。HTTP 本身沒有 TLS；只連你信任的 Tailnet 裝置。",
+			"Off by default. Windows/macOS must verify an IPv4 route through Tailscale. No API key. HTTP itself has no TLS; use only a trusted tailnet peer.")
 	else:
-		warning = app._tr("目前只在 Windows 驗證 Tailscale 路由。此平台請使用 HTTPS 或本機迴環。",
-			"Tailscale route verification is only available on Windows. Use HTTPS or loopback here.")
+		warning = app._tr("目前只在 Windows／macOS 驗證 Tailscale 路由。此平台請使用 HTTPS 或本機迴環。",
+			"Tailscale route verification is only available on Windows/macOS. Use HTTPS or loopback here.")
 	tailnet_warning.text = warning
 	tailnet_http.tooltip_text = warning
 
@@ -416,8 +416,8 @@ func _tailnet_error(code: String) -> String:
 			return app._tr("Tailscale HTTP 不接受 API Key，也不讀取、儲存或移除既有金鑰。需要金鑰時請使用 HTTPS。",
 				"Tailscale HTTP never sends, reads, stores or removes API keys. Use HTTPS if a key is required.")
 		"tailnet_route_unverified":
-			return app._tr("Windows 未能確認 Tailscale 路由，已阻擋連線。請確認 Tailscale 已連線、位址正確，或改用 HTTPS。",
-				"Blocked: Windows could not verify a Tailscale route. Check Tailscale and the address, or use HTTPS.")
+			return app._tr("系統未能確認 Tailscale 路由，已阻擋連線。請確認 Tailscale 已連線、位址正確，或改用 HTTPS。",
+				"Blocked: The system could not verify a Tailscale route. Check Tailscale and the address, or use HTTPS.")
 		"tailnet_unsupported":
 			return app._tr("此平台無法驗證 Tailscale 路由，未啟用 HTTP。請使用 HTTPS 或本機迴環。",
 				"This platform cannot verify a Tailscale route. Use HTTPS or loopback.")

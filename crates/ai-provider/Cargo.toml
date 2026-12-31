@@ -17,6 +17,15 @@ keyring = { version = "=3.6.3", default-features = false, features = ["sync-secr
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
+core-foundation = "=0.10.1"
+security-framework = "=3.7.0"
+libc = "=0.2.191"
+socket2 = "=0.6.7"
+bytes = "=1.12.2"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }

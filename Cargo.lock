@@ -611,11 +611,14 @@ name = "genesis-ai-provider"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "core-foundation 0.10.1",
  "http-body-util",
  "hyper",
  "hyper-util",
  "keyring",
+ "libc",
  "reqwest",
+ "security-framework 3.7.0",
  "serde",
  "serde_json",
  "socket2",

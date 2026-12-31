@@ -94,7 +94,7 @@ fn tailnet_metadata_never_enters_the_credential_vault() {
     assert!(matches!(reply, Err(ProviderError::InvalidProfile)));
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[test]
 fn unsupported_platform_never_reaches_network_or_falls_back() {
     let profile = new_profile("http://100.64.0.1:11434/v1/chat/completions", false, true).unwrap();
