@@ -11,6 +11,7 @@ var body: Container
 var nav: BoxContainer
 var nav_scroll: ScrollContainer
 var _title_scroll: ScrollContainer
+var _header_icon: TextureRect
 var content_scroll: ScrollContainer
 var pages: Dictionary = {}
 var buttons: Dictionary = {}
@@ -34,6 +35,9 @@ var _narrow := false
 var _resize_queued := false
 var _grid: Control
 var _advanced: Control
+var content_host: VBoxContainer
+var _nav_original: Dictionary = {}
+const NAV_ICONS := {"general":"settings","display":"observe","controls":"map","world":"land","ai":"residents","save":"resource","advanced":"build","help":"more"}
 
 func setup(owner: Control) -> void:
 	app=owner
@@ -47,6 +51,13 @@ func setup(owner: Control) -> void:
 	var outer := app._column(panel) as VBoxContainer
 	outer.add_theme_constant_override("separation",10)
 	var top := app._row(outer) as HBoxContainer
+	_header_icon=TextureRect.new()
+	_header_icon.texture=Shell.icon_texture("settings")
+	_header_icon.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+	_header_icon.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_header_icon.custom_minimum_size=Vector2(44,44)
+	_header_icon.size_flags_vertical=Control.SIZE_SHRINK_CENTER
+	top.add_child(_header_icon)
 	_title_scroll=ScrollContainer.new()
 	_title_scroll.name="SettingsTitleScroll"
 	_title_scroll.size_flags_horizontal=Control.SIZE_EXPAND_FILL
@@ -55,7 +66,8 @@ func setup(owner: Control) -> void:
 	top.add_child(_title_scroll)
 	var titles := app._column(_title_scroll) as VBoxContainer
 	titles.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-	header=app._label("",25,Shell.GOLD)
+	header=app._label("",28,Shell.INK)
+	header.add_theme_font_override("font",Shell._font(true))
 	header.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	titles.add_child(header)
 	subtitle=app._label("",16,Shell.MUTED)
@@ -70,6 +82,7 @@ func setup(owner: Control) -> void:
 	body=BoxContainer.new()
 	body.size_flags_vertical=Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation",14)
+	outer.add_child(HSeparator.new())
 	outer.add_child(body)
 	nav_scroll=ScrollContainer.new()
 	nav_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
@@ -78,7 +91,7 @@ func setup(owner: Control) -> void:
 	body.add_child(nav_scroll)
 	nav=BoxContainer.new()
 	nav.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-	nav.add_theme_constant_override("separation",6)
+	nav.add_theme_constant_override("separation",3)
 	nav_scroll.add_child(nav)
 	content_scroll=ScrollContainer.new()
 	content_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
@@ -86,12 +99,19 @@ func setup(owner: Control) -> void:
 	content_scroll.follow_focus=true
 	content_scroll.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	content_scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
-	body.add_child(content_scroll)
+	content_host=VBoxContainer.new()
+	content_host.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	content_host.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	body.add_child(content_host)
+	content_host.add_child(content_scroll)
 	var stack := app._column(content_scroll) as VBoxContainer
 	stack.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	for id in KEYS:
-		var p := app._column(stack) as VBoxContainer
+		var p := app._column(content_host if id=="ai" else stack) as VBoxContainer
 		p.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		if id=="ai":
+			p.size_flags_vertical=Control.SIZE_EXPAND_FILL
+			p.hide()
 		pages[id]=p
 	for id in ["general","display","controls","advanced"]:
 		var b := app._button("",select_page.bind(id),"Settings"+id.capitalize()) as Button
@@ -105,8 +125,13 @@ func setup(owner: Control) -> void:
 	pages.controls.add_child(guide)
 	var wizard := app._button("",_launch_wizard,"SettingsStartWizard") as Button
 	wizard.custom_minimum_size.y=42
-	Shell.style_button(wizard,"primary")
-	pages.ai.add_child(wizard)
+	Shell.style_button(wizard,"plain")
+	wizard.icon=Shell.icon_texture("observe")
+	wizard.add_theme_constant_override("icon_max_width",22)
+	wizard.clip_text=true
+	wizard.alignment=HORIZONTAL_ALIGNMENT_LEFT
+	wizard.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	nav.add_child(wizard)
 	links.wizard=wizard
 	confirm_box=app._column(outer)
 	confirm_box.size_flags_vertical=Control.SIZE_EXPAND_FILL
@@ -145,33 +170,40 @@ func _caption(id: String) -> String:
 	}[id]
 
 func _relabel() -> void:
-	close_button.text=_tr("返回遊戲 ×","Back to game ×")
+	close_button.text=_tr("返回遊戲","Back to game")
+	close_button.icon=Shell.icon_texture("close")
+	close_button.add_theme_constant_override("icon_max_width",18)
 	for id in buttons:
 		buttons[id].text=_caption(id)
 		buttons[id].tooltip_text=_caption(id)
 	pages.controls.get_node("SettingsControlsGuide").text=_tr("視角與格線使用原有操作。保留地圖編輯與居民等即時工具於遊戲 HUD。","These are the original camera and grid controls. Map editing and residents remain in the game HUD.")
-	links.wizard.text=_tr("開始 AI 世界 · 六步嚮導","Start AI World · six-step setup")
+	links.wizard.text=_tr("六步 AI 嚮導","AI six-step setup")
+	links.wizard.tooltip_text=_tr("開始 AI 世界 · 六步嚮導","Start AI World · six-step setup")
 	cancel_action.text=_tr("取消操作","Cancel action")
 	confirm_button.text=_tr("確認並執行","Confirm action")
 
 func _resize() -> void:
 	if not is_instance_valid(panel): return
-	var wanted:=Vector2(minf(1060,size.x-28),minf(780,size.y-28))
+	var wanted:=Vector2(size.x-48,size.y-48)
 	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
 	_title_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
-	_title_scroll.custom_minimum_size.y=minf(160.0,maxf(80.0,size.y*0.24)) if extended else 0.0
+	subtitle.visible=not (page=="ai" and size.y<850 and extended)
+	_title_scroll.custom_minimum_size.y=(72.0 if page=="ai" and size.y<850 else minf(160.0,maxf(80.0,size.y*0.24))) if extended else 0.0
 	panel.size=wanted.max(Vector2(300,240))
 	panel.position=(size-panel.size)*0.5
-	_narrow=panel.size.x<760
+	_narrow=wanted.x<760
+	_header_icon.visible=not _narrow and size.y>=720
 	body.vertical=_narrow
 	nav.vertical=not _narrow
-	nav_scroll.custom_minimum_size.x=0 if _narrow else 180
+	nav_scroll.custom_minimum_size.x=0 if _narrow else (216 if panel.size.x>=1400 else 180)
 	nav_scroll.custom_minimum_size.y=64 if _narrow else 0
 	nav_scroll.size_flags_horizontal=Control.SIZE_EXPAND_FILL if _narrow else Control.SIZE_FILL
 	nav_scroll.size_flags_vertical=Control.SIZE_FILL if _narrow else Control.SIZE_EXPAND_FILL
 	for b in buttons.values():
-		b.custom_minimum_size.x=100 if _narrow else 154
+		b.custom_minimum_size.x=136 if _narrow else (190 if panel.size.x>=1400 else 154)
+		b.custom_minimum_size.y=42 if _narrow or size.y<850 else 50
 		b.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	links.wizard.custom_minimum_size.x=136 if _narrow else (190 if panel.size.x>=1400 else 154)
 	# Keep the rail reachable if the viewport is shorter than the full nav.
 	nav_scroll.queue_sort()
 	body.queue_sort()
@@ -183,13 +215,13 @@ func _settle_size() -> void:
 	await get_tree().process_frame
 	_resize_queued=false
 	if not is_instance_valid(panel): return
-	var wanted:=Vector2(minf(1060,size.x-28),minf(780,size.y-28)).max(Vector2(300,240))
+	var wanted:=Vector2(size.x-48,size.y-48).max(Vector2(300,240))
 	panel.size=wanted
 	panel.position=(size-panel.size)*0.5
 	panel.modulate.a=1.0
 
 func _borrow(node: Control, parent: Container) -> void:
-	_borrowed.append([node,node.get_parent(),node.get_index(),node.visible])
+	_borrowed.append([node,node.get_parent(),node.get_index(),node.visible,node.size_flags_vertical,node.size_flags_horizontal])
 	node.reparent(parent,false)
 	node.show()
 	_enlarge(node)
@@ -290,10 +322,14 @@ func open(id: String, restore_section: String) -> void:
 	for control in [app.camera_nav,app.camera_lens,_grid]:
 		if is_instance_valid(control): _borrow(control,pages.controls)
 	for id2 in ["world","ai","save","help"]:
-		var button: Control=app.more_buttons[id2]
+		var button: Button=app.more_buttons[id2]
+		_nav_original[id2]=[button.icon,button.expand_icon,button.icon_alignment,button.alignment,button.text,button.tooltip_text,button.has_theme_constant_override("icon_max_width"),button.get_theme_constant("icon_max_width")]
 		_borrow(button,nav)
 		buttons[id2]=button
 		_borrow(app.more_tabs[id2],pages[id2])
+	app.more_tabs.ai.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	app.ai_panel.set_workspace(true)
+	_relabel()
 	_borrow(app.campaign_panel.game_rules,pages.world)
 	for i in range(KEYS.size()): nav.move_child(buttons[KEYS[i]],i)
 	_suspend(app)
@@ -310,8 +346,17 @@ func select_page(id: String) -> void:
 	if confirm_box.visible: return
 	page=id
 	var group: String=id
+	if page!="ai": app.ai_panel._clear_credential()
 	for key in pages: pages[key].visible=key==group
-	for key in buttons: Shell.style_button(buttons[key],"selected" if key==id else "plain")
+	content_scroll.visible=id!="ai"
+	for key in buttons:
+		var button: Button=buttons[key]
+		button.icon=Shell.icon_texture(NAV_ICONS[key])
+		button.expand_icon=true
+		button.icon_alignment=HORIZONTAL_ALIGNMENT_LEFT
+		button.alignment=HORIZONTAL_ALIGNMENT_LEFT
+		button.add_theme_constant_override("icon_max_width",22)
+		_style_workspace_nav(button,key==id)
 	header.text=_tr("設定中心","Settings center")+" · "+_caption(id)
 	subtitle.text=_tr("變更僅影響對應設定；遊戲時間保持原狀。","Changes affect only their settings; simulation keeps its current run state.")
 	switching=true
@@ -335,6 +380,21 @@ func select_page(id: String) -> void:
 	buttons[id].grab_focus()
 	_resize()
 
+# A list item, not a boxed button. A gold edge remains a distinct shape
+# cue even without colour; focus keeps the existing contrasting outline.
+func _style_workspace_nav(button: Button, selected: bool) -> void:
+	Shell.style_button(button,"selected" if selected else "plain")
+	for state in ["normal","hover","pressed","hover_pressed","disabled"]:
+		var style: StyleBoxFlat=button.get_theme_stylebox(state).duplicate()
+		style.set_border_width_all(0)
+		style.border_width_left=4 if selected else 0
+		style.border_color=Shell.GOLD
+		style.bg_color=Color("#34372B") if selected else (Shell.CLEAR if state=="normal" else Shell.CONTROL)
+		style.set_corner_radius_all(4)
+		button.add_theme_stylebox_override(state,style)
+	for state in ["font_color","font_hover_color","font_pressed_color","font_hover_pressed_color","font_focus_color"]:
+		button.add_theme_color_override(state,Shell.GOLD if selected else Shell.INK)
+
 func _process(_delta: float) -> void:
 	var note: String=app._tr("遊戲已暫停。","Simulation paused.") if app.paused else app._tr("遊戲仍在執行；返回遊戲可控制時間。","Simulation is running; return to control time.")
 	if not app.message.is_empty(): note+=" · "+app.message
@@ -349,6 +409,19 @@ func close(restore_section := true) -> void:
 	app.ai_panel._clear_credential()
 	if had_key:
 		app.message=_tr("未儲存的金鑰草稿已清除；其餘連線欄位保留。","Unsaved key draft cleared; other connection fields retained.")
+	app.ai_panel.set_workspace(false)
+	for id in _nav_original:
+		var button: Button=buttons[id]
+		var original: Array=_nav_original[id]
+		button.icon=original[0]
+		button.expand_icon=original[1]
+		button.icon_alignment=original[2]
+		button.alignment=original[3]
+		button.text=original[4]
+		button.tooltip_text=original[5]
+		if original[6]: button.add_theme_constant_override("icon_max_width",original[7])
+		else: button.remove_theme_constant_override("icon_max_width")
+	_nav_original.clear()
 	for record in _sizing:
 		if is_instance_valid(record[0]): record[0].custom_minimum_size=record[1]
 	_sizing.clear()
@@ -366,6 +439,8 @@ func close(restore_section := true) -> void:
 			item[0].reparent(item[1],false)
 			item[1].move_child(item[0],mini(item[2],item[1].get_child_count()-1))
 			item[0].visible=item[3]
+			item[0].size_flags_vertical=item[4]
+			item[0].size_flags_horizontal=item[5]
 	_borrowed.clear()
 	for id in ["world","ai","save","help"]: buttons.erase(id)
 	hide()

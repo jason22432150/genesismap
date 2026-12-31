@@ -88,6 +88,9 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 rows=action("inventory")
                 ids=[x["id"] for x in rows]
                 assert len(ids)==len(set(ids)) and len(ids)>=210
+                for ident in ("AIWorkspaceConnection","AIWorkspaceAssignment","AIWorkspaceLearning","AIWorkspaceStatus",
+                              "ObservationTabJournal","ObservationTabChronicle","ObservationTabAI","ObservationAIClose","ObservationAITranscript"):
+                    assert next(x for x in rows if x["id"]==ident)["type"]=="button"
                 workspace = next(x for x in rows if x["id"]=="WorkspacePreset")
                 assert workspace["type"]=="choice" and workspace["available"]
                 edit("WorkspacePreset",1); edit("WorkspacePreset",0)
@@ -190,7 +193,7 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert action("save_slots")["debug_backup"]["exists"]
                 button("Step");assert decision(action("backup",action="restore"),"allow")["outcome"]["ok"]
                 assert action("state")["tick"]==0
-                button("MoreAI");edit("AIToggle",True);edit("AIProfileID","debug");edit("AIModel","offline-fixture")
+                button("MoreAI");edit("AIToggle",True);button("AIWorkspaceConnection");edit("AIProfileID","debug");edit("AIModel","offline-fixture")
                 action("set",False,id="AIEndpoint",value="https://user:secret@example.org/v1/chat/completions")
                 edit("AIEndpoint",f"http://127.0.0.1:{provider.server_port}/v1/chat/completions");edit("AIRequiresKey",False)
                 assert decision(button("AIProfileSave"),"allow")["status"]=="dispatched"
@@ -198,10 +201,13 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert any(p["id"]=="debug" and p["requests"]==0 for p in status["profiles"]),status
                 action("screenshot",False);edit("AIToggle",False);button("MoreWorld")
                 assert decision(button("TribalDemo"),"allow")["status"]=="dispatched"
-                button("MoreAI");edit("AIToggle",True);edit("AIActorType",0);edit("AIActor",0)
+                button("MoreAI");edit("AIToggle",True);button("AIWorkspaceAssignment");edit("AIActorType",0);edit("AIActor",0)
                 edit("AIAgentProfile",1);edit("AIPeriod",3600);edit("AIBudget",1)
                 assert decision(button("AIAssign"),"allow")["status"]=="dispatched"
                 assert any(x["external"] and x["attempt_budget"]==1 for x in action("diagnostics",kind="ai")["agents"])
+                button("AIWorkspaceStatus"); assert not action("get",id="AIActorType")["visible"]
+                button("AIWorkspaceLearning"); assert not action("get",id="AIEndpoint")["visible"]
+                button("AIWorkspaceAssignment"); assert action("get",id="AIActorType")["visible"]
                 for ident in ["AITrigger","Step","RunPause"]:
                     assert decision(button(ident),"decline")["status"]=="declined"
                 assert Mock.calls==0 and all(p["requests"]==0 for p in action("diagnostics",kind="ai")["profiles"])

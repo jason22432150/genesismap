@@ -100,6 +100,7 @@ var atlas: AtlasView # Dedicated tutorial view and its fixed practice tile layou
 var world_atlas: WorldAtlas
 var world_atmosphere: WorldAtmosphere
 var world_weather_status: Label
+var _workspace_clock_group: VBoxContainer
 var overview: MapOverview
 var tile_context: PopupMenu
 var spawn_species_menu: PopupMenu
@@ -124,7 +125,15 @@ var active_section := "observe"
 var hud_scroll: ScrollContainer
 var hud_top: HFlowContainer
 var hud_panel: PanelContainer
+var hud_left_group: HBoxContainer
+var hud_content_stack: VBoxContainer
+var workspace_kpis: Dictionary = {}
+var workspace_tribes: Label
+var workspace_tribe_card: PanelContainer
+var _workspace_ai_summary: Label
+var _workspace_ai_transcript: Button
 var hud_heading: HBoxContainer
+var _workspace_heading_icon: TextureRect
 var hud_title: Label
 var _map_toolbar_scroll: ScrollContainer
 var _fixed_toolbar_scroll: ScrollContainer
@@ -376,7 +385,7 @@ func _number(parent: Container, label: String, least: int, most: int, value: int
 
 func _make_layout() -> void:
 	var background := ColorRect.new()
-	background.color = Color("#131c17")
+	background.color = HudShell.BACK
 	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(background)
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -420,8 +429,18 @@ func _make_layout() -> void:
 	hud_panel.name = "LeftHud"
 	hud_panel.add_theme_stylebox_override("panel", HudShell.panel_style())
 	body.add_child(hud_panel)
-	var side_stack := _column(hud_panel)
+	hud_left_group=HBoxContainer.new()
+	hud_left_group.name="WorkspaceLeftGroup"
+	hud_left_group.add_theme_constant_override("separation",8)
+	hud_panel.add_child(hud_left_group)
+	var side_stack := _column(hud_left_group)
+	hud_content_stack=side_stack
+	side_stack.name="WorkspaceActivePane"
+	side_stack.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	side_stack.size_flags_vertical=Control.SIZE_EXPAND_FILL
 	hud_heading = _row(side_stack)
+	_workspace_heading_icon=_workspace_icon("stats",28)
+	hud_heading.add_child(_workspace_heading_icon)
 	hud_title = _label(_tr("控制面板", "Control panel"), 21)
 	hud_title.name = "HudHeading"
 	hud_title.theme_type_variation = "HudHeading"
@@ -452,7 +471,7 @@ func _make_layout() -> void:
 	# With large fonts on short windows, scroll rather than expanding the
 	# containing map geometry; retain all categories during welcome.
 	hud_navigation_host = ScrollContainer.new()
-	hud_navigation_host.name = "NavigationScroll"
+	hud_navigation_host.name = "WorkspaceNavigationRail"
 	hud_navigation_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	hud_navigation_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hud_navigation_host.size_flags_stretch_ratio = 1.0
@@ -616,8 +635,9 @@ func _make_layout() -> void:
 	status_label.custom_minimum_size.y = 34
 	readout.add_child(status_label)
 	chronicle_panel = ChroniclePanel.new()
-	observation_layout.add_child(chronicle_panel)
+	observation_layout.right_frame.add_child(chronicle_panel)
 	chronicle_panel.setup(self)
+	_setup_workspace_observation()
 	observation_layout.setup_workspace(body,hud_panel,chronicle_panel)
 	var workspace_config := ConfigFile.new()
 	workspace_config.load(_hud_path())
@@ -693,6 +713,7 @@ func _resize_hud() -> void:
 	if hud_navigation == null:
 		return
 	_sync_sidebar()
+	_sync_clock_host()
 	_restyle_hud_navigation(_hud_text_scale())
 
 func _restyle_hud_navigation(font_scale: float) -> void:
@@ -708,6 +729,7 @@ func _restyle_hud_navigation(font_scale: float) -> void:
 	if is_instance_valid(wizard_start_button): wizard_start_button.text = _tr("開始 AI 世界", "Start AI World")
 	if is_instance_valid(observation_layout):
 		observation_layout.localize(chinese)
+	_localize_workspace_ai()
 
 func _hud_path() -> String:
 	return HUD_PREFERENCES if hud_preferences_override.is_empty() else hud_preferences_override
@@ -896,6 +918,7 @@ func _apply_hud_fonts(font_scale: float) -> void:
 	_restyle_hud_navigation(font_scale)
 	_resize_label_tree(self, font_scale)
 	_sync_large_layout()
+	_sync_clock_host()
 	if is_instance_valid(settings_center):
 		settings_center.sync_typography(font_scale)
 		settings_center._resize()
@@ -964,11 +987,16 @@ func _build_fixed_toolbar() -> void:
 	# Language rebuild may replace labels and controls; return the old live
 	# toolbar before freeing it, then borrow the newly rebuilt originals.
 	if is_instance_valid(control_window) and control_window.detached: control_window.restore_toolbar()
+	if hud_top.is_ancestor_of(world_weather_status):
+		world_weather_status.reparent(hud_top.get_parent().get_parent(),false)
 	_clear_children(hud_top)
-	var title_group := _column(hud_top)
+	var brand_group := _row(hud_top)
+	brand_group.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	brand_group.add_child(_workspace_icon("brand",36))
+	var title_group := _column(brand_group)
 	title_group.add_theme_constant_override("separation", 0)
 	title_group.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var title := _fixed_hud_line(_label("GENESISMAP", 20))
+	var title := _fixed_hud_line(_label("GenesisMap", 25))
 	title.theme_type_variation = "HudHeading"
 	title_group.add_child(title)
 	world_title_label = _fixed_hud_line(_label("", 14, MINT))
@@ -989,11 +1017,19 @@ func _build_fixed_toolbar() -> void:
 	speed_select.tooltip_text = _tr("模擬速度", "Simulation speed")
 	speed_select.select(speed_index)
 	speed_select.item_selected.connect(_set_speed)
-	time_status_label = _fixed_hud_line(_label("", 14, MINT))
+	var time_group:=_column(hud_top)
+	_workspace_clock_group=time_group
+	time_group.name="WorkspaceWorldClock"
+	time_group.add_theme_constant_override("separation",0)
+	time_group.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	world_weather_status.reparent(time_group,false)
+	world_weather_status.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+	world_weather_status.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	time_status_label = _fixed_hud_line(_label("", 13, MUTED))
 	time_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	time_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	time_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hud_top.add_child(time_status_label)
+	time_group.add_child(time_status_label)
 	mode_select = _options(hud_top, ["觀察者", "地圖編輯", "上帝模式"] if chinese else ["Observer", "Map editor", "God mode"], "Mode")
 	mode_select.size_flags_horizontal = Control.SIZE_SHRINK_END
 	mode_select.custom_minimum_size = Vector2(116, 38)
@@ -1007,7 +1043,18 @@ func _build_fixed_toolbar() -> void:
 	workspace_preset.size_flags_horizontal=Control.SIZE_SHRINK_END
 	workspace_preset.custom_minimum_size.x=132
 	observation_layout.bind_selector(workspace_preset,chinese)
+	_sync_clock_host()
 	if is_instance_valid(control_window) and control_window.detached: control_window.borrow_toolbar()
+
+func _sync_clock_host() -> void:
+	if not is_instance_valid(_workspace_clock_group) or not is_instance_valid(world_weather_status) or not is_instance_valid(hud_top): return
+	# Keep the complete day/time/weather caption readable at all font sizes.
+	# A fixed breakpoint, never content or event values, selects the host.
+	var inline_clock:=get_window().size.x>=1600 and hud_font_size<=HUD_DEFAULT_FONT_SIZE and not hud_large_text
+	var home:Control=_workspace_clock_group if inline_clock else hud_top.get_parent().get_parent()
+	if world_weather_status.get_parent()!=home:
+		world_weather_status.reparent(home,false)
+		if inline_clock: home.move_child(world_weather_status,0)
 
 func _set_speed(next: int) -> void:
 	speed_index = clampi(next, 0, SPEEDS.size() - 1)
@@ -1143,6 +1190,158 @@ func _context_spawn(code: int) -> void:
 		return
 	_spawn_at(code, tile, false)
 
+func _workspace_icon(key: String, pixels: int) -> TextureRect:
+	var icon:=TextureRect.new()
+	icon.texture=HudShell.icon_texture(key)
+	icon.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size=Vector2(pixels,pixels)
+	icon.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	return icon
+
+func _build_workspace_stats(parent: VBoxContainer) -> void:
+	workspace_kpis.clear()
+	var cards:=_row(parent)
+	cards.add_theme_constant_override("separation",8)
+	for key in ["population","tribes","food"]:
+		var card:=PanelContainer.new()
+		card.name="WorkspaceStat"+key.capitalize()
+		card.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		var style:=HudShell.panel_style("card")
+		style.content_margin_left=6
+		style.content_margin_right=6
+		style.content_margin_top=13
+		style.content_margin_bottom=13
+		style.set_border_width_all(0)
+		card.add_theme_stylebox_override("panel",style)
+		cards.add_child(card)
+		var contents:=_column(card)
+		var label_row:=HBoxContainer.new()
+		label_row.alignment=BoxContainer.ALIGNMENT_CENTER
+		label_row.add_theme_constant_override("separation",3)
+		contents.add_child(label_row)
+		var stat_icon:=_workspace_icon({"population":"residents","tribes":"tribes","food":"grain"}[key],18)
+		label_row.add_child(stat_icon)
+		var caption:=_label({"population":_tr("人口","People"),"tribes":_tr("部落","Tribes"),"food":_tr("庫存糧","Food")}[key],13,MUTED)
+		caption.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		caption.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+		caption.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		label_row.add_child(caption)
+		var value:=_label("—",34,CREAM)
+		value.name={"population":"WorkspacePopulation","tribes":"WorkspaceTribes","food":"WorkspaceFood"}[key]
+		value.theme_type_variation="HudHeading"
+		value.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		value.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+		contents.add_child(value)
+		workspace_kpis[key]=value
+	var card:=PanelContainer.new()
+	card.name="WorkspaceTribeCard"
+	var style:=HudShell.panel_style("card")
+	style.set_border_width_all(0)
+	card.add_theme_stylebox_override("panel",style)
+	parent.add_child(card)
+	workspace_tribe_card=card
+	var body:=_column(card)
+	var tribe_header:=_row(body)
+	tribe_header.add_child(_workspace_icon("tribes",25))
+	var tribe_title:=_label(_tr("部落概況","Tribe overview"),19)
+	tribe_title.theme_type_variation="HudHeading"
+	tribe_header.add_child(tribe_title)
+	workspace_tribes=_panel_hint(body,"")
+	workspace_tribes.name="WorkspaceTribeSummary"
+
+
+func _refresh_workspace_stats() -> void:
+	if workspace_kpis.is_empty() or ui_snapshot.is_empty(): return
+	var tribes: Array=ui_snapshot.get("tribes",[])
+	var food:=0
+	var entries:=PackedStringArray()
+	for tribe: Dictionary in tribes:
+		var amount:=int(tribe.get("economy",{}).get("stock",{}).get("food",0))
+		food+=amount
+		if entries.size()<6:
+			var id:=int(tribe.get("id",0))
+			var name_text:=(_tr("西谷","West") if id==1 else _tr("東谷","East")) if ui_snapshot.get("valley") is Dictionary and id in [1,2] else _tr("部落 #%d","Tribe #%d") % id
+			entries.append(_tr("%s  ·  %d 人  ·  糧 %d","%s  ·  %d people  ·  food %d") % [name_text,int(tribe.get("members",0)),amount])
+	if tribes.size()>entries.size(): entries.append(_tr("另有 %d 部落","%d more tribes") % (tribes.size()-entries.size()))
+	if entries.is_empty(): entries.append(_tr("目前沒有部落。","No tribes yet."))
+	var values:Dictionary={"population":ui_snapshot.get("residents",[]).size(),"tribes":tribes.size(),"food":food}
+	for key in workspace_kpis:
+		var label:Label=workspace_kpis[key]
+		var next:=str(values[key])
+		if label.text!=next: label.text=next
+		label.tooltip_text=next
+	var text_value:="\n".join(entries)
+	if is_instance_valid(workspace_tribes) and workspace_tribes.text!=text_value: workspace_tribes.text=text_value
+
+
+func _setup_workspace_observation() -> void:
+	var ai_card:=PanelContainer.new()
+	ai_card.name="WorkspaceAIOverview"
+	ai_card.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	ai_card.add_theme_stylebox_override("panel",HudShell.panel_style())
+	var sc:=ScrollContainer.new()
+	sc.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	sc.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
+	sc.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	sc.follow_focus=true
+	ai_card.add_child(sc)
+	var column:=_column(sc)
+	column.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	var top:=_row(column)
+	var heading:=_label(_tr("AI 運行狀態","AI activity"),19,MINT)
+	heading.name="WorkspaceAIHeading"
+	heading.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	top.add_child(heading)
+	var close:=_button("×",func(): observation_layout.set_ai(false),"ObservationAIClose")
+	top.add_child(close)
+	_workspace_ai_summary=_panel_hint(column,"")
+	_workspace_ai_summary.name="WorkspaceAIStatus"
+	_workspace_ai_transcript=_button(_tr("開啟 AI 對話監控台","Open AI conversation monitor"),func(): ai_transcript_window.toggle(),"ObservationAITranscript")
+	column.add_child(_workspace_ai_transcript)
+	observation_layout.attach_ai(ai_card,_choose_observation_tab)
+
+
+func _localize_workspace_ai() -> void:
+	if not is_instance_valid(_workspace_ai_transcript): return
+	_workspace_ai_transcript.text=_tr("開啟 AI 對話監控台","Open AI conversation monitor")
+	var title:=observation_layout.ai_panel.find_child("WorkspaceAIHeading",true,false) as Label
+	if title!=null: title.text=_tr("AI 運行狀態","AI activity")
+
+
+func _refresh_workspace_ai(state: Dictionary) -> void:
+	if not is_instance_valid(_workspace_ai_summary): return
+	var external:=0
+	var busy:=0
+	var paused_count:=0
+	for agent:Dictionary in state.get("agents",[]):
+		if agent.get("external",false): external+=1
+		if agent.get("pending",false) or agent.get("in_flight",false): busy+=1
+		if agent.get("paused",false): paused_count+=1
+	var message_text:=_tr("唯讀 · 實際工作階段\n\n連線 %d\n外部代理 %d\n等候／執行中 %d\n暫停 %d\n有限請求 %d／%d","Read only · current session\n\nConnections %d\nExternal agents %d\nPending / running %d\nPaused %d\nLimited requests %d / %d") % [state.get("profiles",[]).size(),external,busy,paused_count,int(state.get("limited_attempts",0)),int(state.get("attempt_limit",100))]
+	if _workspace_ai_summary.text!=message_text: _workspace_ai_summary.text=message_text
+	if is_instance_valid(ai_transcript_window): _workspace_ai_transcript.disabled=not ai_transcript_window.can_open() and not ai_transcript_window.visible
+
+
+func _choose_observation_tab(key: String) -> void:
+	if tutorial_active or (is_instance_valid(control_window) and control_window.detached) or (is_instance_valid(settings_center) and settings_center.visible) or (is_instance_valid(ai_world_wizard) and ai_world_wizard.visible): return
+	match key:
+		"journal":
+			if not valley_journal.eligible(): return
+			observation_layout.set_ai(false)
+			chronicle_panel.hide()
+			if not valley_journal.visible: valley_journal.toggle()
+		"chronicle":
+			observation_layout.set_ai(false)
+			if not chronicle_panel.visible: chronicle_panel.toggle()
+		"ai":
+			# Preserve the native journal data and selection. No world decision.
+			observation_layout.set_ai(true)
+			chronicle_panel.hide()
+			_refresh_workspace_ai(_read_ai_status())
+	_sync_observation_layout()
+
+
 func _build_sidebar() -> void:
 	_clear_children(sidebar)
 	_build_fixed_toolbar()
@@ -1157,8 +1356,9 @@ func _build_sidebar() -> void:
 	hud_title.text = _tr("控制面板", "Control panel")
 	hud_title.tooltip_text=hud_title.text
 	var observe_pane: VBoxContainer = hud_sections.observe
-	_panel_heading(observe_pane, _tr("世界狀態", "World status"))
-	state_label = _label("", 15)
+	_build_workspace_stats(observe_pane)
+	state_label = _label("", 13, MUTED)
+	state_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	observe_pane.add_child(state_label)
 	_panel_hint(observe_pane, _tr("點地圖可查看地塊、物件或居民。", "Choose a map tile, object, or resident."))
 
@@ -1168,7 +1368,13 @@ func _build_sidebar() -> void:
 	god_panel.name = "GodActions"
 	species_select = _options(god_panel, SPECIES_ZH if chinese else SPECIES, "Species")
 	god_panel.add_child(_button(_tr("新增居民", "Spawn"), _spawn, "Spawn"))
-	resident_controls = _column(residents_pane)
+	var follow_card:=PanelContainer.new()
+	follow_card.name="WorkspaceFollowCard"
+	follow_card.add_theme_stylebox_override("panel",HudShell.panel_style("card"))
+	residents_pane.add_child(follow_card)
+	# The original resident controls remain the reparentable unit shared by
+	# observation and residents; use the card itself as the reparentable host.
+	resident_controls = _column(follow_card)
 	_panel_heading(resident_controls, _tr("居民追蹤", "Follow resident"))
 	resident_select = _options(resident_controls, [_tr("不追蹤", "No follow")], "Follow")
 	resident_select.allow_reselect = true # Select the same resident again to resume camera tracking.
@@ -1468,8 +1674,11 @@ func _show_hud_section(key: String) -> void:
 	for name: String in hud_sections:
 		hud_sections[name].visible = name == key
 	var resident_home: VBoxContainer = hud_sections.observe if key == "observe" else hud_sections.residents
-	if resident_controls.get_parent() != resident_home:
-		resident_controls.reparent(resident_home, false)
+	var follow_host:=resident_controls.get_parent()
+	if follow_host is PanelContainer and follow_host.name=="WorkspaceFollowCard":
+		if follow_host.get_parent()!=resident_home: follow_host.reparent(resident_home,false)
+	elif resident_controls.get_parent()!=resident_home:
+		resident_controls.reparent(resident_home,false)
 	var tribe_home: VBoxContainer = hud_sections.build if key == "build" else tribe_tabs.economy
 	if tribes_panel.get_parent() != tribe_home:
 		tribes_panel.reparent(tribe_home, false)
@@ -1494,7 +1703,24 @@ func _sync_sidebar() -> void:
 	var detached := is_instance_valid(control_window) and control_window.detached
 	var narrow := hud_collapsed and not tutorial_active and not welcome and not detached
 	hud_navigation.set_detached_layout(detached)
-	observation_layout.set_left_state(narrow,detached,290.0 if hud_large_text else 272.0,110.0 if hud_large_text or not chinese else 92.0)
+	var desktop_allocation:=not detached and get_window().size.x>=1050
+	var rail_mode:=not narrow and desktop_allocation and not tutorial_active and not welcome
+	var rail_width:=96.0 if not chinese or hud_large_text else 82.0
+	hud_navigation.set_rail_layout(rail_mode)
+	var nav_home: Control=hud_left_group if rail_mode else hud_content_stack
+	if hud_navigation_host.get_parent()!=nav_home:
+		hud_navigation_host.reparent(nav_home,false)
+		nav_home.move_child(hud_navigation_host,0 if rail_mode else welcome_host.get_index()+1)
+	hud_navigation_host.custom_minimum_size.x=rail_width if rail_mode else 0
+	hud_navigation_host.size_flags_horizontal=Control.SIZE_FILL if rail_mode else Control.SIZE_EXPAND_FILL
+	hud_navigation_host.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED if rail_mode else ScrollContainer.SCROLL_MODE_AUTO
+	var pane_min:=290.0 if hud_large_text else 272.0
+	observation_layout.set_left_state(narrow,detached,pane_min+rail_width if desktop_allocation else pane_min,110.0 if hud_large_text or not chinese else 92.0,desktop_allocation)
+	var section:=active_section if HudShell.NAV.has(active_section) else "observe"
+	hud_title.text=(_tr("世界觀察","World observation") if section=="observe" else str(HudShell.NAV[section][0 if chinese else 2])) if rail_mode else _tr("控制面板","Control panel")
+	hud_title.tooltip_text=hud_title.text
+	_workspace_heading_icon.visible=rail_mode
+	_workspace_heading_icon.texture=HudShell.icon_texture("stats" if section=="observe" else section)
 	hud_heading.visible = not narrow
 	hud_collapse.visible = not narrow and not tutorial_active and not welcome and not detached
 	hud_expand.visible = narrow
@@ -1542,7 +1768,7 @@ func _restore_sidebar(revision: int) -> void:
 func _on_valley_journal_enter() -> void:
 	# Only the actual new-valley transition chooses the initial rail layout.
 	# Polling, editing data and switching pages never alter it.
-	_set_hud_collapsed(true, false)
+	if get_window().size.x<1050: _set_hud_collapsed(true,false)
 	observation_layout.reset_fraction()
 
 func _sync_observation_layout() -> void:
@@ -1551,21 +1777,27 @@ func _sync_observation_layout() -> void:
 	journal_map_toggle.visible = valley_journal.eligible() and not tutorial_active
 	var detached := is_instance_valid(control_window) and control_window.detached
 	journal_map_toggle.disabled = chapter_open and not detached
+	if tutorial_active: observation_layout.set_ai(false)
 	observation_layout.set_chronicle(chapter_open and not detached)
 	observation_layout.set_journal(valley_journal.visible and not chapter_open and not tutorial_active and not detached, valley_journal.wide if not detached else false)
+	observation_layout.set_journal_available(valley_journal.eligible() and not tutorial_active)
 	if detached: control_window.content_changed()
 
 func _toggle_chronicle() -> void:
 	if is_instance_valid(control_window) and control_window.detached:
 		control_window.select_page("chronicle")
 		control_window.grab_focus()
-	else: chronicle_panel.toggle()
+	else:
+		if observation_layout.ai_open: _choose_observation_tab("chronicle")
+		else: chronicle_panel.toggle()
 
 func _toggle_journal() -> void:
 	if is_instance_valid(control_window) and control_window.detached:
 		control_window.select_page("journal")
 		control_window.grab_focus()
-	else: valley_journal.toggle()
+	else:
+		if observation_layout.ai_open: _choose_observation_tab("journal")
+		else: valley_journal.toggle()
 
 func _sync_control_window_toggle() -> void:
 	if not is_instance_valid(control_window_toggle) or not is_instance_valid(control_window): return
@@ -2169,6 +2401,7 @@ func _poll_ai_status(refresh_panel := true) -> void:
 	if not is_instance_valid(world_atlas) or not is_instance_valid(world):
 		return
 	var state := _read_ai_status()
+	_refresh_workspace_ai(state)
 	if is_instance_valid(ai_transcript_window):
 		ai_transcript_window.sync_modal()
 		if ai_transcript_window.visible: ai_transcript_window.refresh()
@@ -2223,6 +2456,7 @@ func _refresh() -> void:
 		if native_wildlife is Dictionary:
 			wildlife = native_wildlife
 	var ai_state := _read_ai_status()
+	_refresh_workspace_ai(ai_state)
 	if is_instance_valid(ai_transcript_window) and ai_transcript_window.visible: ai_transcript_window.refresh()
 	if is_instance_valid(control_window):
 		control_window.update_status(ai_state)
@@ -2281,6 +2515,7 @@ func _update_camera_readout() -> void:
 		var camera_tile := Vector2i(world_atlas.center.round())
 		region_label.text = _tr("3D 地圖 · %d × %d · 中心 %d,%d", "3D WORLD · %d × %d · CENTER %d,%d") % [
 			dimensions.x, dimensions.y, camera_tile.x, camera_tile.y]
+	region_label.tooltip_text=region_label.text
 	_sync_world_atmosphere(dimensions)
 
 func _sync_world_atmosphere(dimensions: Vector2i) -> void:
@@ -2321,7 +2556,8 @@ func _sync_world_atmosphere(dimensions: Vector2i) -> void:
 
 func _update_readout() -> void:
 	_update_camera_readout()
-	state_label.text = _tr("模擬步數 %s　／　居民 %d", "Tick %s  /  Residents %d") % [ui_snapshot.tick, ui_snapshot.residents.size()]
+	state_label.text = _tr("模擬步數 %s", "Tick %s") % ui_snapshot.tick
+	_refresh_workspace_stats()
 	_update_time_title()
 	if activate_ecology_button != null:
 		activate_ecology_button.visible = not tutorial_active and not bool(ui_snapshot.get("ecology_enabled", false))

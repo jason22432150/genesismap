@@ -16,9 +16,11 @@ static func exercise(app: Control) -> String:
 	if not panel.settings_box.visible or not panel.credential.secret or panel._profile() != "local":
 		return "God controls, secret field, or default offline provider"
 	var unchanged: String = world.snapshot_json()
+	await UI._button(app, "AIWorkspaceAssignment")
 	await UI._button(app, "AIAssign")
 	if not panel.feedback.text.contains("assignment saved") or world.snapshot_json() != unchanged:
 		return "assigning local tribe AI touched the game save or failed"
+	await UI._button(app, "AIWorkspaceAssignment")
 	await UI._button(app, "AITrigger")
 	if not panel.feedback.text.contains("Decision requested"):
 		return "local tribe trigger failed"
@@ -34,9 +36,11 @@ static func exercise(app: Control) -> String:
 		return "public local decision status absent"
 	panel.actor_type.select(1)
 	panel.actor_type.item_selected.emit(1)
+	await UI._button(app, "AIWorkspaceAssignment")
 	await UI._button(app, "AIAssign")
 	if not panel.feedback.text.contains("assignment saved"):
 		return "failed to configure important resident"
+	await UI._button(app, "AIWorkspaceAssignment")
 	await UI._button(app, "AITrigger")
 	await UI._button(app, "Step")
 	state = JSON.parse_string(world.ai_status_json())
@@ -46,6 +50,7 @@ static func exercise(app: Control) -> String:
 			done = true
 	if not done:
 		return "resident local decision report missing"
+	await UI._button(app, "AIWorkspaceConnection")
 	panel.credential.text = "discarded-form-test"
 	await UI._mode(app, 0)
 	if panel.settings_box.visible or not panel.credential.text.is_empty() or not panel.status.text.contains("Offline rules"):

@@ -58,7 +58,7 @@ func _run() -> void:
 	var selector := app.find_child("WorkspacePreset",true,false) as OptionButton
 	var right := app.find_child("ObservationDivider",true,false) as Control
 	check(left != null and selector != null and right != null, "missing dual splitters or workspace presets")
-	check(app.hud_panel.size.x >= 370, "left pane did not widen")
+	check(app.hud_panel.size.x >= 450, "left pane did not widen")
 	check(app.chronicle_panel.size.x >= 500, "Chronicle pane did not widen")
 	if left != null and selector != null and right != null and right.visible:
 		app.world_atlas.focus_tile(Vector2i(28,22),true,22.0)
@@ -99,7 +99,7 @@ func _run() -> void:
 		selector.select(0)
 		selector.item_selected.emit(0)
 		await settle()
-		check(absf(app.hud_panel.size.x-380)<5 and absf(app.chronicle_panel.size.x-520)<5,"balanced preset widths")
+		check(absf(app.hud_panel.size.x-460)<5 and absf(app.chronicle_panel.size.x-520)<5,"balanced preset widths")
 		var stable: Array=[app.hud_panel.get_global_rect(),app.map_stage.get_global_rect(),app.chronicle_panel.get_global_rect()]
 		for tab in ["history","people","nations","battle","wildlife","setup"]:
 			app.chronicle_panel.show_tab(tab)

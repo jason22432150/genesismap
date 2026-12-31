@@ -42,8 +42,9 @@ func _run() -> void:
 				await settle()
 				for page in center.KEYS:
 					center.select_page(page)
-					if page=="ai" and not app.ai_panel.config_toggle.button_pressed:
-						app.ai_panel.config_toggle.button_pressed=true
+					if page=="ai":
+						if not app.ai_panel.config_toggle.button_pressed: app.ai_panel.config_toggle.button_pressed=true
+						app.ai_panel.select_workspace_page("assignment")
 					await settle()
 					check(center.pages[page].is_visible_in_tree(), "settings page missing: "+page)
 					var count := measured

@@ -92,3 +92,8 @@ python3 tools/run_client.py --fetch-engine --smoke
 - macOS 真實 M2 Max OpenGL 1920×1080 新主頁、AI 連線與嚮導錯誤畫面取得，native probe 成功；既有 10 項布局/字體/手札/控制窗/欄位驗收全通過，最後兩項純視覺微調另跑 layout、settings center、workspace、設計系統及原生畫面確認。
 - Godot 標準 smoke 首段 69 個成功標記，至學習 UI 斷言失敗；在原始 HEAD acd42aa 對照副本重現。原因是 T40 將原本未登錄的學習控件明確標為 human_only，但 T32 舊測試只認 ID 不存在。斷言修正為六個 ID 皆 human_only 且實際 get/set/invoke 均拒絕，不更改權限實作、不降低標準；GREEN。從失敗步驟用最新原始碼逐項續跑至結尾，15 個 GENESIS 標記＋LEARNING_UI_PASS，合計 85 個成功標記；這是分段完整覆蓋而非全套同一程序一次 exit 0。
 - MCP E2E 237 個登錄、Python 5/5、Rust 262/0/7 ignored、fmt、Clippy、bridge build 均通過；獨立審查原始問題修正後 GO，最終增量複審 GO。跨平台 CI 未觸發。實際畫面使用者指出整体觀感仍近舊版，視覺驗收尚未滿足，下一次改動應另做整頁設計核准。
+
+### P07-T42-R01 整頁工作區與設定中心
+- 新增 workspace_redesign、settings_workspace（繁中及英文）、observation_timeline 原生檢查，皆進標準 smoke；保留原分隔線、AI 控制、模態、設定原始欄位與手札可讀性等斷言。
+- 標準檢查分段執行：前段 63 成功標記，首次在完整天氣 caption 失敗後以固定斷點還原獨立行；修正後天氣 integration 1 成功；後段 25 成功、exit 0。新增密度修正後的原手札測試及 3 組 288 列測試均 exit 0；原布局穩定、最大字、歡迎、三欄及主場景均另行通過。設定最終底部狀態欄更新後九組 probe 與 MCP 重跑通過；原生 Metal 相容渲染工作區、雙窗、設定通過。Rust 262/0/7 ignored、fmt、Clippy、Python 5/5。不可將分段本機驗證記為遠端 CI。
+- 最終實際 1920×1080 frame 核對：workspace SHA-256 f870ad0c654d0823797fb18fd59a124d90bfa93cfe829eb540382216d6552eab；settings SHA-256 72fffcf5d4e9ac7ada69594bc11737f470f66c443f1781fd269faf8a26a6c05b。此為隔離測試世界、合成未連線設定，無真實模型呼叫。

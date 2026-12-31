@@ -60,11 +60,38 @@ var _learning_limit: OptionButton
 var _learning_limit_apply: Button
 var _learning_actual_limit := -1
 var _learning_commitment := -1
+const WORKSPACE_PAGES := ["connection","assignment","learning","status"]
+var workspace_page := "connection"
+var workspace_active := false
+var _workspace_title: Label
+var _connection_group: VBoxContainer
+var _connection_cards: BoxContainer
+var _identity_card: PanelContainer
+var _options_card: PanelContainer
+var _identity_fields: VBoxContainer
+var _connection_options: VBoxContainer
+var _profile_actions: HFlowContainer
+var _profile_action_buttons: Array[Button] = []
+var _agent_group: VBoxContainer
+var _workspace_tabs: HFlowContainer
+var _workspace_buttons: Dictionary = {}
+var _workspace_scroll: ScrollContainer
+var _workspace_stack: VBoxContainer
+var _workspace_actions: ScrollContainer
+var _workspace_empty: Label
+var _workspace_resize_queued := false
+var _learning_available := false
+var _legacy_vertical_flag := Control.SIZE_FILL
+var _legacy_config_caption := ""
+var _workspace_wrapped_buttons: Array = []
+var _workspace_roomy_state := -1
+var _workspace_card_headings: Array = []
 
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
-	add_child(app._label(app._tr("模型與 AI", "Models and AI"), 16, app.MINT))
+	_workspace_title = app._label(app._tr("模型與 AI", "Models and AI"), 16, app.MINT)
+	add_child(_workspace_title)
 	status = app._label("", 13, app.MUTED)
 	status.name = "AIReports"
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -81,35 +108,52 @@ func setup(owner_app: Control) -> void:
 	settings_box = VBoxContainer.new()
 	settings_box.name = "AISettings"
 	add_child(settings_box)
-	settings_box.add_child(app._label(app._tr("連線設定", "Provider profile"), 14, app.MINT))
+	_connection_group=app._column(settings_box)
+	_connection_cards=BoxContainer.new()
+	_connection_cards.name="AIWorkspaceCards"
+	_connection_cards.vertical=true
+	_connection_cards.add_theme_constant_override("separation",12)
+	_connection_group.add_child(_connection_cards)
+	_identity_card=PanelContainer.new()
+	_options_card=PanelContainer.new()
+	for card in [_identity_card,_options_card]:
+		card.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		card.add_theme_stylebox_override("panel",StyleBoxEmpty.new())
+		_connection_cards.add_child(card)
+	_identity_fields=app._column(_identity_card)
+	_connection_options=app._column(_options_card)
+	_identity_fields.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_connection_options.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_card_heading(_identity_fields,"resource",app._tr("新增或修改連線","Add or edit connection"),app._tr("連線設定","Provider profile"))
+	_card_heading(_connection_options,"settings",app._tr("連線選項","Connection options"),app._tr("授權與相容模式","Authorization and compatibility"))
 	preset_hint = app._label(LocalAIPreset.hint(app, app.local_ai_preset), 12, app.MUTED)
 	preset_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	preset_hint.visible = not preset_hint.text.is_empty()
-	settings_box.add_child(preset_hint)
-	profile_id = _field("AIProfileID", app._tr("連線 ID（英數、.、_、-）", "Profile ID (letters, digits, ., _, -)"), 32)
-	endpoint = _field("AIEndpoint", app._tr("完整 /v1/chat/completions URL", "Full /v1/chat/completions URL"), 512)
+	_identity_fields.add_child(preset_hint)
+	profile_id = _field(_identity_fields, "AIProfileID", app._tr("連線 ID（英數、.、_、-）", "Profile ID (letters, digits, ., _, -)"), 32)
+	endpoint = _field(_identity_fields, "AIEndpoint", app._tr("完整 /v1/chat/completions URL", "Full /v1/chat/completions URL"), 512)
 	endpoint.tooltip_text = app._tr("請輸入完整的 Chat Completions 網址。預設使用 HTTPS；本機迴環與明確啟用的 Tailscale HTTP 另有規則。",
 		"Enter the full Chat Completions URL. Use HTTPS by default; loopback and explicitly enabled Tailscale HTTP have separate rules.")
-	model = _field("AIModel", app._tr("模型名稱", "Model name"), 128)
+	model = _field(_identity_fields, "AIModel", app._tr("模型名稱", "Model name"), 128)
 	requires_key = CheckButton.new()
 	requires_key.name = "AIRequiresKey"
 	requires_key.text = app._tr("此連線需要 API Key", "This provider requires an API key")
 	requires_key.button_pressed = true
-	settings_box.add_child(requires_key)
+	_connection_options.add_child(requires_key)
 	tailnet_http = CheckButton.new()
 	tailnet_http.name = "AITailnetHttp"
 	tailnet_http.text = app._tr("允許 Tailscale HTTP（此連線）", "Allow Tailscale HTTP for this profile")
 	tailnet_http.toggled.connect(_toggle_tailnet)
-	settings_box.add_child(tailnet_http)
+	_connection_options.add_child(tailnet_http)
 	tailnet_warning = app._label("", 12, app.MUTED)
 	tailnet_warning.name = "AITailnetWarning"
 	tailnet_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(tailnet_warning)
+	_connection_options.add_child(tailnet_warning)
 	llama_cpp_compatibility = CheckButton.new()
 	llama_cpp_compatibility.name = "AILlamaCppCompatibility"
 	llama_cpp_compatibility.text = app._tr("llama.cpp 相容模式", "llama.cpp compatibility mode")
 	llama_cpp_compatibility.toggled.connect(_toggle_llama_cpp)
-	settings_box.add_child(llama_cpp_compatibility)
+	_connection_options.add_child(llama_cpp_compatibility)
 	var llama_hint: String = app._tr(
 		"僅套用這條連線、本次有效，不寫入設定或存檔。推理模型若逾時或輸出截斷，預設改用遊戲規則（可另選暫停代理）。",
 		"Only for this connection and session. Not written to settings or saves. If a reasoning model times out or truncates its output, the default is to use game rules; you can choose to pause the agent instead.")
@@ -117,68 +161,79 @@ func setup(owner_app: Control) -> void:
 	llama_cpp_help = app._label(llama_hint, 12, app.MUTED)
 	llama_cpp_help.name = "AILlamaCppCompatibilityHelp"
 	llama_cpp_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(llama_cpp_help)
+	_connection_options.add_child(llama_cpp_help)
 	unlimited_local = CheckButton.new()
 	unlimited_local.name = "AIUnlimitedLocal"
 	unlimited_local.text = app._tr("自架 llama.cpp：不限次數", "Self-hosted llama.cpp: unlimited attempts")
 	unlimited_local.tooltip_text = BudgetDisplay.consent(app)
 	unlimited_local.toggled.connect(_toggle_unlimited)
-	settings_box.add_child(unlimited_local)
+	_connection_options.add_child(unlimited_local)
 	var unlimited_help: Label = app._label(BudgetDisplay.consent(app), 12, app.MUTED)
 	unlimited_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(unlimited_help)
+	_connection_options.add_child(unlimited_help)
 	requires_key.toggled.connect(func(_enabled: bool):
 		_reset_unlimited()
 		_refresh_unlimited())
 	for field: LineEdit in [profile_id, endpoint, model]:
 		field.text_changed.connect(_profile_draft_changed)
-	settings_box.add_child(app._button(app._tr("儲存連線（僅本次工作階段）", "Save profile for this session"), _save_profile, "AIProfileSave"))
-	settings_box.add_child(app._button(app._tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save_profile(true), "AIProfileRemember"))
-	settings_box.add_child(app._button(app._tr("忘記此連線 ID（下次不載入）", "Forget this connection ID for next launch"), _forget_profile, "AIProfileForget"))
+	_profile_actions=HFlowContainer.new()
+	_profile_actions.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_profile_actions.add_theme_constant_override("h_separation",8)
+	_profile_actions.add_theme_constant_override("v_separation",6)
+	_connection_group.add_child(_profile_actions)
+	_profile_action_buttons=[
+		app._button(app._tr("儲存連線（僅本次工作階段）", "Save profile for this session"), _save_profile, "AIProfileSave"),
+		app._button(app._tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save_profile(true), "AIProfileRemember"),
+		app._button(app._tr("忘記此連線 ID（下次不載入）", "Forget this connection ID for next launch"), _forget_profile, "AIProfileForget")]
+	for button in _profile_action_buttons:
+		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		button.tooltip_text=button.text
+		_profile_actions.add_child(button)
 	var remember_note: Label = app._label(app._tr("記住後重開遊戲，進入上帝模式即可選擇；不限次數仍須每次確認。", "Remembered connections return in God mode after restart; unlimited attempts still require fresh consent."), 12, app.MUTED)
 	remember_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(remember_note)
+	_connection_group.add_child(remember_note)
 	profile_feedback = app._label("", 13, app.MUTED)
 	profile_feedback.name = "AIProfileFeedback"
 	profile_feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(profile_feedback)
-	credential = _field("AICredential", app._tr("API Key（只輸入，不會顯示）", "API key (write-only)"), 1024)
+	_connection_group.add_child(profile_feedback)
+	credential = _field(_connection_options, "AICredential", app._tr("API Key（只輸入，不會顯示）", "API key (write-only)"), 1024)
 	credential.secret = true
 	credential.context_menu_enabled = false
 	credential.text_submitted.connect(func(_value: String) -> void: _store_key())
 	var vault := VBoxContainer.new()
-	settings_box.add_child(vault)
+	_connection_options.add_child(vault)
 	key_save = app._button(app._tr("存入系統憑證", "Store in system keychain"), _store_key, "AIKeySave")
 	key_remove = app._button(app._tr("移除金鑰", "Remove key"), _remove_key, "AIKeyRemove")
 	vault.add_child(key_save)
 	vault.add_child(key_remove)
 	profile_status = app._label("", 12, app.MUTED)
 	profile_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(profile_status)
-	settings_box.add_child(HSeparator.new())
-	settings_box.add_child(app._label(app._tr("代理配置與限制", "Agent and limits"), 14, app.MINT))
-	actor_type = app._options(settings_box, ["部落", "重要居民"] if app.chinese else ["Tribe", "Important resident"], "AIActorType")
+	_connection_group.add_child(profile_status)
+	_agent_group=app._column(settings_box)
+	_agent_group.add_child(HSeparator.new())
+	_agent_group.add_child(app._label(app._tr("代理配置與限制", "Agent and limits"), 16, app.MINT))
+	actor_type = app._options(_agent_group, ["部落", "重要居民"] if app.chinese else ["Tribe", "Important resident"], "AIActorType")
 	actor_type.item_selected.connect(func(_kind: int) -> void:
 		restore_actor_id = 0
 		actor_ids.clear()
 		actors.clear()
 		_refresh_actors())
-	actors = app._options(settings_box, [], "AIActor")
+	actors = app._options(_agent_group, [], "AIActor")
 	actors.item_selected.connect(func(_index: int) -> void: _refresh_actions())
-	profiles = app._options(settings_box, [app._tr("傳統 AI（離線）", "Traditional AI (offline)")], "AIAgentProfile")
+	profiles = app._options(_agent_group, [app._tr("傳統 AI（離線）", "Traditional AI (offline)")], "AIAgentProfile")
 	var limits := _row()
 	period = app._number(limits, app._tr("間隔 Tick", "Ticks"), 10, 3600, 30, "AIPeriod")
 	budget = app._number(limits, app._tr("請求上限", "Requests"), 1, 100, 6, "AIBudget")
 	var note: Label = app._label(app._tr("有限模式：每位代理依上方設定、每連線 40 次、工作階段有限請求共 100 次。已確認的自架不限連線不受次數上限影響；離線不發送請求。", "Limited mode: per-agent budget above, 40 per profile, 100 limited attempts per session. Explicitly confirmed self-hosted unlimited connections are exempt from attempt caps. Offline sends no requests."), 12, app.MUTED)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(note)
+	_agent_group.add_child(note)
 	pause_on_failure = CheckButton.new()
 	pause_on_failure.name = "AIPauseOnFailure"
 	pause_on_failure.text = app._tr("失敗時暫停此模型代理", "Pause this model agent on failure")
 	pause_on_failure.tooltip_text = app._tr("未勾選時回到傳統規則；不會停止世界模擬。", "Unchecked: fall back to traditional rules. This does not pause the world.")
-	settings_box.add_child(pause_on_failure)
+	_agent_group.add_child(pause_on_failure)
 	var apply := VBoxContainer.new()
-	settings_box.add_child(apply)
+	_agent_group.add_child(apply)
 	configure_button = app._button(app._tr("套用配置", "Apply assignment"), _assign, "AIAssign")
 	trigger_button = app._button(app._tr("手動觸發", "Trigger decision"), _trigger, "AITrigger")
 	apply.add_child(configure_button)
@@ -186,10 +241,280 @@ func setup(owner_app: Control) -> void:
 	feedback = app._label("", 13, app.MUTED)
 	feedback.name = "AIFeedback"
 	feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(feedback)
+	_agent_group.add_child(feedback)
 	_setup_learning()
+	_setup_workspace()
 	_show_config(false)
 	_refresh_actions()
+
+# The settings workspace borrows the same live groups and never creates a
+# connection, credential, provider request, assignment or learning grant.
+func _card_heading(parent: VBoxContainer, icon_key: String, caption: String, legacy: String) -> void:
+	var row:=HBoxContainer.new()
+	row.add_theme_constant_override("separation",8)
+	parent.add_child(row)
+	var icon:=TextureRect.new()
+	icon.texture=Shell.icon_texture(icon_key)
+	icon.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size=Vector2(25,25)
+	icon.size_flags_vertical=Control.SIZE_SHRINK_CENTER
+	row.add_child(icon)
+	var title: Label=app._label(legacy,16,app.MINT)
+	icon.hide()
+	title.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	title.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	row.add_child(title)
+	_workspace_card_headings.append([icon,title,caption,legacy])
+
+func _set_card_headings(enabled: bool) -> void:
+	for item in _workspace_card_headings:
+		item[0].visible=enabled
+		var title: Label=item[1]
+		title.text=item[2] if enabled else item[3]
+		title.set_meta("hud_base_font_size",20 if enabled else 16)
+		title.add_theme_font_size_override("font_size",app._hud_font_pixels(20 if enabled else 16,app._hud_text_scale()))
+		title.add_theme_color_override("font_color",Shell.INK if enabled else app.MINT)
+		if enabled: title.add_theme_font_override("font",Shell._font(true))
+		else: title.remove_theme_font_override("font")
+
+func _setup_workspace() -> void:
+	_workspace_tabs=HFlowContainer.new()
+	_workspace_tabs.name="AIWorkspaceTabs"
+	_workspace_tabs.add_theme_constant_override("h_separation",8)
+	_workspace_tabs.add_theme_constant_override("v_separation",4)
+	add_child(_workspace_tabs)
+	var captions: Array=[app._tr("連線設定","Connections"),app._tr("代理分配","Agents"),app._tr("學習設定","Learning"),app._tr("運行狀態","Status")]
+	for i in range(WORKSPACE_PAGES.size()):
+		var page_id: String=WORKSPACE_PAGES[i]
+		var button: Button=app._button(captions[i],select_workspace_page.bind(page_id),"AIWorkspace"+page_id.capitalize())
+		button.clip_text=true
+		button.tooltip_text=captions[i]
+		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		button.custom_minimum_size.x=120
+		_workspace_tabs.add_child(button)
+		_workspace_buttons[page_id]=button
+	_workspace_scroll=ScrollContainer.new()
+	_workspace_scroll.name="AIWorkspaceScroll"
+	_workspace_scroll.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_workspace_scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	_workspace_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	_workspace_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	_workspace_scroll.follow_focus=true
+	add_child(_workspace_scroll)
+	_workspace_stack=app._column(_workspace_scroll)
+	_workspace_stack.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_workspace_empty=app._panel_hint(_workspace_stack,"")
+	_workspace_actions=ScrollContainer.new()
+	_workspace_actions.name="AIWorkspaceActions"
+	_workspace_actions.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_workspace_actions.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
+	_workspace_actions.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	_workspace_actions.follow_focus=true
+	add_child(_workspace_actions)
+	_workspace_tabs.hide()
+	_workspace_scroll.hide()
+	_workspace_actions.hide()
+	resized.connect(_queue_workspace_resize)
+	_workspace_scroll.resized.connect(_queue_workspace_resize)
+	theme_changed.connect(_queue_workspace_resize)
+
+func set_workspace(enabled: bool) -> void:
+	if workspace_active==enabled: return
+	workspace_active=enabled
+	_set_card_headings(enabled)
+	_workspace_roomy_state=-1
+	if enabled:
+		_legacy_vertical_flag=size_flags_vertical
+		size_flags_vertical=Control.SIZE_EXPAND_FILL
+		_legacy_config_caption=config_toggle.text
+		config_toggle.tooltip_text=_legacy_config_caption
+		config_toggle.text=app._tr("啟用進階設定（上帝模式）","Enable advanced settings (God mode)")
+		config_toggle.clip_text=true
+		settings_box.reparent(_workspace_stack,false)
+		_learning_section.reparent(_workspace_stack,false)
+		_profile_actions.reparent(_workspace_actions,false)
+		profile_feedback.reparent(self,false)
+		move_child(profile_feedback,_workspace_actions.get_index()-1)
+		_workspace_title.hide()
+		_workspace_tabs.show()
+		_workspace_scroll.show()
+		for card in [_identity_card,_options_card]:
+			var style:=Shell.panel_style("card")
+			style.border_color=Shell.LINE
+			card.add_theme_stylebox_override("panel",style)
+		_profile_actions.move_child(_profile_action_buttons[2],0)
+		_profile_actions.move_child(_profile_action_buttons[0],2)
+		Shell.style_button(_profile_action_buttons[0],"primary")
+		Shell.style_button(_profile_action_buttons[1],"plain")
+		Shell.style_button(_profile_action_buttons[2],"danger")
+		var forget_style: StyleBoxFlat=_profile_action_buttons[2].get_theme_stylebox("normal").duplicate()
+		forget_style.border_color=Shell.FIELD_LINE
+		_profile_action_buttons[2].add_theme_stylebox_override("normal",forget_style)
+		for button: Button in [requires_key,tailnet_http,llama_cpp_compatibility,unlimited_local,key_save,key_remove,pause_on_failure,configure_button,trigger_button]:
+			_workspace_wrapped_buttons.append([button,button.autowrap_mode,button.text_overrun_behavior,button.clip_text])
+			button.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+			button.text_overrun_behavior=TextServer.OVERRUN_NO_TRIMMING
+		select_workspace_page("connection")
+	else:
+		_clear_credential()
+		if status.get_parent()!=self: status.reparent(self,false)
+		if scope.get_parent()!=self: scope.reparent(self,false)
+		settings_box.reparent(self,false)
+		_learning_section.reparent(self,false)
+		_profile_actions.reparent(_connection_group,false)
+		profile_feedback.reparent(_connection_group,false)
+		profile_feedback.max_lines_visible=-1
+		profile_feedback.text_overrun_behavior=TextServer.OVERRUN_NO_TRIMMING
+		profile_feedback.show()
+		_profile_actions.custom_minimum_size.x=0.0
+		_connection_group.move_child(_profile_actions,1)
+		move_child(status,1)
+		move_child(scope,2)
+		move_child(_learning_section,config_toggle.get_index())
+		move_child(settings_box,config_toggle.get_index()+1)
+		status.max_lines_visible=-1
+		status.custom_minimum_size.y=0
+		status.text_overrun_behavior=TextServer.OVERRUN_NO_TRIMMING
+		size_flags_vertical=_legacy_vertical_flag
+		config_toggle.text=_legacy_config_caption
+		config_toggle.tooltip_text=""
+		config_toggle.clip_text=false
+		for saved in _workspace_wrapped_buttons:
+			saved[0].autowrap_mode=saved[1]
+			saved[0].text_overrun_behavior=saved[2]
+			saved[0].clip_text=saved[3]
+		_workspace_wrapped_buttons.clear()
+		_workspace_title.show()
+		scope.show()
+		status.show()
+		_workspace_tabs.hide()
+		_workspace_scroll.hide()
+		_workspace_actions.hide()
+		_connection_cards.vertical=true
+		for card in [_identity_card,_options_card]: card.add_theme_stylebox_override("panel",StyleBoxEmpty.new())
+		_identity_fields.add_theme_constant_override("separation",6)
+		_connection_options.add_theme_constant_override("separation",6)
+		for label in [status,profile_feedback]: label.remove_theme_stylebox_override("normal")
+		for i in range(_profile_action_buttons.size()):
+			_profile_actions.move_child(_profile_action_buttons[i],i)
+			Shell.style_button(_profile_action_buttons[i],Shell.button_role(_profile_action_buttons[i].name))
+		for button in _profile_action_buttons:
+			button.clip_text=false
+			button.custom_minimum_size.x=0
+		_connection_group.show()
+		_agent_group.show()
+		_learning_section.visible=_learning_available
+		_show_config(config_toggle.button_pressed)
+
+func select_workspace_page(id: String) -> void:
+	if not workspace_active or not id in WORKSPACE_PAGES: return
+	if workspace_page=="connection" and id!="connection": _clear_credential()
+	workspace_page=id
+	for key in WORKSPACE_PAGES: _style_workspace_tab(_workspace_buttons[key],key==id)
+	# The existing real status stays visible as a compact two-line indicator
+	# outside the scroll; its own full detail is shown inside the Status page.
+	if id=="status":
+		if status.get_parent()!=_workspace_stack: status.reparent(_workspace_stack,false)
+		if scope.get_parent()!=_workspace_stack: scope.reparent(_workspace_stack,false)
+		status.max_lines_visible=-1
+		status.text_overrun_behavior=TextServer.OVERRUN_NO_TRIMMING
+		scope.show()
+	else:
+		if status.get_parent()!=self: status.reparent(self,false)
+		move_child(status,_workspace_scroll.get_index() if id=="connection" and status.get_index()<_workspace_scroll.get_index() else (_workspace_scroll.get_index()+1 if id=="connection" else _workspace_tabs.get_index()+1))
+		var scope_home: Control=_identity_fields if id=="connection" else (_agent_group if id=="assignment" else self)
+		if scope.get_parent()!=scope_home: scope.reparent(scope_home,false)
+		if id in ["connection","assignment"]:
+			scope_home.move_child(scope,1)
+			scope.show()
+		else: scope.hide()
+		status.max_lines_visible=2
+		status.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+	_workspace_scroll.scroll_horizontal=0
+	_workspace_scroll.scroll_vertical=0
+	_show_config(config_toggle.button_pressed)
+	_queue_workspace_resize()
+
+func _style_workspace_tab(button: Button, selected: bool) -> void:
+	Shell.style_button(button,"selected" if selected else "plain")
+	for state in ["normal","hover","pressed","hover_pressed","disabled"]:
+		var style: StyleBoxFlat=button.get_theme_stylebox(state).duplicate()
+		style.set_border_width_all(0)
+		style.border_width_bottom=4 if selected else 1
+		style.border_color=Shell.GOLD if selected else Shell.LINE
+		style.bg_color=Shell.CLEAR if state=="normal" else Shell.CONTROL
+		style.set_corner_radius_all(0)
+		button.add_theme_stylebox_override(state,style)
+	for state in ["font_color","font_hover_color","font_pressed_color","font_hover_pressed_color","font_focus_color"]:
+		button.add_theme_color_override(state,Shell.GOLD if selected else Shell.INK)
+
+func _sync_workspace_visibility(configured: bool) -> void:
+	if not workspace_active: return
+	_connection_group.visible=configured and workspace_page=="connection"
+	_agent_group.visible=configured and workspace_page=="assignment"
+	var show_actions:=configured and workspace_page=="connection"
+	if _workspace_actions.visible!=show_actions: _queue_workspace_resize()
+	_workspace_actions.visible=show_actions
+	profile_feedback.visible=show_actions and not profile_feedback.text.is_empty()
+	_learning_section.visible=_learning_available and workspace_page=="learning"
+	_workspace_empty.visible=(not configured and workspace_page in ["connection","assignment"]) or (workspace_page=="learning" and not _learning_available)
+	if workspace_page=="learning":
+		_workspace_empty.text=app._tr("目前世界沒有雙谷學習資料。啟用條件及策略狀態由原生引擎決定。","No Two-Valley learning data in the current world. Native eligibility and strategy status remain authoritative.")
+	else:
+		_workspace_empty.text=app._tr("切換上帝模式並啟用上方進階設定後才能操作。","Enter God mode and enable advanced settings above to edit.")
+
+func _queue_workspace_resize() -> void:
+	if not workspace_active or _workspace_resize_queued: return
+	_workspace_resize_queued=true
+	_resize_workspace.call_deferred()
+
+func _resize_workspace() -> void:
+	_workspace_resize_queued=false
+	if not workspace_active or not is_instance_valid(_workspace_scroll): return
+	var usable:=_workspace_scroll.size.x-32.0
+	var threshold:=920.0 if app.hud_font_size<=22 else 1200.0
+	_connection_cards.vertical=usable<threshold
+	var roomy: bool=not _connection_cards.vertical and get_window().size.y>=850
+	if _workspace_roomy_state!=int(roomy):
+		_workspace_roomy_state=int(roomy)
+		for group in [_identity_fields,_connection_options]:
+			group.add_theme_constant_override("separation",12 if roomy else 6)
+		for card in [_identity_card,_options_card]:
+			var style:=Shell.panel_style("card")
+			style.border_color=Shell.LINE
+			if roomy:
+				style.content_margin_left=22
+				style.content_margin_right=22
+				style.content_margin_top=20
+				style.content_margin_bottom=20
+			card.add_theme_stylebox_override("panel",style)
+		for label in [status,profile_feedback]:
+			if roomy:
+				var banner:=Shell.panel_style("status")
+				banner.bg_color=Color("#30372F")
+				label.add_theme_stylebox_override("normal",banner)
+			else: label.remove_theme_stylebox_override("normal")
+	var compact_text: bool=get_window().size.y<850 and app.hud_font_size>22
+	profile_feedback.max_lines_visible=1 if compact_text else 2
+	profile_feedback.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+	if workspace_page!="status":
+		status.max_lines_visible=1 if compact_text else 2
+	status.visible=not status.text.strip_edges().is_empty() and (workspace_page=="status" or not (compact_text and profile_feedback.is_visible_in_tree()))
+	status.tooltip_text=status.text
+	# Preserve at least one actual text line when the roomy banner has padding.
+	# The full native status is always available on its own page.
+	status.custom_minimum_size.y=ceilf(status.get_theme_font("font").get_height(status.get_theme_font_size("font_size")))+12.0 if roomy and workspace_page!="status" and status.visible else 0.0
+	var action_width:=0.0
+	for button in _profile_action_buttons:
+		button.clip_text=true
+		var width:=button.get_theme_font("font").get_string_size(button.text,HORIZONTAL_ALIGNMENT_LEFT,-1,button.get_theme_font_size("font_size")).x+24.0
+		button.custom_minimum_size.x=clampf(width,120.0,maxf(120.0,_workspace_actions.size.x-4.0))
+		action_width+=button.custom_minimum_size.x+8.0
+	# Keep all three real actions on one fixed row. At large fonts/small
+	# windows the dedicated horizontal rail reaches every button, rather than
+	# consuming three rows and squeezing the scrolling editor to zero.
+	_profile_actions.custom_minimum_size.x=maxf(0.0,action_width-8.0)
 
 # Native adaptation is separate from ordinary model budgeting and from MCP.
 func _setup_learning() -> void:
@@ -364,7 +689,9 @@ func _refresh_learning(state: Dictionary) -> void:
 		_learning_actual_limit = -1
 		_learning_feedback.text = ""
 	var show_learning: bool = app.ui_snapshot.get("valley") is Dictionary and not app.tutorial_active and learning is Dictionary
-	_learning_section.visible = show_learning
+	_learning_available=show_learning
+	_learning_section.visible = show_learning and (not workspace_active or workspace_page=="learning")
+	if workspace_active and workspace_page=="learning": _workspace_empty.visible=not show_learning
 	if not show_learning:
 		_learning_feedback.text = ""
 		_learning_actual_limit = -1
@@ -433,13 +760,13 @@ func _rollback_learning(id: int) -> void:
 
 func _row() -> HBoxContainer:
 	var result := HBoxContainer.new()
-	settings_box.add_child(result)
+	_agent_group.add_child(result)
 	return result
 
-func _field(id: String, label: String, limit: int) -> LineEdit:
+func _field(parent: Container,id: String, label: String, limit: int) -> LineEdit:
 	var caption: Label=app._label(label,14,Shell.SOFT)
 	caption.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-	settings_box.add_child(caption)
+	parent.add_child(caption)
 	var result := LineEdit.new()
 	result.name = id
 	result.tooltip_text=label
@@ -447,15 +774,17 @@ func _field(id: String, label: String, limit: int) -> LineEdit:
 	result.custom_minimum_size.y=Shell.CONTROL_HEIGHT
 	result.max_length = limit
 	result.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	settings_box.add_child(result)
+	parent.add_child(result)
 	return result
 
 func _is_god() -> bool:
 	return app.mode == app.Mode.GOD
 
 func _show_config(show_settings: bool) -> void:
-	settings_box.visible = show_settings and _is_god()
-	if not settings_box.visible:
+	var configured:=show_settings and _is_god()
+	settings_box.visible=configured
+	_sync_workspace_visibility(configured)
+	if not configured:
 		_clear_credential()
 		_reset_tailnet_draft()
 		_reset_llama_cpp_draft()
@@ -463,6 +792,7 @@ func _show_config(show_settings: bool) -> void:
 			profile_status.text = ""
 		if profile_feedback != null:
 			profile_feedback.text = ""
+			profile_feedback.tooltip_text=""
 			Shell.feedback_color(profile_feedback)
 	_refresh_tailnet_controls()
 	llama_cpp_compatibility.disabled = not _is_god()
@@ -497,7 +827,7 @@ func refresh(public_state: Variant = null) -> void:
 	var state: Variant = public_state if public_state is Dictionary else JSON.parse_string(app.world.ai_status_json())
 	if not state is Dictionary:
 		_refresh_learning({})
-		status.text = app._tr("暫無 AI 狀態。", "No AI status available.")
+		_set_reports_text(app._tr("暫無 AI 狀態。", "No AI status available."))
 		return
 	_render_reports(state.get("reports", []), state.get("profiles", []), state.get("agents", []), state)
 	_refresh_learning(state)
@@ -631,6 +961,10 @@ func _profile_draft_changed(_text: String) -> void:
 	_reset_llama_cpp_draft()
 	_clear_credential()
 	profile_feedback.text = ""
+	profile_feedback.tooltip_text=""
+	if workspace_active:
+		profile_feedback.hide()
+		_queue_workspace_resize()
 	Shell.feedback_color(profile_feedback)
 	_refresh_tailnet_controls()
 
@@ -707,6 +1041,10 @@ func _llama_cpp_error(code: String) -> String:
 
 func _profile_note(value: String, tone := "neutral") -> void:
 	profile_feedback.text = value
+	profile_feedback.tooltip_text=value
+	if workspace_active:
+		profile_feedback.visible=workspace_page=="connection" and config_toggle.button_pressed and _is_god() and not value.is_empty()
+		_queue_workspace_resize()
 	feedback.text = value
 	Shell.feedback_color(profile_feedback,tone)
 	Shell.feedback_color(feedback,tone)
@@ -881,7 +1219,12 @@ func _render_reports(reports: Array, connections: Array, agents: Array, state: D
 		rows.append(_report(report, kind, id))
 		if seen.size() >= MAX_REPORTS:
 			break
-	status.text = "\n".join(rows)
+	_set_reports_text("\n".join(rows))
+
+func _set_reports_text(value: String) -> void:
+	if status.text==value: return
+	status.text=value
+	if workspace_active: _queue_workspace_resize()
 
 func _report(report: Dictionary, kind: String, target: int) -> String:
 	var role: String = app._tr("部落", "Tribe") if kind == "tribe" else app._tr("居民", "Resident")

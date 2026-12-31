@@ -16,6 +16,9 @@ var _body: VBoxContainer
 var _top: HFlowContainer
 var _filters: HFlowContainer
 var _summary_layout_pending := false
+var _compact_rows := false
+var _row_frames: Array[PanelContainer]=[]
+var _event_cards: Array[PanelContainer]=[]
 var filter_key := "all"
 var following := true
 var wide := false
@@ -24,6 +27,8 @@ var expanded_round := -1
 var _history: Array = []
 var _row_buttons: Array[Button] = []
 var _row_details: Array[Label] = []
+var _row_seasons: Array[Label] = []
+var _row_badges: Array[Label] = []
 var _filter_buttons := {}
 var _title: Label
 var _dock: Button
@@ -60,7 +65,8 @@ func setup(owner: Control) -> void:
 	top.add_theme_constant_override("h_separation", 4)
 	top.add_theme_constant_override("v_separation", 3)
 	_top_host.add_child(top)
-	_title = app._label("", 20, Shell.GOLD)
+	_title = app._label("", 20, Shell.INK)
+	_title.theme_type_variation = "HudHeading"
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	top.add_child(_title)
@@ -114,15 +120,76 @@ func setup(owner: Control) -> void:
 	# registered, but never contain stale text or accept clicks.
 	for i in range(HISTORY_CAP):
 		var frame := PanelContainer.new()
-		var compact_row := Shell.panel_style("status")
-		compact_row.content_margin_top = 2
-		compact_row.content_margin_bottom = 2
+		var compact_row := StyleBoxFlat.new()
+		compact_row.bg_color = Color.TRANSPARENT
+		compact_row.content_margin_top = 1
+		compact_row.content_margin_bottom = 1
 		frame.add_theme_stylebox_override("panel", compact_row)
 		rows.add_child(frame)
-		var row: VBoxContainer = app._column(frame)
-		row.add_theme_constant_override("separation", 2)
+		_row_frames.append(frame)
+		var layout := HBoxContainer.new()
+		layout.add_theme_constant_override("separation", 4)
+		frame.add_child(layout)
+		var rail := HBoxContainer.new()
+		rail.name = "TimelineRail%d" % i
+		rail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		rail.add_theme_constant_override("separation", 0)
+		layout.add_child(rail)
+		var season: Label = app._label("", 13, Shell.INK)
+		season.theme_type_variation = "HudHeading"
+		season.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		season.name = "TimelineSeason%d" % i
+		season.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		rail.add_child(season)
+		_row_seasons.append(season)
+		var stem := Control.new()
+		stem.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		stem.custom_minimum_size = Vector2(13, 12)
+		stem.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		rail.add_child(stem)
+		stem.draw.connect(func():
+			var x := stem.size.x * 0.5
+			stem.draw_line(Vector2(x, 10), Vector2(x, stem.size.y), Shell.FIELD_LINE.darkened(0.3), 1.5)
+			stem.draw_circle(Vector2(x, 10), 4.0, Shell.GOLD))
+		stem.resized.connect(stem.queue_redraw)
+		var event_card := PanelContainer.new()
+		event_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var event_style := StyleBoxFlat.new()
+		event_style.bg_color = Shell.CARD
+		event_style.set_corner_radius_all(8)
+		event_style.content_margin_left = 4
+		event_style.content_margin_right = 2
+		event_style.content_margin_top = 2
+		event_style.content_margin_bottom = 2
+		event_card.add_theme_stylebox_override("panel", event_style)
+		layout.add_child(event_card)
+		_event_cards.append(event_card)
+		var event_body := HBoxContainer.new()
+		event_body.add_theme_constant_override("separation", 3)
+		event_card.add_child(event_body)
+		var row: VBoxContainer = app._column(event_body)
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 0)
+		var badge: Label = app._label("", 13, Shell.SOFT)
+		badge.name = "TimelineBadge%d" % i
+		badge.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		badge.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		badge.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+		event_body.add_child(badge)
+		event_body.move_child(badge, 0)
+		_row_badges.append(badge)
 		var entry := _button(row, "ValleyJournalRow%d" % i, _expand.bind(i))
 		entry.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		entry.add_theme_font_override("font", Shell._font(true))
+		# The card is the visual surface, not a second outlined button.
+		# Retain keyboard focus and the usual hover/press feedback.
+		for state_name in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+			var surface := entry.get_theme_stylebox(state_name).duplicate() as StyleBoxFlat
+			surface.set_border_width_all(0)
+			surface.set_corner_radius_all(5)
+			surface.bg_color = Color.TRANSPARENT if state_name in ["normal","disabled"] else Shell.HOVER
+			entry.add_theme_stylebox_override(state_name,surface)
 		# Fit the full season summary to the row's real width rather
 		# than silently clipping the stock and aid details.
 		entry.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -155,6 +222,22 @@ func _queue_summary_layout() -> void:
 func _layout_summary() -> void:
 	_summary_layout_pending = false
 	if not is_instance_valid(_body) or _body.size.y <= 0: return
+	# A short desktop keeps six complete large-text seasons. Reduce only
+	# decorative outer padding, never the user's type size or text wrapping.
+	var compact:=get_window().size.y<800
+	if compact!=_compact_rows:
+		_compact_rows=compact
+		rows.add_theme_constant_override("separation",3 if compact else 4)
+		for frame in _row_frames:
+			var frame_style:=frame.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+			frame_style.content_margin_top=0 if compact else 1
+			frame_style.content_margin_bottom=0 if compact else 1
+			frame.add_theme_stylebox_override("panel",frame_style)
+		for card in _event_cards:
+			var card_style:=card.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+			card_style.content_margin_top=1 if compact else 2
+			card_style.content_margin_bottom=1 if compact else 2
+			card.add_theme_stylebox_override("panel",card_style)
 	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
 	for host: ScrollContainer in [_top_host,_filters_host]:
 		host.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
@@ -168,7 +251,7 @@ func _layout_summary() -> void:
 		# Reserve at least one complete collapsed season's text, with the
 		# existing surrounding Panel margins; details can still scroll.
 		var first := rows.get_child(0) as PanelContainer
-		row_height = maxf(row_height, _row_buttons[0].get_combined_minimum_size().y + first.get_theme_stylebox("panel").get_minimum_size().y)
+		row_height = maxf(row_height, maxf(_row_buttons[0].get_combined_minimum_size().y, _row_badges[0].get_combined_minimum_size().y) + first.get_theme_stylebox("panel").get_minimum_size().y + 4.0)
 	var empty_height := _empty.get_combined_minimum_size().y if _empty.visible else 0.0
 	var gaps := float(_body.get_theme_constant("separation")) * (4 if _empty.visible else 3)
 	var available := _body.size.y - _top_host.size.y - _filters_host.size.y - empty_height - gaps - row_height
@@ -360,11 +443,37 @@ func _render_rows(anchor: Dictionary) -> void:
 		var origin := _tr("模型", "Model") if r.model else _tr("離線", "Offline")
 		var arrow := "−" if expanded else "+"
 		var row_text := _tr("%s 第%d季 · %s · %s · %s｜收+%d 潮−%d 援%d｜糧倉 %d:%d→%d:%d", "%s S%d · %s · %s · %s | harvest +%d spoil −%d aid %d | stocks %d:%d→%d:%d") % [arrow, round_id, _village(int(r.donor)), origin, _choice(str(r.choice)), int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])]
+		var complete_text := row_text
+		row_text = _tr("%s 第%d季 · %s · %s｜收+%d 潮−%d 援%d｜糧倉 %d:%d→%d:%d", "%s S%d · %s · %s | +%d spoil −%d aid %d | stocks %d:%d→%d:%d") % [arrow, round_id, _village(int(r.donor)), _choice(str(r.choice)), int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])]
 		var crisis: Dictionary = r.get("crisis", {})
 		var crisis_text := CrisisDisplay.record(app, crisis) if not crisis.is_empty() else ""
-		if not crisis_text.is_empty(): row_text += "\n" + crisis_text
+		var season := _row_seasons[index]
+		season.text = str(round_id)
+		season.tooltip_text = _tr("第%d季", "Season %d") % round_id
+		var badge := _row_badges[index]
+		badge.text = origin
+		var badge_color := Color("#554773") if bool(r.model) else Color("#3B6049")
+		if not crisis.is_empty():
+			badge.text += "\n" + _tr("危機", "Crisis")
+			badge_color = Color("#765C35")
+		elif int(r.gift) > 0:
+			badge.text += "\n" + _tr("援助", "Aid")
+			badge_color = Color("#2C6478")
+		var badge_style := StyleBoxFlat.new()
+		badge_style.bg_color = badge_color
+		badge_style.content_margin_left = 5
+		badge_style.content_margin_right = 5
+		badge_style.content_margin_top = 2
+		badge_style.content_margin_bottom = 2
+		badge_style.set_corner_radius_all(5)
+		badge.add_theme_color_override("font_color", Shell.INK)
+		badge.add_theme_stylebox_override("normal", badge_style)
+		badge.tooltip_text = badge.text
+		if not crisis_text.is_empty():
+			row_text += "\n" + crisis_text
+			complete_text += "\n" + crisis_text
 		_row_buttons[index].text = row_text
-		_row_buttons[index].tooltip_text = row_text + "\n" + _tr("糧倉數字依西谷：東谷順序；點選展開詳情。", "Stock order is West:East. Click to expand details.")
+		_row_buttons[index].tooltip_text = complete_text + "\n" + _tr("糧倉數字依西谷：東谷順序；點選展開詳情。", "Stock order is West:East. Click to expand details.")
 		_row_details[index].text = _tr("決策：%s｜收成 +%d｜鄰村受潮 −%d\n援助 %d｜糧倉 %d:%d → %d:%d（西:東）", "Decision: %s | Harvest +%d | neighbour spoilage −%d\nAid %d | Stores %d:%d → %d:%d (West:East)") % [_choice(str(r.choice)), int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])]
 		if not crisis_text.is_empty():
 			_row_details[index].text += "\n" + crisis_text + _tr("｜糧倉 %d:%d → %d:%d", " | stores %d:%d → %d:%d") % [int(crisis.stock_before[0]), int(crisis.stock_before[1]), int(crisis.stock_after[0]), int(crisis.stock_after[1])]
@@ -373,6 +482,10 @@ func _render_rows(anchor: Dictionary) -> void:
 		index += 1
 	for i in range(index, HISTORY_CAP):
 		_row_buttons[i].text = ""
+		_row_seasons[i].text = ""
+		_row_seasons[i].tooltip_text = ""
+		_row_badges[i].text = ""
+		_row_badges[i].tooltip_text = ""
 		_row_details[i].text = ""
 		_row_details[i].hide()
 		rows.get_child(i).hide()

@@ -3,10 +3,10 @@ extends VBoxContainer
 ## Scroll, gameplay state, and panel ownership stay with the parent.
 signal enter_section(section_key: String)
 
-const BACK := Color("#131C17")
-const PANEL := Color("#1B2620")
-const CARD := Color("#19271F")
-const LINE := Color("#415648")
+const BACK := Color("#101719")
+const PANEL := Color("#132021")
+const CARD := Color("#223031")
+const LINE := Color("#394B4C")
 const FIELD_LINE := Color("#768A7D")
 const ERROR := Color("#F0A69C")
 const SUCCESS := Color("#A9DDB4")
@@ -22,13 +22,13 @@ const CORNER := 8
 const INK := Color("#F5F0DF")
 const SOFT := Color("#C8D1BD")
 const MUTED := Color("#A6B5A5")
-const GOLD := Color("#F1CE81")
+const GOLD := Color("#E9BE60")
 const LIME := Color("#D7EAB3")
-const DARK_INK := Color("#202D19")
+const DARK_INK := Color("#141B16")
 const SELECT := Color("#33472E")
 const SELECT_LINE := Color("#8CA56B")
-const CONTROL := Color("#26362D")
-const HOVER := Color("#354A3C")
+const CONTROL := Color("#273537")
+const HOVER := Color("#34494A")
 const DISABLED := Color("#222F29")
 const DISABLED_TEXT := Color("#A1ADA2")
 const CLEAR := Color(0, 0, 0, 0)
@@ -45,6 +45,11 @@ const NAV := {
 
 # Small original line icons. They are scalable SVGs, not glyphs requiring an emoji font.
 const ICONS := {
+	"brand": '<path d="M1.5 19.5 10 7l4 5.5 4-6 6 13H1.5Z"/><path d="m7 13 3 3 3-3M15 11l3 4 2-2"/>',
+	"stats": '<path d="M3 20h18M5 20V11h3v9m3 0V6h3v14m3 0V3h3v17" fill="currentColor" stroke="none"/>',
+	"grain": '<path d="M11 22V3m0 5C5 8 4 5 4 3c5 0 7 2 7 5Zm0 5c-6 0-7-3-7-5 5 0 7 2 7 5Zm0 5c-6 0-7-3-7-5 5 0 7 2 7 5Zm0-10c6 0 8-3 8-5-5 0-8 2-8 5Zm0 5c6 0 8-3 8-5-5 0-8 2-8 5Zm0 5c6 0 8-3 8-5-5 0-8 2-8 5Z"/>',
+	"book": '<path d="M12 5v15M3 4c4-1 7 0 9 2 2-2 5-3 9-2v15c-4-1-7 0-9 2-2-2-5-3-9-2V4Z"/>',
+
 	"observe": '<path d="M2 12c2.7-3.8 6.1-6 10-6s7.3 2.2 10 6c-2.7 3.8-6.1 6-10 6s-7.3-2.2-10-6Z"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/>',
 	"map": '<path d="M3 5.5 9 3l6 2.5L21 3v15.5l-6 2.5L9 18.5 3 21V5.5Z M9 3v15.5 M15 5.5V21"/>',
 	"residents": '<circle cx="12" cy="6.5" r="3"/><path d="M3.5 21c.9-4.4 4.2-7 8.5-7s7.6 2.6 8.5 7"/>',
@@ -119,6 +124,9 @@ var _compact := false
 var _font_scale := 1.0
 var _detached_grid: GridContainer
 var _detached_layout := false
+var _rail_layout := false
+var _rows: Dictionary = {}
+var _copies: Dictionary = {}
 
 
 func _ready() -> void:
@@ -151,7 +159,8 @@ func _ensure_navigation() -> void:
 		button.add_child(margins)
 		margins.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_row_margins[key] = margins
-		var row := HBoxContainer.new()
+		var row := BoxContainer.new()
+		_rows[key]=row
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_theme_constant_override("separation", 10)
 		margins.add_child(row)
@@ -175,6 +184,7 @@ func _ensure_navigation() -> void:
 		_icons[key] = icon
 
 		var copy := VBoxContainer.new()
+		_copies[key]=copy
 		copy.alignment = BoxContainer.ALIGNMENT_CENTER
 		copy.add_theme_constant_override("separation", 0)
 		copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -237,6 +247,14 @@ func set_detached_layout(value: bool) -> void:
 	_apply_layout()
 
 
+func set_rail_layout(value: bool) -> void:
+	if value==_rail_layout: return
+	_rail_layout=value
+	_ensure_navigation()
+	_apply_layout()
+	_apply_active()
+
+
 func restyle(chinese: bool, large: bool, compact: bool, font_scale := 1.0) -> void:
 	_chinese = chinese
 	_large = large
@@ -247,12 +265,12 @@ func restyle(chinese: bool, large: bool, compact: bool, font_scale := 1.0) -> vo
 
 
 func _apply_layout() -> void:
-	add_theme_constant_override("separation", 3 if _compact else 5)
+	add_theme_constant_override("separation", 10 if _rail_layout else (3 if _compact else 5))
 	# Responsive layout may hide hints or change their spacing, never enlarge
 	# their typography merely because the user dragged the window wider.
 	var title_size := 20 if _large else 17
 	var hint_size := 15 if _large else 13
-	var row_height := (42 if _large else 36) if _detached_layout else (52 if _large else 46)
+	var row_height := (54 if _large else 56) if _rail_layout else ((42 if _large else 36) if _detached_layout else (52 if _large else 46))
 	for key in SECTION_KEYS:
 		var localized: Array = NAV[key]
 		var index := 0 if _chinese else 2
@@ -264,18 +282,27 @@ func _apply_layout() -> void:
 		var hint: Label = _hints[key]
 		title.text = localized[index]
 		hint.text = localized[index + 1]
-		hint.visible = not _detached_layout
+		hint.visible = not _detached_layout and not _rail_layout
 		title.add_theme_font_override("font",_font(true))
 		title.add_theme_font_size_override("font_size", font_pixels(title_size, _font_scale))
 		hint.add_theme_font_size_override("font_size", font_pixels(hint_size, _font_scale))
 		var icon: TextureRect = _icons[key]
-		icon.custom_minimum_size.x = 18 if _detached_layout else (22 if _compact else 27)
+		icon.custom_minimum_size.x = 29 if _rail_layout else (18 if _detached_layout else (22 if _compact else 27))
+		icon.custom_minimum_size.y = 29 if _rail_layout else 0
+		icon.size_flags_horizontal=Control.SIZE_SHRINK_CENTER if _rail_layout else Control.SIZE_FILL
+		var row: BoxContainer=_rows[key]
+		row.vertical=_rail_layout
+		row.alignment=BoxContainer.ALIGNMENT_CENTER if _rail_layout else BoxContainer.ALIGNMENT_BEGIN
+		row.add_theme_constant_override("separation",3 if _rail_layout else 10)
+		title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER if _rail_layout else HORIZONTAL_ALIGNMENT_LEFT
+		_rails[key].get_parent().visible=not _rail_layout
+		_copies[key].size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		var rail: Panel = _rails[key]
 		rail.custom_minimum_size.y = 24 if _detached_layout else (26 if _compact else 34)
 		var margins: MarginContainer = _row_margins[key]
 		margins.add_theme_constant_override("margin_left", 4)
-		margins.add_theme_constant_override("margin_right", 5 if _detached_layout else (11 if _compact else 15))
-		_arrows[key].visible = not _detached_layout
+		margins.add_theme_constant_override("margin_right",4 if _rail_layout else (5 if _detached_layout else (11 if _compact else 15)))
+		_arrows[key].visible = not _detached_layout and not _rail_layout
 		margins.add_theme_constant_override("margin_top", 0)
 		margins.add_theme_constant_override("margin_bottom", 0)
 
@@ -287,16 +314,17 @@ func _apply_active() -> void:
 		button.set_pressed_no_signal(selected)
 		button.add_theme_stylebox_override("normal", _box(CLEAR, CLEAR, 9, 0, 0, 0))
 		button.add_theme_stylebox_override("hover", _box(CONTROL, LINE, 9, 1, 0, 0))
-		button.add_theme_stylebox_override("pressed", _box(SELECT, SELECT_LINE, 9, 1, 0, 0))
-		button.add_theme_stylebox_override("hover_pressed", _box(HOVER, SELECT_LINE, 9, 1, 0, 0))
-		button.add_theme_stylebox_override("focus", _box(CLEAR, GOLD, 9, 2, 0, 0))
+		button.add_theme_stylebox_override("pressed", _box(GOLD if _rail_layout else SELECT, GOLD if _rail_layout else SELECT_LINE, 9, 1, 0, 0))
+		button.add_theme_stylebox_override("hover_pressed", _box(Color("#FFE5A9") if _rail_layout else HOVER, GOLD if _rail_layout else SELECT_LINE, 9, 1, 0, 0))
+		button.add_theme_stylebox_override("focus", _box(CLEAR, DARK_INK if _rail_layout and selected else GOLD, 9, 2, 0, 0))
 		var icon: TextureRect = _icons[key]
-		icon.texture = icon_texture(key, selected)
+		icon.texture = _icon(key,DARK_INK if _rail_layout and selected else (GOLD if selected else INK))
+		_titles[key].add_theme_color_override("font_color",DARK_INK if _rail_layout and selected else INK)
 		var arrow: TextureRect = _arrows[key]
 		arrow.texture = _icon("next", LIME if selected else MUTED)
 		var rail: Panel = _rails[key]
 		# A constant-width holder prevents text from shifting when focus changes.
-		rail.visible = selected
+		rail.visible = selected and not _rail_layout
 
 
 static func _font(bold: bool) -> SystemFont:
@@ -329,7 +357,7 @@ static func _box(fill: Color, border: Color, radius: int, width: int, x: int, y:
 static func panel_style(tone: String = "panel") -> StyleBoxFlat:
 	match tone:
 		"card":
-			return _box(CARD, SELECT_LINE, 14, 1, 16, 13)
+			return _box(CARD, LINE, 14, 1, 16, 13)
 		"map":
 			return _box(BACK, LINE, 14, 1, 1, 1)
 		"toolbar":
@@ -339,6 +367,19 @@ static func panel_style(tone: String = "panel") -> StyleBoxFlat:
 		_:
 			return _box(PANEL, LINE, 14, 1, 12, 10)
 
+
+static func dock_tab_style(button: Button, selected: bool) -> void:
+	var normal:=_box(CARD if selected else PANEL,CLEAR,6,0,10,6)
+	if selected:
+		normal.border_color=GOLD
+		normal.set_border_width(SIDE_BOTTOM,3)
+	var hover:=normal.duplicate() as StyleBoxFlat
+	hover.bg_color=CONTROL
+	for state in ["normal","pressed","disabled"]: button.add_theme_stylebox_override(state,normal)
+	for state in ["hover","hover_pressed"]: button.add_theme_stylebox_override(state,hover)
+	button.add_theme_stylebox_override("focus",_box(CLEAR,GOLD,6,2,0,0))
+	for state in ["font_color","font_hover_color","font_pressed_color","font_focus_color","font_hover_pressed_color"]:
+		button.add_theme_color_override(state,GOLD if selected else INK)
 
 static func button_role(id: String) -> String:
 	if id in ["RunPause","StartAIWorld","WizardNext","WizardFinish","AIProfileSave","AIProfileRemember","AIAssign","SettingsConfirmAction","Save","ApplySelection","Spawn","FoundTribe","SendTribeOrder","ChronicleBatchApply","StartValley","StartCivilization","BeginnerTutorial","TutorialStart"]:
@@ -584,7 +625,7 @@ static func make_theme(large: bool = false, font_scale := 1.0) -> Theme:
 	look.set_stylebox("separator", "HSeparator", separator)
 	for type in ["VScrollBar", "HScrollBar"]:
 		look.set_stylebox("scroll", type, _box(BACK, CLEAR, 4, 0, 5, 5))
-		look.set_stylebox("grabber", type, _box(FIELD_LINE, CLEAR, 4, 0, 5, 5))
+		look.set_stylebox("grabber", type, _box(LINE.lightened(0.13), CLEAR, 4, 0, 5, 5))
 		look.set_stylebox("grabber_highlight", type, _box(SOFT, CLEAR, 4, 0, 5, 5))
 		look.set_stylebox("grabber_pressed", type, _box(GOLD, CLEAR, 4, 0, 5, 5))
 	return look
