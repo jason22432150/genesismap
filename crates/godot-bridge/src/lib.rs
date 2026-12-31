@@ -674,9 +674,14 @@ impl GenesisWorld {
     fn advance_one(&mut self) -> usize {
         self.session.mark_used();
         let paint_baseline = self.overview.paint_baseline(&self.sim);
+        let external = if self.sim.civilization().is_some() {
+            self.ai.civilization_external_control()
+        } else {
+            Vec::new()
+        };
         let events = self
             .sim
-            .step_with_crisis_control(self.ai.crisis_external_control());
+            .step_with_ai_control(self.ai.crisis_external_control(), &external);
         self.overview.step(&self.sim, paint_baseline);
         if self.session != WorldSession::Tutorial {
             self.ai.tick(&mut self.sim, &events);
@@ -1568,6 +1573,7 @@ impl GenesisWorld {
                     "lodging_capacity": t.economy.lodging_capacity(),
                     "residence_count": t.economy.residence_count(),
                     "economy": t.economy,
+                    "food_dispute": self.sim.food_dispute_quote(t.id),
                 })
             })
             .collect();

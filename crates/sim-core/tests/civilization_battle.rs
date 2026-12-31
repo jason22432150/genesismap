@@ -304,3 +304,326 @@ fn model_peace_changes_existing_hostility_and_clears_fighting_activity() {
         .iter()
         .all(|r| r.activity != Activity::Fighting));
 }
+
+#[test]
+fn resource_dispute_needs_native_food_pressure_and_declaration_transfers_nothing() {
+    let mut s = Simulation::civilization_demo().unwrap();
+    assert!(!decide(
+        &mut s,
+        ModelAction::FoodDispute {
+            tribe_id: 1,
+            expected_target: 2
+        }
+    ));
+    let mut snap = s.snapshot();
+    snap.tribes[0].economy.stock.food = 0;
+    snap.tribes[1].economy.stock.food = 25;
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(1) {
+            r.hunger = 80;
+            r.food = 0;
+        }
+    }
+    let mut s = Simulation::restore(snap).unwrap();
+    let quote = s.food_dispute_quote(1).unwrap();
+    assert!(quote.eligible);
+    assert_eq!(quote.target, Some(2));
+    let mut wrong = Simulation::restore(s.snapshot()).unwrap();
+    assert!(
+        !decide(
+            &mut wrong,
+            ModelAction::FoodDispute {
+                tribe_id: 1,
+                expected_target: 3
+            }
+        ),
+        "native selected neighbour cannot be replaced"
+    );
+
+    assert!(decide(
+        &mut s,
+        ModelAction::FoodDispute {
+            tribe_id: 1,
+            expected_target: 2
+        }
+    ));
+    let c = s.civilization().unwrap();
+    assert_eq!(c.disputes.pending.len(), 1);
+    assert_eq!(c.disputes.pending[0].actor, 1);
+    assert_eq!(c.disputes.pending[0].target, 2);
+    assert!(c.disputes.history.is_empty());
+    let snapshot = s.snapshot();
+    assert_eq!(
+        Simulation::restore(snapshot.clone()).unwrap().snapshot(),
+        snapshot
+    );
+    let mut old = snapshot;
+    old.version = 17;
+    assert!(Simulation::restore(old).is_err());
+}
+
+#[test]
+fn real_contact_dispute_is_saved_then_settles_once_with_food_conserved() {
+    let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+    snap.tribes[0].economy.stock.food = 0;
+    snap.tribes[1].economy.stock.food = 25;
+    // A synthetic game fixture with existing guard participants in the same
+    // playable map; never reads a player world or supplies combat instructions.
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(1) {
+            r.hunger = 80;
+            r.food = 0;
+        }
+        if r.combat_duty == CombatDuty::Guard {
+            r.x = if r.tribe_id == Some(1) { 28 } else { 29 };
+            r.y = 22;
+        }
+    }
+    let mut s = Simulation::restore(snap).unwrap();
+    assert!(decide(
+        &mut s,
+        ModelAction::FoodDispute {
+            tribe_id: 1,
+            expected_target: 2
+        }
+    ));
+    assert!(s.civilization().unwrap().disputes.history.is_empty());
+    // Actual native game contact must be observed. Keep advancing its ordinary
+    // fixed ticks until the bounded game evidence records a difference.
+    for _ in 0..60 {
+        s.step_with_ai_control([false; 2], &[1, 2, 3]);
+        let c = s.civilization().unwrap();
+        if c.disputes
+            .pending
+            .first()
+            .is_some_and(|i| i.contacts[0] > i.contacts[1])
+        {
+            break;
+        }
+    }
+    let pending = s
+        .civilization()
+        .unwrap()
+        .disputes
+        .pending
+        .first()
+        .expect("pending until deadline");
+    println!("NATIVE_DISPUTE_CONTACTS {:?}", pending.contacts);
+    assert!(
+        pending.contacts[0] > pending.contacts[1],
+        "fixture must show actual contact advantage"
+    );
+    assert!(s
+        .civilization()
+        .unwrap()
+        .battles
+        .iter()
+        .any(|b| b.kind == BattleKind::Engaged && b.actor_tribe == 1 && b.target_tribe == 2));
+    let mut snap = s.snapshot();
+    // Keep the exact native evidence; shorten only the synthetic test's
+    // wait and re-establish current shortage to exercise the settlement.
+    snap.tick = pending.expires - 1;
+    snap.tribes[0].economy.stock.food = 0;
+    snap.tribes[1].economy.stock.food = 25;
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(1) {
+            r.hunger = 80;
+            r.food = 0;
+        }
+        r.combat_duty = CombatDuty::Civilian;
+    }
+    let mut s = Simulation::restore(snap.clone()).unwrap();
+    let mut resumed =
+        Simulation::restore(serde_json::from_str(&serde_json::to_string(&snap).unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(
+        s.step_with_ai_control([false; 2], &[1, 2, 3]),
+        resumed.step_with_ai_control([false; 2], &[1, 2, 3])
+    );
+    let c = s.civilization().unwrap();
+    assert!(c.disputes.pending.is_empty());
+    let result = c.disputes.history.last().unwrap();
+    println!("NATIVE_DISPUTE_RESULT {:?}", result);
+    assert_eq!(result.outcome, genesis_core::DisputeOutcome::Success);
+    assert!(result.transferred > 0 && result.transferred <= 4);
+    assert_eq!(
+        result.stock_before.iter().sum::<u32>(),
+        result.stock_after.iter().sum::<u32>()
+    );
+    assert!(result.stock_after[1] >= 4);
+    assert_eq!(s.snapshot(), resumed.snapshot());
+    let mut s = Simulation::restore(s.snapshot()).unwrap();
+    s.step_with_ai_control([false; 2], &[1, 2, 3]);
+    assert_eq!(s.civilization().unwrap().disputes.history.len(), 1);
+}
+
+#[test]
+fn v17_native_civilization_and_previous_dual_valley_restore_without_new_disputes() {
+    for world in [
+        Simulation::civilization_demo().unwrap(),
+        Simulation::valley_demo().unwrap(),
+    ] {
+        let mut old = world.snapshot();
+        old.version = 17;
+        let restored = Simulation::restore(
+            serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(world.snapshot(), restored.snapshot());
+        assert!(restored
+            .civilization()
+            .is_none_or(|c| c.disputes.pending.is_empty() && c.disputes.history.is_empty()));
+    }
+}
+
+#[test]
+fn dispute_rejects_forged_evidence_and_rechecks_native_resources_and_expiry() {
+    use genesis_core::{DisputeOutcome, DisputeReason};
+    let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+    snap.tribes[0].economy.stock.food = 0;
+    snap.tribes[1].economy.stock.food = 25;
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(1) {
+            r.hunger = 80;
+            r.food = 0;
+        }
+        r.combat_duty = CombatDuty::Civilian;
+    }
+    let mut s = Simulation::restore(snap).unwrap();
+    assert!(decide(
+        &mut s,
+        ModelAction::FoodDispute {
+            tribe_id: 1,
+            expected_target: 2
+        }
+    ));
+    let mut base = s.snapshot();
+    let expires = base.civilization.as_ref().unwrap().disputes.pending[0].expires;
+    base.tick = expires - 1;
+    let mut forged = base.clone();
+    let i = &mut forged.civilization.as_mut().unwrap().disputes.pending[0];
+    i.contacts = [3, 0];
+    i.last_evidence_tick = Some(3);
+    assert!(Simulation::restore(forged).is_err(), "no native evidence");
+    let mut forged = base.clone();
+    forged
+        .civilization
+        .as_mut()
+        .unwrap()
+        .disputes
+        .cooldown_until
+        .clear();
+    assert!(
+        Simulation::restore(forged).is_err(),
+        "pending cooldown must persist"
+    );
+    for (case, expected) in [
+        ("none", DisputeReason::NoContact),
+        ("relieved", DisputeReason::NoShortage),
+        ("empty", DisputeReason::NoTarget),
+        ("capacity", DisputeReason::NoRoom),
+        ("disabled", DisputeReason::CombatDisabled),
+    ] {
+        let mut world = base.clone();
+        if case == "relieved" {
+            world.tribes[0].economy.stock.food = 20;
+            for r in &mut world.entities {
+                if r.tribe_id == Some(1) {
+                    r.hunger = 0;
+                    r.food = 6;
+                }
+            }
+        }
+        if case == "empty" {
+            world.tribes[1].economy.stock.food = 0;
+        }
+        if case == "capacity" {
+            let e = &mut world.tribes[0].economy;
+            e.stock.food = 0;
+            e.stock.stone = 0;
+            e.stock.planks = 0;
+            e.stock.wood = e.capacity();
+        }
+        if case == "disabled" {
+            world.combat_enabled = false;
+        }
+        let mut world = Simulation::restore(world).unwrap();
+        world.step_with_ai_control([false; 2], &[1, 2, 3]);
+        let r = world
+            .civilization()
+            .unwrap()
+            .disputes
+            .history
+            .last()
+            .unwrap();
+        assert_eq!(r.reason, expected, "{case}");
+        assert_eq!(r.transferred, 0);
+        assert_eq!(r.stock_before, r.stock_after);
+        assert_eq!(
+            r.outcome,
+            if case == "none" {
+                DisputeOutcome::Expired
+            } else {
+                DisputeOutcome::Cancelled
+            }
+        );
+        let mut forged = world.snapshot();
+        forged
+            .civilization
+            .as_mut()
+            .unwrap()
+            .disputes
+            .cooldown_until
+            .clear();
+        assert!(
+            Simulation::restore(forged).is_err(),
+            "finished cooldown cannot be dropped"
+        );
+        let mut forged = world.snapshot();
+        let h = &mut forged.civilization.as_mut().unwrap().disputes.history;
+        h.push(h[0].clone());
+        assert!(
+            Simulation::restore(forged).is_err(),
+            "duplicate completed intent rejected"
+        );
+    }
+}
+
+#[test]
+fn severe_offline_faith_can_choose_dispute_but_external_control_never_inherits_it() {
+    let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+    snap.tick = 82; // village 1's existing 100-tick civic opportunity is next
+    snap.tribes[0].economy.stock.food = 0;
+    snap.tribes[1].economy.stock.food = 25;
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&1)
+        .unwrap()
+        .faith = genesis_core::Faith::Sovereignty;
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(1) {
+            r.hunger = 95;
+            r.food = 0;
+        }
+    }
+    let mut offline = Simulation::restore(snap.clone()).unwrap();
+    let mut external = Simulation::restore(snap).unwrap();
+    offline.step();
+    external.step_with_ai_control([false; 2], &[1]);
+    assert!(offline
+        .civilization()
+        .unwrap()
+        .disputes
+        .pending
+        .iter()
+        .any(|i| i.actor == 1 && !i.model));
+    assert!(external
+        .civilization()
+        .unwrap()
+        .disputes
+        .pending
+        .iter()
+        .all(|i| i.actor != 1));
+}

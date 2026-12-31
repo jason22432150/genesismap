@@ -132,6 +132,8 @@ pub enum Observation {
         living_members: usize,
         economy: Economy,
         #[serde(skip_serializing_if = "Option::is_none")]
+        food_dispute: Option<Box<genesis_core::FoodDisputeQuote>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         valley: Option<Box<ValleyNews>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         civilization: Option<Box<serde_json::Value>>,
@@ -169,6 +171,15 @@ pub struct ValleyNews {
     recent_crises: Vec<genesis_core::CrisisRecord>,
 }
 impl Observation {
+    fn dispute_target(&self) -> Option<u64> {
+        match self {
+            Self::Tribe {
+                food_dispute: Some(q),
+                ..
+            } if q.eligible => q.target,
+            _ => None,
+        }
+    }
     pub fn in_valley(&self) -> bool {
         matches!(
             self,
@@ -249,6 +260,7 @@ impl Observation {
                             "recent_public_events": recent, "battle":{"enabled":world.combat_enabled(), "own_guards":own_guards,
                             "hostile_tribes":hostile_tribes, "recent_events":battle_events}}))
                     }),
+                    food_dispute: world.food_dispute_quote(id).map(Box::new),
                     economy: tribe.economy,
                     valley: world
                         .valley()
@@ -364,6 +376,7 @@ pub enum PublicOutcome {
     Executed,
     PledgeRecorded,
     CrisisRecorded,
+    DisputeRecorded,
     Rejected,
     Wait,
     Fallback,
@@ -445,7 +458,7 @@ enum Work {
         ready_ms: u64,
         last_error: ScheduleError,
     },
-    Active(Live),
+    Active(Box<Live>),
 }
 struct Slot {
     config: AgentConfig,
@@ -700,6 +713,15 @@ impl Scheduler {
                         PublicOutcome::PledgeRecorded
                     } else if applied && matches!(receipt.action, Proposal::Crisis { .. }) {
                         PublicOutcome::CrisisRecorded
+                    } else if applied
+                        && matches!(
+                            receipt.action,
+                            Proposal::Civilization {
+                                choice: genesis_core::CivilizationChoice::FoodDispute
+                            }
+                        )
+                    {
+                        PublicOutcome::DisputeRecorded
                     } else if applied {
                         PublicOutcome::Executed
                     } else {
@@ -830,7 +852,7 @@ impl Scheduler {
             return Err(ScheduleError::UnknownTicket);
         }
         match std::mem::replace(&mut slot.work, Work::Idle) {
-            Work::Active(live) => Ok(live),
+            Work::Active(live) => Ok(*live),
             _ => unreachable!("verified active"),
         }
     }
@@ -1087,10 +1109,10 @@ impl Scheduler {
                     .entry(slot.config.profile.clone())
                     .or_default() += 1;
             }
-            slot.work = Work::Active(Live {
+            slot.work = Work::Active(Box::new(Live {
                 request: request.clone(),
                 decision,
-            });
+            }));
             self.flights.insert(
                 id,
                 Flight {
@@ -1144,6 +1166,21 @@ impl Scheduler {
                 proposal,
                 Proposal::Social { .. } | Proposal::Civilization { .. }
             ) {
+                if matches!(
+                    proposal,
+                    Proposal::Civilization {
+                        choice: genesis_core::CivilizationChoice::FoodDispute
+                    }
+                ) {
+                    let Some(target) = live.decision.observation.dispute_target() else {
+                        return Err(ScheduleError::Unauthorized);
+                    };
+                    if Observation::current(world, ticket.agent)
+                        .is_none_or(|o| o.dispute_target() != Some(target))
+                    {
+                        return Err(ScheduleError::Stale);
+                    }
+                }
                 // Intent only; the native core selects current eligible targets.
                 // Still bind the authenticated agent, world lifetime and time window.
                 if !live.decision.observation.in_civilization() {
@@ -1196,7 +1233,24 @@ impl Scheduler {
                 assignment_id: self.agents[&ticket.agent].assignment_id,
                 action: proposal,
             };
-            let command = if let Proposal::Crisis { choice } = proposal {
+            let command = if matches!(
+                proposal,
+                Proposal::Civilization {
+                    choice: genesis_core::CivilizationChoice::FoodDispute
+                }
+            ) {
+                let AgentId::Tribe(tribe_id) = ticket.agent else {
+                    return Err(ScheduleError::Unauthorized);
+                };
+                Some(genesis_core::ModelAction::FoodDispute {
+                    tribe_id,
+                    expected_target: live
+                        .decision
+                        .observation
+                        .dispute_target()
+                        .ok_or(ScheduleError::Unauthorized)?,
+                })
+            } else if let Proposal::Crisis { choice } = proposal {
                 let Observation::Tribe {
                     valley: Some(old),
                     id,

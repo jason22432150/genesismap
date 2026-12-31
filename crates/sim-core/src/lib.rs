@@ -6,6 +6,7 @@ mod civilization;
 mod combat;
 mod diplomacy;
 mod economy;
+mod food_dispute;
 mod footprint;
 mod foraging;
 mod life;
@@ -32,6 +33,9 @@ pub use economy::{
     Building, Commodity, Economy, EconomyEvent, EconomyRejection, EquipmentKind, EquipmentStock,
     Nation, NationPolicy, ResidentialExpansion, Stock, Territory, TribeAction,
 };
+pub use food_dispute::{
+    DisputeOutcome, DisputeReason, DisputeRecord, FoodDispute, FoodDisputeQuote, FoodDisputes,
+};
 pub use footprint::PlacedBuilding;
 pub use foraging::FoodKnowledge;
 pub use life::{Activity, DeathCause, MAX_CARRIED_FOOD, NEED_MAX};
@@ -48,7 +52,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 17;
+pub const SNAPSHOT_VERSION: u32 = 18;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -140,6 +144,10 @@ pub enum ModelAction {
         tribe_id: u64,
         choice: CivilizationChoice,
     },
+    FoodDispute {
+        tribe_id: u64,
+        expected_target: u64,
+    },
     Granary {
         tribe_id: u64,
         choice: GranaryChoice,
@@ -173,7 +181,8 @@ impl ModelAction {
             | Self::Crisis { .. }
             | Self::Rest { .. }
             | Self::Social { .. }
-            | Self::Civilization { .. } => return None,
+            | Self::Civilization { .. }
+            | Self::FoodDispute { .. } => return None,
             Self::Build {
                 building: Building::Residence,
                 ..
@@ -757,11 +766,18 @@ impl Simulation {
     }
 
     pub fn step(&mut self) -> Vec<Event> {
-        self.step_with_crisis_control([false; 2])
+        self.step_with_ai_control([false; 2], &[])
     }
     /// External assignment suppresses offline crisis action, including failures.
     /// Not part of durable world state; explicit recorded mandates still settle.
     pub fn step_with_crisis_control(&mut self, external: [bool; 2]) -> Vec<Event> {
+        self.step_with_ai_control(external, &[])
+    }
+    pub fn step_with_ai_control(
+        &mut self,
+        external: [bool; 2],
+        external_civilization: &[u64],
+    ) -> Vec<Event> {
         let Some(next) = self.tick.checked_add(1) else {
             return vec![Event {
                 tick: self.tick,
@@ -837,9 +853,30 @@ impl Simulation {
                     {
                         let applied = self.social_decision(resident_id, choice, true);
                         EventKind::ModelResolved { serial, applied }
+                    } else if let ModelAction::FoodDispute {
+                        tribe_id,
+                        expected_target,
+                    } = action
+                    {
+                        let mut kinds = Vec::new();
+                        let applied = self
+                            .food_dispute_quote(tribe_id)
+                            .is_some_and(|q| q.eligible && q.target == Some(expected_target))
+                            && self.civic_decision(
+                                tribe_id,
+                                CivilizationChoice::FoodDispute,
+                                true,
+                                &mut kinds,
+                            );
+                        events.extend(kinds.into_iter().map(|kind| Event {
+                            tick: self.tick,
+                            kind,
+                        }));
+                        EventKind::ModelResolved { serial, applied }
                     } else if let ModelAction::Civilization { tribe_id, choice } = action {
                         let mut kinds = Vec::new();
-                        let applied = self.civic_decision(tribe_id, choice, true, &mut kinds);
+                        let applied = choice != CivilizationChoice::FoodDispute
+                            && self.civic_decision(tribe_id, choice, true, &mut kinds);
                         events.extend(kinds.into_iter().map(|kind| Event {
                             tick: self.tick,
                             kind,
@@ -959,7 +996,13 @@ impl Simulation {
                 kind,
             });
         }
-        self.life_step(first_new_id, &rest_requests, &mut events, external);
+        self.life_step(
+            first_new_id,
+            &rest_requests,
+            &mut events,
+            external,
+            external_civilization,
+        );
         events
     }
 
@@ -969,6 +1012,7 @@ impl Simulation {
         rest_requests: &std::collections::BTreeMap<u64, u64>,
         events: &mut Vec<Event>,
         external: [bool; 2],
+        external_civilization: &[u64],
     ) {
         let mut residents: Vec<_> = self
             .world
@@ -1067,6 +1111,16 @@ impl Simulation {
         }
         if let Some(c) = self.civilization.as_mut() {
             c.record_battles(self.tick, &survivors, &kinds);
+            for result in c.update_disputes(food_dispute::DisputeFrame {
+                tick: self.tick,
+                tribes: &mut self.tribes,
+                relations: &self.relations,
+                residents: &survivors,
+                events: &kinds,
+                enabled: self.combat_enabled,
+            }) {
+                c.record_dispute_result(result);
+            }
         }
         let (handles, mut survivors): (Vec<_>, Vec<_>) = handles
             .into_iter()
@@ -1102,7 +1156,7 @@ impl Simulation {
         for resident in born {
             self.world.spawn((resident,));
         }
-        self.civilization_step(&mut kinds);
+        self.civilization_step(&mut kinds, external_civilization);
         events.extend(kinds.into_iter().map(|kind| Event {
             tick: self.tick,
             kind,
@@ -1227,6 +1281,26 @@ impl Simulation {
             })
         {
             return Err("invalid civilization state or schema".into());
+        }
+        if snapshot.version < 18
+            && (snapshot
+                .civilization
+                .as_ref()
+                .is_some_and(Civilization::has_dispute_state)
+                || snapshot.pending.iter().any(|c| {
+                    matches!(
+                        c,
+                        Command::ModelProposal {
+                            action: ModelAction::Civilization {
+                                choice: CivilizationChoice::FoodDispute,
+                                ..
+                            } | ModelAction::FoodDispute { .. },
+                            ..
+                        }
+                    )
+                }))
+        {
+            return Err("legacy snapshot contains food disputes".into());
         }
         if snapshot.version < 17
             && (snapshot

@@ -48,3 +48,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 - Rust locked offline workspace 231/0/7 ignored；core 覆蓋不守糧、實際轉移守恆、援助化解、離線自主／外部代理不強制、同一種子東西各有成功及失敗、無庫容/對方餘量、重複/晚到/越權、存檔偽造來源及冷卻；v16 空危機相容，legacy 不得夾新危機。舊和平八季完全保留。
 - AI provider strict schema 專用 crisis scope；native mock 確認真實 runtime 接收村 request／原生登記／結算，38:0→34:4，舊 scope、T32 五請求學習系統與隔離重播全部通過；機制版本2 metadata 路徑獨立且覆核舊實際 SQLite v1 bytes 不變。外部 loopback mock 非真實模型。
 - Godot 新 probe `GENESIS_VALLEY_CRISIS_UI_OK` 納入 tools/run_client.py；額外 opt-in test-owned synthetic SQLite 以環境變數指定給 probe 驗證真實遊戲讀檔與結果。涵蓋 pending/混合來源、雙語、取消、不採取、無舊欄位、map geometry。舊 journal/multi-model/learning/native terrain/world wizard/main smoke rc0；main 30 markers。非危機額外摘要原先造成大字可見列 6→5，修為完整提示與側欄保留原因、活躍才展開，舊 density 驗收再通過。原生場景均唯一隔離 project/profile；不取代跨平台 CI。
+
+### P07-T34-R01 — 文明糧食爭端驗收
+
+- Mac locked offline Rust workspace 239/0/7 ignored；fmt、clippy -D warnings、native bridge build rc0。原生 eligibility/三村候選綁定、零糧登記、外部設定抑制新離線爭端、實際 game contact、expiry/無優勢/截斷證據、庫容/餘量/缺糧解除/停用、存讀去重、v17 既有雙谷和文明兼容、forged counters、刪冷卻及重複結果均驗證。保留原 battle/civilization/valley/learning suite。
+- Loopback fixture 驗證真正 runtime strict JSON schema、native receipt、實際 contact evidence [7,6]、合成快轉到期末、原生守恆 [0,25] → [4,21]。Test-only 可選 `GENESIS_DISPUTE_FIXTURE_DIR` 保存兩份新 synthetic SQLite，供 Godot probe 使用，原生標準測試不寫此 fixture。不是實際外部模型、真實長時間遊玩或真實戰爭模擬。
+- Godot 4.4.1 獨立 project/HOME `GENESIS_CIV_DISPUTE_UI_OK`（native pending/settled fixture，加中英方向與所有村可用性）已接入標準 runner。Exact build 既有 `GENESIS_CHRONICLE_REAL_MODELS_OK`、`GENESIS_BATTLE_REAL_MODELS_OK`、`GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK`、`GENESIS_VALLEY_CRISIS_UI_OK`、`GENESIS_LEARNING_NATIVE_UI_OK`、主場景30 markers / GENESIS_SMOKE_OK 全部 rc0。REAL_MODELS 是既有 QA marker，全部是 test-owned localhost synthetic responses。無 Script Error。未執行跨平台 GitHub CI 或 Origin；沒有正式發布或實際模型長期選擇驗證。

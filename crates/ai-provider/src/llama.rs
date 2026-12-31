@@ -126,7 +126,7 @@ impl ProposalScope {
                     ),
                 ]);
                 if self == Self::ChronicleTribe {
-                    actions.push(action("civilization", Some(("choice",json!({"type":"string","enum":["trade","pact","betray","peace","faith","found_nation","declare_war","defend","withdraw"]})))));
+                    actions.push(action("civilization", Some(("choice",json!({"type":"string","enum":["trade","pact","betray","peace","faith","found_nation","declare_war","defend","withdraw","food_dispute"]})))));
                 }
                 "genesismap_tribe_action"
             }
@@ -184,6 +184,7 @@ mod chronicles_tests {
                     "declare_war",
                     "defend",
                     "withdraw",
+                    "food_dispute",
                 ],
                 vec!["social", "granary"],
             ),

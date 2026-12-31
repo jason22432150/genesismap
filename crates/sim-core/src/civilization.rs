@@ -7,7 +7,7 @@ const MEMORIES: usize = 8;
 const HISTORY: usize = 96;
 const BONDS: usize = 4000;
 const SOCIAL_PERIOD: u64 = 30;
-const CIVIC_PERIOD: u64 = 100;
+pub(crate) const CIVIC_PERIOD: u64 = 100;
 macro_rules! words {
  ($n:ident {$($v:ident),+}) => {
   #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
@@ -31,7 +31,8 @@ words!(CivilizationChoice {
     FoundNation,
     DeclareWar,
     Defend,
-    Withdraw
+    Withdraw,
+    FoodDispute
 });
 words!(Temperament {
     Generous,
@@ -68,7 +69,12 @@ words!(StoryAction {
     Defend,
     Withdraw,
     Guard,
-    Flee
+    Flee,
+    FoodDisputeStarted,
+    FoodDisputeSucceeded,
+    FoodDisputeFailed,
+    FoodDisputeCancelled,
+    FoodDisputeExpired
 });
 words!(BattleKind {
     Engaged,
@@ -145,6 +151,8 @@ pub struct Culture {
 pub struct Civilization {
     #[serde(default)]
     pub battles: Vec<BattleRecord>,
+    #[serde(default, skip_serializing_if = "FoodDisputes::is_empty")]
+    pub disputes: FoodDisputes,
     pub people: BTreeMap<u64, Person>,
     pub bonds: Vec<Bond>,
     pub cultures: BTreeMap<u64, Culture>,
@@ -168,6 +176,40 @@ fn living(residents: &[Resident], id: u64) -> bool {
         .any(|r| r.health > 0 && r.tribe_id == Some(id))
 }
 impl Civilization {
+    pub(crate) fn has_dispute_state(&self) -> bool {
+        !self.disputes.is_empty()
+            || self
+                .history
+                .iter()
+                .chain(self.people.values().flat_map(|p| p.memories.iter()))
+                .any(|s| {
+                    matches!(
+                        s.action,
+                        StoryAction::FoodDisputeStarted
+                            | StoryAction::FoodDisputeSucceeded
+                            | StoryAction::FoodDisputeFailed
+                            | StoryAction::FoodDisputeCancelled
+                            | StoryAction::FoodDisputeExpired
+                    )
+                })
+    }
+    pub(crate) fn record_dispute_result(&mut self, r: DisputeRecord) {
+        let action = match r.outcome {
+            DisputeOutcome::Success => StoryAction::FoodDisputeSucceeded,
+            DisputeOutcome::Failed => StoryAction::FoodDisputeFailed,
+            DisputeOutcome::Cancelled => StoryAction::FoodDisputeCancelled,
+            DisputeOutcome::Expired => StoryAction::FoodDisputeExpired,
+        };
+        self.record(Story {
+            tick: r.tick,
+            actor: r.intent.actor,
+            target: r.intent.target,
+            scope: Scope::Tribe,
+            action,
+            model: r.intent.model,
+            amount: i32::from(r.transferred),
+        });
+    }
     pub(crate) fn legacy_battle_compatible(&self) -> bool {
         let old = |s: &Story| {
             !matches!(
@@ -522,6 +564,24 @@ impl Civilization {
         let ids: BTreeSet<_> = residents.iter().map(|r| r.id).collect();
         let story = |s: &Story| {
             s.tick <= tick
+                && match s.action {
+                    StoryAction::FoodDisputeSucceeded => {
+                        s.scope == Scope::Tribe
+                            && s.target > 0
+                            && s.actor != s.target
+                            && (1..=4).contains(&s.amount)
+                    }
+                    StoryAction::FoodDisputeStarted
+                    | StoryAction::FoodDisputeFailed
+                    | StoryAction::FoodDisputeCancelled
+                    | StoryAction::FoodDisputeExpired => {
+                        s.scope == Scope::Tribe
+                            && s.target > 0
+                            && s.actor != s.target
+                            && s.amount == 0
+                    }
+                    _ => true,
+                }
                 && s.actor > 0
                 && match s.scope {
                     Scope::Resident => s.actor < next && s.target < next,
@@ -617,6 +677,7 @@ impl Civilization {
                         }
                     }
             })
+            && self.disputes.valid(tick, tribes, &self.battles)
             && self.history.len() <= HISTORY
             && self.history.windows(2).all(|w| w[0].tick <= w[1].tick)
             && self.history.iter().all(story)
@@ -807,10 +868,22 @@ impl Simulation {
                     CivilizationChoice::DeclareWar
                         | CivilizationChoice::Defend
                         | CivilizationChoice::Withdraw
+                        | CivilizationChoice::FoodDispute
                 )
         {
             return false;
         }
+        let quote = if choice == CivilizationChoice::FoodDispute {
+            let Some(q) = self
+                .food_dispute_quote_for(id, model)
+                .filter(|q| q.eligible)
+            else {
+                return false;
+            };
+            Some(q)
+        } else {
+            None
+        };
         let residents = self.residents();
         let Some(c) = self.civilization.as_mut() else {
             return false;
@@ -840,6 +913,32 @@ impl Simulation {
         let mut target = 0;
         let mut amount = 0;
         let action = match choice {
+            CivilizationChoice::FoodDispute => {
+                target = quote.and_then(|q| q.target).expect("validated quote");
+                if self.relations.status(id, target) == RelationStatus::Neutral {
+                    let event = self.relations.decide(
+                        &self.tribes,
+                        |t| living(&residents, t),
+                        DiplomaticAction {
+                            actor: id,
+                            target,
+                            kind: DiplomaticKind::DeclareWar,
+                        },
+                        self.tick,
+                        if model {
+                            DiplomaticOrigin::Model
+                        } else {
+                            DiplomaticOrigin::LocalRules
+                        },
+                    );
+                    if !matches!(event, DiplomaticEvent::Changed { .. }) {
+                        return false;
+                    }
+                    events.push(EventKind::Diplomacy { event });
+                }
+                c.disputes.start(self.tick, id, target, model);
+                StoryAction::FoodDisputeStarted
+            }
             CivilizationChoice::Defend | CivilizationChoice::Withdraw => {
                 let withdraw = choice == CivilizationChoice::Withdraw;
                 let desired = if withdraw {
@@ -1085,7 +1184,10 @@ impl Simulation {
             }
         }
         let culture = c.cultures.get_mut(&id).unwrap();
-        if matches!(action, StoryAction::DeclareWar | StoryAction::Betray) {
+        if matches!(
+            action,
+            StoryAction::DeclareWar | StoryAction::Betray | StoryAction::FoodDisputeStarted
+        ) {
             culture.stance = BattleStance::Defending;
         }
         if action == StoryAction::Peace
@@ -1100,7 +1202,10 @@ impl Simulation {
         if model {
             culture.last_model_decision = self.tick;
         }
-        culture.legitimacy = if matches!(action, StoryAction::Betray | StoryAction::DeclareWar) {
+        culture.legitimacy = if matches!(
+            action,
+            StoryAction::Betray | StoryAction::DeclareWar | StoryAction::FoodDisputeStarted
+        ) {
             culture.legitimacy.saturating_sub(15)
         } else {
             culture.legitimacy.saturating_add(5).min(100)
@@ -1116,7 +1221,7 @@ impl Simulation {
         });
         true
     }
-    pub(crate) fn civilization_step(&mut self, kinds: &mut Vec<EventKind>) {
+    pub(crate) fn civilization_step(&mut self, kinds: &mut Vec<EventKind>, external: &[u64]) {
         if self.civilization.is_none() {
             return;
         }
@@ -1187,6 +1292,18 @@ impl Simulation {
         let culture = self.civilization.as_ref().unwrap().cultures.clone();
         for (id, c) in culture {
             if !self.tick.wrapping_add(id * 17).is_multiple_of(CIVIC_PERIOD) {
+                continue;
+            }
+            if !external.contains(&id)
+                && c.faith == Faith::Sovereignty
+                && self.food_dispute_quote_for(id, false).is_some_and(|q| {
+                    q.eligible
+                        && q.foodless_hungry >= 3
+                        && u32::from(q.foodless_hungry) * 2 >= u32::from(q.living)
+                        && q.shortfall >= 4
+                })
+                && self.civic_decision(id, CivilizationChoice::FoodDispute, false, kinds)
+            {
                 continue;
             }
             let hostile = self

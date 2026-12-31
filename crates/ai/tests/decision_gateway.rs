@@ -1300,3 +1300,55 @@ fn crisis_wait_records_abstention_and_late_response_cannot_cross_seasons() {
     assert!(world.valley().unwrap().crisis_mandate.is_none());
     assert!(world.valley().unwrap().crisis_history.is_empty());
 }
+
+#[test]
+fn civilization_resource_dispute_requires_observed_native_eligibility_and_closed_scope() {
+    let mut world = Simulation::civilization_demo().unwrap();
+    let mut sched = Scheduler::new();
+    sched
+        .configure(config(AgentId::Tribe(1), "fixture", 4))
+        .unwrap();
+    let q = sched.poll(&world, 0).pop().unwrap();
+    assert_eq!(
+        sched.complete(
+            &mut world,
+            q.ticket,
+            1,
+            r#"{"action":"civilization","choice":"food_dispute"}"#
+        ),
+        Err(ScheduleError::Unauthorized)
+    );
+    let mut snap = world.snapshot();
+    snap.tribes[0].economy.stock.food = 0;
+    snap.tribes[1].economy.stock.food = 25;
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(1) {
+            r.hunger = 80;
+            r.food = 0;
+        }
+    }
+    let mut world = Simulation::restore(snap).unwrap();
+    let mut sched = Scheduler::new();
+    sched
+        .configure(config(AgentId::Tribe(1), "fixture", 4))
+        .unwrap();
+    let q = sched.poll(&world, 0).pop().unwrap();
+    let input = serde_json::to_value(&q.observation).unwrap();
+    assert_eq!(input["food_dispute"]["eligible"], true);
+    assert_eq!(input["food_dispute"]["target"], 2);
+    assert_eq!(
+        sched.complete(
+            &mut world,
+            q.ticket,
+            1,
+            r#"{"action":"civilization","choice":"food_dispute"}"#
+        ),
+        Ok(())
+    );
+    let events = world.step_with_ai_control([false; 2], &[1]);
+    sched.notify_events(&world, &events);
+    assert_eq!(
+        sched.public_reports().last().unwrap().outcome,
+        PublicOutcome::DisputeRecorded
+    );
+}

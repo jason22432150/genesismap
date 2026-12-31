@@ -1045,6 +1045,17 @@ mod tests {
                             .iter()
                             .all(|c| c["model"] == true && c["donor"] == 1));
                         json!({"strategy":"cooperative","mechanic":"surplus","evidence_round":evidence[0]["round"]}).to_string()
+                    } else if schema == "genesismap_tribe_action"
+                        && input["food_dispute"]["eligible"] == true
+                    {
+                        assert!(request["response_format"]["json_schema"]["schema"]["anyOf"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|v| v["properties"]["choice"]["enum"]
+                                .as_array()
+                                .is_some_and(|a| a.contains(&json!("food_dispute")))));
+                        json!({"action":"civilization","choice":"food_dispute"}).to_string()
                     } else if schema == "genesismap_valley_crisis" {
                         assert_eq!(input["valley"]["crisis"]["eligible"], true);
                         assert_eq!(input["id"], input["valley"]["crisis"]["actor"]);
@@ -1078,6 +1089,126 @@ mod tests {
                     result.unwrap();
                 }
             }
+        }
+    }
+
+    #[test]
+    fn civilization_food_dispute_loopback_native_receipt_and_settlement() {
+        let fixture = ModelFixture::start(false, Duration::ZERO);
+        let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+        snap.tribes[0].economy.stock.food = 0;
+        snap.tribes[1].economy.stock.food = 25;
+        for r in &mut snap.entities {
+            if r.tribe_id == Some(1) {
+                r.hunger = 80;
+                r.food = 0;
+            }
+            if r.combat_duty == genesis_core::CombatDuty::Guard {
+                r.x = if r.tribe_id == Some(1) { 28 } else { 29 };
+                r.y = 22;
+            }
+        }
+        let mut world = Simulation::restore(snap).unwrap();
+        let mut runtime = AiRuntime::new();
+        runtime
+            .set_profile(
+                "fixture",
+                &fixture.address,
+                "civ-fixture",
+                false,
+                false,
+                true,
+                false,
+            )
+            .unwrap();
+        runtime
+            .configure(&world, 0, 1, "fixture", 100, 8, false)
+            .unwrap();
+        runtime.tick(&mut world, &[]);
+        for _ in 0..300 {
+            runtime.tick(&mut world, &[]);
+            if world.highest_pending_model_serial() != 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(world.highest_pending_model_serial() != 0);
+        let events =
+            world.step_with_ai_control([false; 2], &runtime.civilization_external_control());
+        runtime.tick(&mut world, &events);
+        assert!(
+            serde_json::from_str::<Value>(&runtime.status()).unwrap()["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["outcome"] == "dispute_recorded")
+        );
+        assert!(world.civilization().unwrap().disputes.history.is_empty());
+        for _ in 0..60 {
+            world.step_with_ai_control([false; 2], &[1, 2, 3]);
+            if world
+                .civilization()
+                .unwrap()
+                .disputes
+                .pending
+                .first()
+                .is_some_and(|p| p.contacts[0] > p.contacts[1])
+            {
+                break;
+            }
+        }
+        let pending = world
+            .civilization()
+            .unwrap()
+            .disputes
+            .pending
+            .first()
+            .unwrap();
+        assert!(pending.contacts[0] > pending.contacts[1]);
+        let fixture_dir = std::env::var("GENESIS_DISPUTE_FIXTURE_DIR")
+            .ok()
+            .map(std::path::PathBuf::from);
+        if let Some(d) = &fixture_dir {
+            assert!(!d.join("pending.sqlite3").exists());
+            genesis_storage::save(
+                d.join("pending.sqlite3"),
+                &serde_json::to_string(&world.snapshot()).unwrap(),
+            )
+            .unwrap();
+        }
+        let mut snap = world.snapshot();
+        snap.tick = pending.expires - 1;
+        snap.tribes[0].economy.stock.food = 0;
+        snap.tribes[1].economy.stock.food = 25;
+        for r in &mut snap.entities {
+            if r.tribe_id == Some(1) {
+                r.hunger = 80;
+                r.food = 0;
+            }
+            r.combat_duty = genesis_core::CombatDuty::Civilian;
+        }
+        world = Simulation::restore(snap).unwrap();
+        world.step_with_ai_control([false; 2], &[1, 2, 3]);
+        let result = world
+            .civilization()
+            .unwrap()
+            .disputes
+            .history
+            .last()
+            .unwrap();
+        assert_eq!(result.outcome, genesis_core::DisputeOutcome::Success);
+        assert_eq!(
+            result.stock_before.iter().sum::<u32>(),
+            result.stock_after.iter().sum::<u32>()
+        );
+        println!("GENESIS_CIV_DISPUTE_NATIVE_MOCK {:?}", result);
+        if let Some(d) = &fixture_dir {
+            assert!(!d.join("settled.sqlite3").exists());
+            genesis_storage::save(
+                d.join("settled.sqlite3"),
+                &serde_json::to_string(&world.snapshot()).unwrap(),
+            )
+            .unwrap();
         }
     }
 

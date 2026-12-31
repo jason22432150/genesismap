@@ -16,6 +16,7 @@ var story: Label
 var people_story: Label
 var nation_story: Label
 var battle_story: Label
+var dispute_story: Label
 var battle_status: Label
 var battle_focus: Button
 var faction_rows: Dictionary = {}
@@ -90,6 +91,8 @@ func setup(owner: Control) -> void:
 	battle_focus = app._button(_tr("定位最新交鋒", "Locate latest engagement"), focus_battle, "ChronicleBattleFocus")
 	panes.battle.add_child(battle_focus)
 	_text(panes.battle, _tr("地圖：上綠條＝生命；下藍條＝精力；橘圈＝近期實際交鋒命中。衣色辨識村落。", "Map: upper green bar = health; lower blue bar = energy; orange ring = recent confirmed hit. Outfit color shows faction."), 14, Shell.MUTED)
+	dispute_story = _text(panes.battle, "", 16)
+	dispute_story.name = "ChronicleFoodDisputes"
 	battle_rows = app._column(panes.battle)
 	battle_story = _text(panes.battle, "", 16)
 	_text(panes.setup, _tr("建立新的三村世界。先在「更多 → AI」新增不同模型連線。每村的議會與一名代表居民可獨立選擇 AI；其餘居民仍會自主生活。", "Create a new three-village world. Add model profiles in More → AI first. Each council and one resident may use independent AI; all others live autonomously."), 16)
@@ -275,6 +278,12 @@ func _model(kind: String, id: int) -> String:
 	return _profiles.get("local", "Offline")
 
 func _action(code: String) -> String:
+	match code:
+		"food_dispute_started": return _tr("糧食爭端已登記","Food dispute recorded")
+		"food_dispute_succeeded": return _tr("糧食爭端成功","Food dispute succeeded")
+		"food_dispute_failed": return _tr("糧食爭端失敗","Food dispute failed")
+		"food_dispute_cancelled": return _tr("糧食爭端取消","Food dispute cancelled")
+		"food_dispute_expired": return _tr("糧食爭端逾期","Food dispute expired")
 	if not app.chinese:
 		return code.capitalize().replace("_", " ")
 	return {"declare_war":"宣戰","defend":"防守","withdraw":"撤軍","guard":"擔任守衛","flee":"逃離交鋒","peaceful":"和平","defending":"防守中","withdrawing":"撤軍中","engaged":"交鋒","withdrew":"撤離","approached":"接近敵對居民","fallen":"陣亡","generous":"慷慨","ambitious":"雄心","loyal":"忠誠","pragmatic":"務實","survival":"活下去","companionship":"尋求陪伴","family":"建立家庭","prosperity":"追求繁榮","hearth":"爐火信仰","exchange":"商旅信仰","sovereignty":"主權信仰","subsistence":"生存優先","craft":"發展工藝","territorial":"領土優先","neutral":"中立","allied":"同盟","hostile":"敵對","succession":"領袖接任","befriend":"結交朋友","betray":"背叛","court":"追求伴侶","care":"照顧","trade":"交易","pact":"締結盟約","peace":"議和","faith":"信仰","found_nation":"建立國家","birth":"出生","death":"死亡","partnership":"成為伴侶","rejected":"未成功","friendship":"建立友誼"}.get(code, code)
@@ -297,6 +306,14 @@ func _event(r: Dictionary) -> String:
 			effect = _tr("送出 %d 份食物","Gave %d food") % amount
 		"trade":
 			effect = _tr("交換雙方資源各 %d 份","Both sides exchanged %d goods") % amount
+		"food_dispute_started": effect = _tr("缺糧原因；已登記／未結算，轉移 0 糧","Food shortage; recorded / not settled, 0 food transferred")
+		"food_dispute_succeeded": effect = _tr("抽象爭端結算，%s → %s，實際轉移 %d 糧","Abstract dispute resolved, %s → %s, %d food actually transferred") % [other,subject,amount]
+		"food_dispute_failed", "food_dispute_cancelled", "food_dispute_expired":
+			effect = _tr("實際轉移 0 糧","0 food transferred")
+			for record: Dictionary in _view.get("civilization",{}).get("disputes",{}).get("history",[]):
+				if int(record.tick)==int(r.tick) and int(record.intent.actor)==actor and int(record.intent.target)==target:
+					effect += " · " + _dispute_reason(str(record.reason))
+					break
 		"declare_war": effect = _tr("外交轉為敵對，可發生真實交鋒","Diplomacy turned hostile; combat can follow")
 		"defend": effect = _tr("村落改為防守姿態","Village adopted defensive stance")
 		"withdraw": effect = _tr("村落改為撤軍姿態","Village adopted withdrawal stance")
@@ -310,6 +327,9 @@ func _event(r: Dictionary) -> String:
 		"death": effect = _tr("此人的人生結束","A life has ended")
 		"succession": effect = _tr("新領袖接任","A new leader took office")
 		_: effect = _tr("變化值 %d","Change %d") % amount
+	if code.begins_with("food_dispute_"):
+		var dispute_origin := _tr("模型","Model") if r.get("model",false) else _tr("離線","Offline")
+		return _tr("時刻 %d · %s\n發起 %s｜對象 %s · %s\n%s","Tick %d · %s\nInitiator %s | Other village %s · %s\n%s") % [int(r.get("tick",0)),dispute_origin,subject,other,_action(code),effect]
 	return "%s %d · %s\n%s · %s%s\n%s" % [_tr("時刻","Tick"),int(r.get("tick",0)),origin,subject,_action(code),(" → " + other) if target > 0 and target != actor else "",effect]
 
 func render() -> void:
@@ -320,6 +340,7 @@ func render() -> void:
 		people_story.text = story.text
 		nation_story.text = story.text
 		battle_story.text = story.text
+		dispute_story.text = story.text
 		battle_status.text = story.text
 		battle_focus.disabled = true
 		return
@@ -399,6 +420,57 @@ func render() -> void:
 			lines.append("")
 		nation_story.text = "\n".join(lines)
 
+func _dispute_reason(code: String) -> String:
+	match code:
+		"available": return _tr("原生缺糧且有人挨餓，可選","Native food shortage and hunger; available")
+		"combat_disabled": return _tr("戰鬥未開啟","Combat disabled")
+		"extinct": return _tr("村落已無在世居民","A village has no living residents")
+		"no_shortage": return _tr("糧食需求已解決","Food shortage resolved")
+		"no_hungry": return _tr("沒有挨餓且無攜糧居民","No hungry residents without carried food")
+		"no_room": return _tr("無庫容","No storage room")
+		"no_target": return _tr("無合格對方餘糧","No eligible neighbour surplus")
+		"busy": return _tr("已有爭端","Dispute already pending")
+		"cooldown": return _tr("冷卻中","Cooldown")
+		"peace": return _tr("已議和","Peace restored")
+		"withdrawn": return _tr("已撤離","Withdrawn")
+		"no_contact": return _tr("期限內無原生交鋒證據","No native engagement before expiry")
+		"no_advantage": return _tr("原生交鋒證據未形成優勢","No advantage in native engagement evidence")
+		"evidence_unavailable": return _tr("完整原生證據已無法核對","Complete native evidence no longer available")
+		"resolved": return _tr("原生交鋒證據通過抽象結算","Native engagement evidence passed abstract resolution")
+	return _tr("未知原因","Unknown cause")
+
+func _render_disputes(civ: Dictionary) -> void:
+	var disputes: Dictionary = civ.get("disputes", {})
+	var lines := PackedStringArray([_tr("糧食爭端 · 原生遊戲抽象結算","Food disputes · abstract native game resolution")])
+	var pending: Array = disputes.get("pending", [])
+	for intent: Dictionary in pending:
+		var who := _tr("發起 %s｜對象 %s","Initiator %s | Other village %s") % [_village(int(intent.actor)),_village(int(intent.target))]
+		var origin := _tr("模型","Model") if bool(intent.model) else _tr("離線","Offline")
+		lines.append(_tr("%s｜%s · 缺糧意圖已登記／未結算 · 截止T%d｜目前轉移 0 糧","%s | %s · food dispute recorded / not settled · due T%d | 0 food transferred") % [who,origin,int(intent.expires)])
+		lines.append(_tr("原生交鋒證據（發起:對象）%d:%d","Native engagement evidence (initiator:other) %d:%d") % [int(intent.contacts[0]),int(intent.contacts[1])])
+	lines.append(_tr("所有村落目前可用狀態","Current availability for every village"))
+	for tribe: Dictionary in _view.get("tribes",[]):
+		var q = tribe.get("food_dispute")
+		if q is Dictionary:
+			if bool(q.eligible):
+				lines.append(_tr("%s：缺%d糧、%d人挨餓，可選爭端或和平交易（最多%d糧）","%s: lacks %d food, %d hungry; optional dispute or peaceful trade (max %d)") % [_village(int(tribe.id)),int(q.shortfall),int(q.foodless_hungry),int(q.maximum_transfer)])
+			else:
+				lines.append("%s · %s" % [_village(int(tribe.id)),_dispute_reason(str(q.reason))])
+	var history: Array = disputes.get("history",[])
+	for i in range(history.size()-1,maxi(-1,history.size()-5),-1):
+		var r: Dictionary = history[i]
+		var a := _village(int(r.intent.actor))
+		var b := _village(int(r.intent.target))
+		var who := _tr("發起 %s｜對象 %s","Initiator %s | Other village %s") % [a,b]
+		var origin := _tr("模型","Model") if bool(r.intent.model) else _tr("離線","Offline")
+		var result := _action("food_dispute_"+({"success":"succeeded","failed":"failed","cancelled":"cancelled","expired":"expired"}.get(str(r.outcome),"")))
+		lines.append(_tr("T%d %s · %s｜%s｜%s","T%d %s · %s | %s | %s") % [int(r.tick),who,origin,result,_dispute_reason(str(r.reason))])
+		var transfer := _tr("實際轉移 0 糧","0 food transferred")
+		if int(r.transferred)>0:
+			transfer = _tr("實際轉移：%s → %s，%d 糧","Actual transfer: %s → %s, %d food transferred") % [b,a,int(r.transferred)]
+		lines.append(transfer+_tr("｜糧庫（%s:%s）%d:%d → %d:%d"," | stores (%s:%s) %d:%d → %d:%d") % [a,b,int(r.stock_before[0]),int(r.stock_before[1]),int(r.stock_after[0]),int(r.stock_after[1])])
+	dispute_story.text="\n".join(lines)
+
 ## Persisted native battle records are the sole source for the engagement journal.
 func _battle_event(r: Dictionary) -> String:
 	var kind := str(r.get("kind",""))
@@ -418,6 +490,7 @@ Engaged %s · HP −%d") % [int(r.tick),who,other,int(r.get("amount",0))]
 	return ""
 
 func _render_battle(civ: Dictionary) -> void:
+	_render_disputes(civ)
 	var records: Array = civ.get("battles",[])
 	var fighters := 0
 	var active_ids := {}
