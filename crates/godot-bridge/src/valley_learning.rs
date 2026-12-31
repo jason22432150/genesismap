@@ -22,7 +22,7 @@ pub const DEFAULT_LIMIT: u32 = 12;
 const JOB_CALLS: u32 = 5;
 const MAX_CASES: usize = 4;
 const MAX_VERSIONS: usize = 8;
-const REFLECTION_SYSTEM: &str = r#"You are a learning component for the game's current council, not a user assistant. Propose one typed strategy lesson. Return only {"strategy":"balanced|cautious|cooperative|reciprocal","mechanic":"surplus|spoilage|reciprocity|timing","evidence_round":NUMBER} with values chosen from the specified enums, not the literal pipe strings. Mechanics handbook v1 is immutable: each 60-tick season only the harvest donor can pledge; harvest may add up to 18, neighbour spoilage removes up to 14, gifts preserve at least 4 donor food, limited by need and room, at most 6. Repay only if donor owes neighbour; waiting creates no new pledge. Native forecasts are not guarantees. Learn only from the provided actual settled rounds. Select evidence from those rounds. Select a strategy compatible with your community's own survival and its own long-term cooperation or reciprocity goal. No free text, tools, commands, quantities or powers. The host evaluates a proposal on isolated copies before adoption."#;
+const REFLECTION_SYSTEM: &str = r#"You are a learning component for the game's current council, not a user assistant. Propose one typed strategy lesson. Return only {"strategy":"balanced|cautious|cooperative|reciprocal","mechanic":"surplus|spoilage|reciprocity|timing","evidence_round":NUMBER} with values chosen from the specified enums, not the literal pipe strings. Mechanics handbook v2 (peace-only) is immutable: each 60-tick season only the harvest donor can pledge; harvest may add up to 18, neighbour spoilage removes up to 14, gifts preserve at least 4 donor food, limited by need and room, at most 6. Repay only if donor owes neighbour; waiting creates no new pledge. Native forecasts are not guarantees. Learn only from the provided actual settled rounds. Select evidence from those rounds. Select a strategy compatible with your community's own survival and its own long-term cooperation or reciprocity goal. No free text, tools, commands, quantities or powers. The host evaluates a proposal on isolated copies before adoption."#;
 
 #[derive(Clone)]
 struct Captured {
@@ -435,6 +435,14 @@ impl Learning {
         let Some(quote) = world.valley_forecast() else {
             return;
         };
+        if world
+            .valley()
+            .is_some_and(|v| v.crisis_mandate.is_some() || v.tension_until >= quote.round)
+            || world.valley_crisis().is_some_and(|c| c.eligible)
+        {
+            state.pending = None;
+            return;
+        }
         if ticket.agent != AgentId::Tribe(quote.donor) {
             return;
         }
@@ -499,7 +507,15 @@ impl Learning {
             {
                 state.last_seen = council.round;
                 if let Some((capture, choice)) = state.recorded.take() {
-                    if council.model && council.round == capture.round && council.choice == choice {
+                    if council.model
+                        && council.round == capture.round
+                        && council.choice == choice
+                        && !valley
+                            .crisis_history
+                            .iter()
+                            .any(|c| c.round == council.round)
+                        && valley.tension_until < council.round
+                    {
                         if state.cases.len() == MAX_CASES {
                             state.cases.pop_front();
                         }
@@ -658,7 +674,7 @@ impl Learning {
     }
     fn sidecar(path: &str) -> std::path::PathBuf {
         let mut p = std::path::PathBuf::from(path).into_os_string();
-        p.push(".learning.sqlite");
+        p.push(format!(".learning-v{}.sqlite", learning::MECHANICS_VERSION));
         p.into()
     }
     fn check_sidecar(path: &std::path::Path) -> Result<bool, &'static str> {
@@ -1029,6 +1045,10 @@ mod tests {
                             .iter()
                             .all(|c| c["model"] == true && c["donor"] == 1));
                         json!({"strategy":"cooperative","mechanic":"surplus","evidence_round":evidence[0]["round"]}).to_string()
+                    } else if schema == "genesismap_valley_crisis" {
+                        assert_eq!(input["valley"]["crisis"]["eligible"], true);
+                        assert_eq!(input["id"], input["valley"]["crisis"]["actor"]);
+                        json!({"action":"crisis","choice":"raid"}).to_string()
                     } else {
                         assert_eq!(schema, "genesismap_valley_council");
                         let forecast = &input["valley"]["forecast"];
@@ -1061,6 +1081,95 @@ mod tests {
         }
     }
 
+    #[test]
+    fn receiver_crisis_mock_goes_through_actual_runtime_and_native_settlement() {
+        let fixture = ModelFixture::start(false, Duration::ZERO);
+        let mut snapshot = Simulation::valley_demo().unwrap().snapshot();
+        snapshot.tick = 59;
+        snapshot.tribes[0].economy.stock.food = 20;
+        snapshot.tribes[1].economy.stock.food = 0;
+        for r in &mut snapshot.entities {
+            if r.tribe_id == Some(2) {
+                r.hunger = 85;
+                r.food = 0;
+            }
+        }
+        let mut world = Simulation::restore(snapshot).unwrap();
+        assert!(world.valley_crisis().unwrap().eligible);
+        let mut runtime = AiRuntime::new();
+        runtime
+            .set_profile(
+                "fixture",
+                &fixture.address,
+                "crisis-fixture",
+                false,
+                false,
+                true,
+                false,
+            )
+            .unwrap();
+        runtime
+            .configure(&world, 0, 2, "fixture", 60, 8, false)
+            .unwrap();
+        runtime.tick(&mut world, &[]);
+        for _ in 0..300 {
+            runtime.tick(&mut world, &[]);
+            if world.highest_pending_model_serial() != 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(world.highest_pending_model_serial() != 0);
+        world
+            .queue(genesis_core::Command::ModelProposal {
+                serial: 999,
+                action: genesis_core::ModelAction::Granary {
+                    tribe_id: 1,
+                    choice: genesis_core::GranaryChoice::Keep,
+                },
+            })
+            .unwrap();
+        let events = world.step_with_crisis_control(runtime.crisis_external_control());
+        runtime.tick(&mut world, &events);
+        let valley = world.valley().unwrap();
+        let result = valley
+            .crisis_history
+            .last()
+            .expect("native crisis settlement");
+        assert!(result.model && result.actor == 2 && result.round == 1);
+        assert_eq!(
+            result.stock_before,
+            valley.history.last().unwrap().stock_after
+        );
+        assert_eq!(
+            result.stock_before.iter().sum::<u32>(),
+            result.stock_after.iter().sum::<u32>()
+        );
+        assert_eq!(
+            fixture.calls.lock().unwrap()[0].0,
+            "genesismap_valley_crisis"
+        );
+        assert!(
+            serde_json::from_str::<Value>(&runtime.status()).unwrap()["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["outcome"] == "crisis_recorded")
+        );
+        println!("GENESIS_CRISIS_NATIVE_MOCK {:?}", result);
+        // Opt-in QA handoff of this synthetic fixture; normal runs write nothing.
+        if let Ok(path) = std::env::var("GENESIS_CRISIS_FIXTURE_PATH") {
+            assert!(
+                !std::path::Path::new(&path).exists(),
+                "fixture must be a new path"
+            );
+            genesis_storage::save(
+                std::path::Path::new(&path),
+                &serde_json::to_string(&world.snapshot()).unwrap(),
+            )
+            .unwrap();
+        }
+    }
     #[test]
     fn local_runtime_reflects_on_settled_cases_and_evaluates_blind_pairs() {
         let fixture = ModelFixture::start(false, Duration::ZERO);
@@ -1373,9 +1482,19 @@ mod tests {
             std::env::temp_dir().join(format!("genesis-learning-meta-{}", std::process::id()));
         std::fs::create_dir(&scratch).unwrap();
         let path = scratch.join("world.sqlite");
+        // Mechanics v1 remains untouched, and v2 learning uses a fresh sidecar.
+        let old_sidecar = path.with_file_name(format!(
+            "{}.learning.sqlite",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        assert_ne!(Learning::sidecar(path.to_str().unwrap()), old_sidecar);
         let sidecar = Learning::sidecar(path.to_str().unwrap());
         genesis_storage::save(&path, a).unwrap();
         let payload = manager.metadata(a).unwrap();
+        let mut old_payload: Value = serde_json::from_str(&payload).unwrap();
+        old_payload["mechanics"] = json!(1);
+        genesis_storage::save(&old_sidecar, &old_payload.to_string()).unwrap();
+        let old_bytes = std::fs::read(&old_sidecar).unwrap();
         assert!(
             Learning::publish_new_sidecar(&sidecar, &payload, |_, _| Err(
                 "simulated_first_write_failure"
@@ -1474,6 +1593,7 @@ mod tests {
             .unwrap();
         assert!(manager.write_metadata(bad.to_str().unwrap(), a).is_err());
         assert_eq!(std::fs::read(&bad_sidecar).unwrap(), b"not sqlite");
+        assert_eq!(std::fs::read(&old_sidecar).unwrap(), old_bytes);
         #[cfg(unix)]
         {
             use std::os::unix::fs::{symlink, PermissionsExt};

@@ -2,6 +2,7 @@ extends PanelContainer
 ## Read-only journal in a separate fixed right host. Content minima do not
 ## drive the map layout. Chronological records come only from Rust.
 const Shell = preload("res://hud_shell.gd")
+const CrisisDisplay = preload("res://valley_crisis_display.gd")
 const BudgetDisplay = preload("res://ai_budget_display.gd")
 const HISTORY_CAP := 12
 var app: Control
@@ -331,9 +332,10 @@ func _choice(raw: String) -> String:
 		_: return _tr("未知糧約", "Unknown pledge")
 
 func _matches(record: Dictionary) -> bool:
+	var crisis: Dictionary = record.get("crisis", {})
 	match filter_key:
-		"model": return bool(record.model)
-		"local": return not bool(record.model)
+		"model": return bool(record.model) or (not crisis.is_empty() and bool(crisis.model))
+		"local": return not bool(record.model) or (not crisis.is_empty() and not bool(crisis.model))
 		"aid": return int(record.gift) > 0
 		_: return true
 
@@ -358,9 +360,14 @@ func _render_rows(anchor: Dictionary) -> void:
 		var origin := _tr("模型", "Model") if r.model else _tr("離線", "Offline")
 		var arrow := "−" if expanded else "+"
 		var row_text := _tr("%s 第%d季 · %s · %s · %s｜收+%d 潮−%d 援%d｜糧倉 %d:%d→%d:%d", "%s S%d · %s · %s · %s | harvest +%d spoil −%d aid %d | stocks %d:%d→%d:%d") % [arrow, round_id, _village(int(r.donor)), origin, _choice(str(r.choice)), int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])]
+		var crisis: Dictionary = r.get("crisis", {})
+		var crisis_text := CrisisDisplay.record(app, crisis) if not crisis.is_empty() else ""
+		if not crisis_text.is_empty(): row_text += "\n" + crisis_text
 		_row_buttons[index].text = row_text
 		_row_buttons[index].tooltip_text = row_text + "\n" + _tr("糧倉數字依西谷：東谷順序；點選展開詳情。", "Stock order is West:East. Click to expand details.")
 		_row_details[index].text = _tr("決策：%s｜收成 +%d｜鄰村受潮 −%d\n援助 %d｜糧倉 %d:%d → %d:%d（西:東）", "Decision: %s | Harvest +%d | neighbour spoilage −%d\nAid %d | Stores %d:%d → %d:%d (West:East)") % [_choice(str(r.choice)), int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])]
+		if not crisis_text.is_empty():
+			_row_details[index].text += "\n" + crisis_text + _tr("｜糧倉 %d:%d → %d:%d", " | stores %d:%d → %d:%d") % [int(crisis.stock_before[0]), int(crisis.stock_before[1]), int(crisis.stock_after[0]), int(crisis.stock_after[1])]
 		_row_details[index].visible = expanded
 		rows.get_child(index).show()
 		index += 1
@@ -434,7 +441,12 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	var language_changed: bool = _language != app.chinese
 	if language_changed: _localize()
 	var valley: Dictionary = view.valley
-	var history: Array = valley.history
+	var history: Array = valley.history.duplicate(true)
+	var crises: Array = valley.get("crisis_history", [])
+	for record: Dictionary in history:
+		for crisis: Dictionary in crises:
+			if int(record.round) == int(crisis.round):
+				record.crisis = crisis
 	var tick := int(view.tick)
 	var donor := floori(tick / 60.0) % 2 + 1
 	var balance := int(valley.balance)
@@ -442,12 +454,15 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	var west: Dictionary = view.tribes[0]
 	var east: Dictionary = view.tribes[1]
 	var summary_text := _tr("下次收成 %d Tick · %s｜%s\n西谷 %d 人 · 糧 %d｜%s\n東谷 %d 人 · 糧 %d｜%s", "Harvest in %d ticks · %s | %s\nWest %d · food %d | %s\nEast %d · food %d | %s") % [60 - tick % 60, _village(donor), ledger, int(west.members), int(west.economy.stock.food), _agent_summary(1, ai), int(east.members), int(east.economy.stock.food), _agent_summary(2, ai)]
+	var crisis_summary: String = CrisisDisplay.summary(app, view)
+	if CrisisDisplay.active(view) and not crisis_summary.is_empty(): summary_text += "\n" + crisis_summary
 	var adaptation: String = app.ai_panel.learning_summary(ai)
 	if not adaptation.is_empty(): summary_text += "\n" + adaptation
 	if summary.text != summary_text:
 		summary.text = summary_text
 		_queue_summary_layout()
 	var summary_tooltip := _tr("下次收成 %d Tick · %s｜%s\n西谷 %d 人 · 糧 %d｜%s\n東谷 %d 人 · 糧 %d｜%s", "Harvest in %d ticks · %s | %s\nWest %d living · food %d | %s\nEast %d living · food %d | %s") % [60 - tick % 60, _village(donor), ledger, int(west.members), int(west.economy.stock.food), _agent_summary(1, ai, false), int(east.members), int(east.economy.stock.food), _agent_summary(2, ai, false)]
+	if not crisis_summary.is_empty(): summary_tooltip += "\n" + crisis_summary
 	if not adaptation.is_empty(): summary_tooltip += "\n" + adaptation
 	if summary.tooltip_text != summary_tooltip:
 		summary.tooltip_text = summary_tooltip

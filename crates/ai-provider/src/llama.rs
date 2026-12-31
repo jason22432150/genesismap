@@ -19,6 +19,7 @@ pub enum ProviderCompatibility {
 pub enum ProposalScope {
     Tribe,
     ValleyCouncil,
+    ValleyCrisis,
     ValleyReflection,
     Resident,
     ChronicleTribe,
@@ -86,6 +87,13 @@ impl ProposalScope {
                 "genesismap_resident_action"
             }
             Self::ValleyReflection => unreachable!(),
+            Self::ValleyCrisis => {
+                actions.push(action(
+                    "crisis",
+                    Some(("choice", json!({"type":"string","enum":["abstain","raid"]}))),
+                ));
+                "genesismap_valley_crisis"
+            }
             Self::ValleyCouncil => {
                 actions.push(action(
                     "granary",

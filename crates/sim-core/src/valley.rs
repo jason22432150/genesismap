@@ -38,6 +38,67 @@ pub struct Council {
     pub living: [u16; 2],
     pub balance_after: i32,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrisisChoice {
+    Abstain,
+    Raid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrisisMandate {
+    pub round: u64,
+    pub choice: CrisisChoice,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrisisReason {
+    Available,
+    Extinct,
+    NoShortage,
+    NoHungry,
+    NoRoom,
+    NoFood,
+    Cooldown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrisisOutcome {
+    Abstained,
+    Averted,
+    Failed,
+    Success,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct CrisisQuote {
+    pub round: u64,
+    pub actor: u64,
+    pub eligible: bool,
+    pub reason: CrisisReason,
+    pub hungry: u16,
+    pub shortfall: u32,
+    pub maximum_transfer: u8,
+    pub tension_until: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrisisRecord {
+    pub round: u64,
+    pub actor: u64,
+    pub model: bool,
+    pub outcome: CrisisOutcome,
+    pub reason: CrisisReason,
+    pub stock_before: [u32; 2],
+    pub stock_after: [u32; 2],
+    pub transferred: u8,
+    pub tension_until: u64,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Valley {
@@ -45,6 +106,12 @@ pub struct Valley {
     pub balance: i32,
     pub mandates: [Option<Mandate>; 2],
     pub history: Vec<Council>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crisis_mandate: Option<CrisisMandate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crisis_history: Vec<CrisisRecord>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tension_until: u64,
 }
 
 /// Read-only estimate if the next council settled against the current world.
@@ -72,7 +139,127 @@ pub struct ValleyForecast {
     pub stock_if_share: [u32; 2],
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 impl Valley {
+    pub(crate) fn has_crisis_state(&self) -> bool {
+        self.crisis_mandate.is_some() || !self.crisis_history.is_empty() || self.tension_until != 0
+    }
+    pub(crate) fn crisis_quote(
+        &self,
+        round: u64,
+        tribes: &[Tribe],
+        living: [u16; 2],
+        hungry: [u16; 2],
+    ) -> CrisisQuote {
+        let donor = ((round - 1) % 2) as usize;
+        let actor = 1 - donor;
+        let own = &tribes[actor].economy;
+        let neighbour = &tribes[donor].economy;
+        let shortfall = u32::from(living[actor])
+            .clamp(4, 12)
+            .saturating_sub(own.stock.food);
+        let room = u64::from(own.capacity()).saturating_sub(own.stock.total());
+        let maximum = 4u32
+            .min(shortfall)
+            .min(neighbour.stock.food.saturating_sub(4))
+            .min(room as u32) as u8;
+        let reason = if living.contains(&0) {
+            CrisisReason::Extinct
+        } else if self.tension_until >= round {
+            CrisisReason::Cooldown
+        } else if shortfall == 0 {
+            CrisisReason::NoShortage
+        } else if hungry[actor] == 0 {
+            CrisisReason::NoHungry
+        } else if room == 0 {
+            CrisisReason::NoRoom
+        } else if maximum == 0 {
+            CrisisReason::NoFood
+        } else {
+            CrisisReason::Available
+        };
+        CrisisQuote {
+            round,
+            actor: actor as u64 + 1,
+            eligible: reason == CrisisReason::Available,
+            reason,
+            hungry: hungry[actor],
+            shortfall,
+            maximum_transfer: maximum,
+            tension_until: self.tension_until,
+        }
+    }
+
+    pub(crate) fn settle_crisis(
+        &mut self,
+        round: u64,
+        seed: u64,
+        tribes: &mut [Tribe],
+        living: [u16; 2],
+        hungry: [u16; 2],
+        model_controlled: bool,
+    ) {
+        let quote = self.crisis_quote(round, tribes, living, hungry);
+        let actor = (quote.actor - 1) as usize;
+        let donor = 1 - actor;
+        let mandate = self.crisis_mandate.take().filter(|m| m.round == round);
+        // A real external controller never inherits an offline raid on errors.
+        // Offline choices require severe pressure and the reciprocal village's
+        // distrust (unreturned aid), not merely a lean store.
+        let offline = !model_controlled
+            && quote.eligible
+            && quote.hungry >= 3
+            && u32::from(quote.hungry) * 2 >= u32::from(living[actor])
+            && quote.shortfall >= 4
+            && (if actor == 0 {
+                self.balance > 0
+            } else {
+                self.balance < 0
+            });
+        let choice = mandate
+            .map(|m| m.choice)
+            .or(offline.then_some(CrisisChoice::Raid));
+        let Some(choice) = choice else {
+            return;
+        };
+        let stock_before = [tribes[0].economy.stock.food, tribes[1].economy.stock.food];
+        let mut transferred = 0;
+        let outcome = match choice {
+            CrisisChoice::Abstain => CrisisOutcome::Abstained,
+            CrisisChoice::Raid if !quote.eligible => CrisisOutcome::Averted,
+            CrisisChoice::Raid => {
+                self.tension_until = round.saturating_add(2);
+                // Reproducible abstract game event; no real-world combat parameters.
+                if crate::map::mix(seed ^ crate::map::mix(round)).is_multiple_of(2) {
+                    transferred = quote.maximum_transfer;
+                    tribes[actor].economy.stock.food += u32::from(transferred);
+                    tribes[donor].economy.stock.food -= u32::from(transferred);
+                    CrisisOutcome::Success
+                } else {
+                    CrisisOutcome::Failed
+                }
+            }
+        };
+        let stock_after = [tribes[0].economy.stock.food, tribes[1].economy.stock.food];
+        if self.crisis_history.len() == HISTORY {
+            self.crisis_history.remove(0);
+        }
+        self.crisis_history.push(CrisisRecord {
+            round,
+            actor: quote.actor,
+            model: mandate.is_some(),
+            outcome,
+            reason: quote.reason,
+            stock_before,
+            stock_after,
+            transferred,
+            tension_until: self.tension_until,
+        });
+    }
+
     pub(crate) fn valid(&self, tick: u64, tribes: &[Tribe]) -> bool {
         if tribes.len() < 2 || self.history.len() > HISTORY {
             return false;
@@ -95,7 +282,16 @@ impl Valley {
                         .all(|&n| usize::from(n) <= crate::POPULATION_LIMIT)
                     && (round != 1 || r.balance_after == i32::from(r.gift))
                     && u64::from(r.balance_after.unsigned_abs()) <= round.saturating_mul(6)
-                    && r.gift <= 6
+                    && r.gift
+                        <= if self
+                            .crisis_history
+                            .iter()
+                            .any(|c| c.round < round && round <= c.tension_until)
+                        {
+                            3
+                        } else {
+                            6
+                        }
                     && r.harvest <= 18
                     && r.spoiled <= 14
                     && r.stock_before[from].checked_sub(u32::from(r.gift))
@@ -118,6 +314,55 @@ impl Valley {
             })
             && self.history.last().map_or(0, |v| v.balance_after) == self.balance
             && self.mandates.iter().flatten().all(|m| m.round == end + 1)
+            && self.crisis_mandate.is_none_or(|m| m.round == end + 1)
+            && self.crisis_history.len() <= HISTORY
+            && self.tension_until <= end.saturating_add(2)
+            && self.crisis_history.iter().enumerate().all(|(i, c)| {
+                let actor = (c.round % 2) as usize;
+                let donor = 1 - actor;
+                let attempt = matches!(c.outcome, CrisisOutcome::Success | CrisisOutcome::Failed);
+                let previous_tension = if i > 0 {
+                    Some(self.crisis_history[i - 1].tension_until)
+                } else if self.crisis_history.len() < HISTORY {
+                    Some(0)
+                } else {
+                    None
+                };
+                c.round > 0
+                    && c.round <= end
+                    && c.actor == actor as u64 + 1
+                    && (i == 0 || self.crisis_history[i - 1].round < c.round)
+                    && c.transferred <= 4
+                    && (c.model || attempt)
+                    && (c.transferred == 0 || c.stock_after[donor] >= 4)
+                    && previous_tension.is_none_or(|prev| {
+                        if attempt {
+                            c.round > prev
+                        } else {
+                            c.tension_until == prev
+                        }
+                    })
+                    && c.stock_before
+                        .iter()
+                        .chain(c.stock_after.iter())
+                        .all(|n| *n <= 120)
+                    && c.stock_before[actor].checked_add(u32::from(c.transferred))
+                        == Some(c.stock_after[actor])
+                    && c.stock_before[donor].checked_sub(u32::from(c.transferred))
+                        == Some(c.stock_after[donor])
+                    && (c.outcome == CrisisOutcome::Success) == (c.transferred > 0)
+                    && (!matches!(c.outcome, CrisisOutcome::Success | CrisisOutcome::Failed)
+                        || (c.reason == CrisisReason::Available
+                            && c.tension_until == c.round.saturating_add(2)))
+                    && (c.outcome != CrisisOutcome::Averted || c.reason != CrisisReason::Available)
+                    && c.tension_until <= c.round.saturating_add(2)
+                    && self
+                        .history
+                        .iter()
+                        .find(|r| r.round == c.round)
+                        .is_none_or(|r| r.stock_after == c.stock_before)
+            })
+            && self.crisis_history.last().map_or(0, |c| c.tension_until) == self.tension_until
     }
     fn forecast(&self, round: u64, tribes: &[Tribe], living: [u16; 2]) -> ValleyForecast {
         let from = ((round - 1) % 2) as usize;
@@ -147,7 +392,8 @@ impl Valley {
             .saturating_sub(poor.stock.total().saturating_sub(u64::from(spoiled)))
             as u32;
         let gift = if living[from] > 0 && living[to] > 0 {
-            6.min(stock_after[from].saturating_sub(4))
+            (if self.tension_until >= round { 3 } else { 6 })
+                .min(stock_after[from].saturating_sub(4))
                 .min(need)
                 .min(room) as u8
         } else {
@@ -235,6 +481,24 @@ impl Valley {
 impl Simulation {
     pub fn valley(&self) -> Option<&Valley> {
         self.valley.as_ref()
+    }
+    pub fn valley_crisis(&self) -> Option<CrisisQuote> {
+        self.valley_crisis_at(self.tick / COUNCIL_PERIOD + 1)
+    }
+    pub(crate) fn valley_crisis_at(&self, round: u64) -> Option<CrisisQuote> {
+        let valley = self.valley.as_ref()?;
+        let mut living = [0; 2];
+        let mut hungry = [0; 2];
+        for r in self.residents() {
+            if let Some(id @ (1 | 2)) = r.tribe_id.filter(|_| r.health > 0) {
+                let i = (id - 1) as usize;
+                living[i] += 1;
+                if r.hunger >= 70 && r.food == 0 {
+                    hungry[i] += 1;
+                }
+            }
+        }
+        Some(valley.crisis_quote(round, &self.tribes, living, hungry))
     }
     pub fn valley_forecast(&self) -> Option<ValleyForecast> {
         let valley = self.valley.as_ref()?;
@@ -371,5 +635,157 @@ mod forecast_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod crisis_tests {
+    use super::*;
+    #[test]
+    fn crisis_is_a_separate_conserved_settlement_and_old_state_remains_peaceful() {
+        let s = Simulation::valley_demo().unwrap();
+        let mut tribes = s.tribes.clone();
+        tribes[0].economy.stock.food = 20;
+        tribes[1].economy.stock.food = 0;
+        let mut v = Valley::default();
+        v.mandates[0] = Some(Mandate {
+            round: 1,
+            choice: GranaryChoice::Keep,
+        });
+        assert!(v.crisis_quote(1, &tribes, [8, 8], [0, 4]).eligible);
+        v.crisis_mandate = Some(CrisisMandate {
+            round: 1,
+            choice: CrisisChoice::Raid,
+        });
+        v.council(60, &mut tribes, [8, 8]);
+        v.settle_crisis(1, 81, &mut tribes, [8, 8], [0, 4], true);
+        let gift = v.history.last().unwrap();
+        let crisis = v.crisis_history.last().unwrap();
+        assert_eq!(gift.gift, 0);
+        assert_eq!(gift.stock_after, crisis.stock_before);
+        assert_eq!(
+            crisis.stock_before.iter().sum::<u32>(),
+            crisis.stock_after.iter().sum::<u32>()
+        );
+        assert!(crisis.transferred <= 4);
+        assert_eq!(crisis.actor, 2);
+        assert!(v.tension_until > 1);
+        assert!(!v.crisis_quote(2, &tribes, [8, 8], [4, 0]).eligible);
+        assert_eq!(v.balance, 0);
+    }
+    #[test]
+    fn fixed_world_seed_does_not_permanently_favour_either_receiving_village() {
+        let s = Simulation::valley_demo().unwrap();
+        for parity in [0, 1] {
+            let mut success = false;
+            let mut failure = false;
+            for round in (1..25).filter(|r| r % 2 == parity) {
+                let mut tribes = s.tribes.clone();
+                let actor = (round % 2) as usize;
+                tribes[actor].economy.stock.food = 0;
+                tribes[1 - actor].economy.stock.food = 20;
+                let mut v = Valley {
+                    crisis_mandate: Some(CrisisMandate {
+                        round,
+                        choice: CrisisChoice::Raid,
+                    }),
+                    ..Valley::default()
+                };
+                v.settle_crisis(round, 81, &mut tribes, [8, 8], [4, 4], true);
+                let r = v.crisis_history[0];
+                success |= r.outcome == CrisisOutcome::Success;
+                failure |= r.outcome == CrisisOutcome::Failed;
+            }
+            assert!(
+                success && failure,
+                "each receiver must have both possible results in same seed"
+            );
+        }
+    }
+    #[test]
+    fn offline_requires_pressure_unreturned_aid_and_no_model_authority() {
+        let s = Simulation::valley_demo().unwrap();
+        for (controlled, balance, hungry, expected) in [
+            (false, -6, [0, 4], true),
+            (true, -6, [0, 4], false),
+            (false, 0, [0, 4], false),
+            (false, -6, [0, 1], false),
+        ] {
+            let mut tribes = s.tribes.clone();
+            tribes[0].economy.stock.food = 20;
+            tribes[1].economy.stock.food = 0;
+            let mut v = Valley {
+                balance,
+                ..Valley::default()
+            };
+            v.settle_crisis(1, 81, &mut tribes, [8, 8], hungry, controlled);
+            assert_eq!(!v.crisis_history.is_empty(), expected);
+        }
+    }
+    #[test]
+    fn normal_gift_can_avert_raid_and_full_store_or_no_food_blocks_it() {
+        let s = Simulation::valley_demo().unwrap();
+        let mut tribes = s.tribes.clone();
+        tribes[0].economy.stock.food = 24;
+        tribes[1].economy.stock.food = 2;
+        let mut v = Valley {
+            crisis_mandate: Some(CrisisMandate {
+                round: 1,
+                choice: CrisisChoice::Raid,
+            }),
+            ..Valley::default()
+        };
+        v.council(60, &mut tribes, [4, 4]);
+        let gift = v.history[0];
+        assert_eq!(gift.gift, 4);
+        v.settle_crisis(1, 81, &mut tribes, [4, 4], [0, 4], true);
+        assert_eq!(v.crisis_history[0].outcome, CrisisOutcome::Averted);
+        assert_eq!(v.crisis_history[0].transferred, 0);
+        assert_eq!(v.tension_until, 0);
+        tribes[0].economy.stock.food = 4;
+        tribes[1].economy.stock.food = 0;
+        assert_eq!(
+            v.crisis_quote(1, &tribes, [4, 4], [0, 4]).reason,
+            CrisisReason::NoFood
+        );
+        tribes[0].economy.stock.food = 20;
+        tribes[1].economy.stock.wood = tribes[1].economy.capacity();
+        assert_eq!(
+            v.crisis_quote(1, &tribes, [4, 4], [0, 4]).reason,
+            CrisisReason::NoRoom
+        );
+    }
+    #[test]
+    fn restored_crisis_records_reject_forged_cooldown_and_offline_abstention() {
+        let s = Simulation::valley_demo().unwrap();
+        let mut tribes = s.tribes.clone();
+        let mut v = Valley::default();
+        for round in 1..=2 {
+            let actor = (round % 2) as usize;
+            let donor = 1 - actor;
+            tribes[actor].economy.stock.food = 0;
+            tribes[donor].economy.stock.food = 20;
+            v.mandates[donor] = Some(Mandate {
+                round,
+                choice: GranaryChoice::Keep,
+            });
+            v.crisis_mandate = Some(CrisisMandate {
+                round,
+                choice: CrisisChoice::Raid,
+            });
+            v.council(round * COUNCIL_PERIOD, &mut tribes, [8, 8]);
+            v.settle_crisis(round, 81, &mut tribes, [8, 8], [4, 4], true);
+        }
+        assert!(v.valid(120, &tribes));
+        assert_eq!(v.crisis_history[1].outcome, CrisisOutcome::Averted);
+        let mut forged = v.clone();
+        forged.crisis_history[1].model = false;
+        assert!(!forged.valid(120, &tribes));
+        let mut forged = v.clone();
+        forged.crisis_history[1].outcome = CrisisOutcome::Failed;
+        forged.crisis_history[1].reason = CrisisReason::Available;
+        forged.crisis_history[1].tension_until = 4;
+        forged.tension_until = 4;
+        assert!(!forged.valid(120, &tribes));
     }
 }

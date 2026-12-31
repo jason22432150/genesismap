@@ -42,3 +42,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 - Rust workspace 的 learning 與 valley_learning 回歸：typed lesson 證據、真實 native snapshot clone、匱乏 always-share 負對照、真正合成 loopback 5 呼叫 train/盲 holdout 採用與拒絕、取消在途、retry 證據、共享實體 slot、獨立預算、same model save/stage/rollback、上一世代 digest 跨槽及 malformed/初次失敗/滿版本拒絕。
 - tools/run_client.py --smoke 納入 LEARNING_UI_PASS 與 GENESIS_LEARNING_NATIVE_UI_OK；後者以真的 native bridge、合成 loopback profile（不推進 Tick、不送請求），驗證上帝模式明確設定、12→24、有限模型拒絕、觀察者禁止、正常預算及原生世界不變。模型反思、配對與採用流程在 Rust 真實 native 測試中由自管 localhost fixture 回覆；從未使用真實模型、憑證或付費推論。
 - P07-T32-R01 本次 Mac 實際結果：完整 Rust 221/0/7 ignored、fmt/clippy/build通過；Godot 兩種學習 UI probe、現有 valley、journal、world setup、主場景30 markers rc0。獨立 project 名和 custom user dir、獨立 HOME、合成世界，不接觸公開/真實資料。Windows/Linux CI 尚未執行；測試不能證明真實模型收斂或訓練品質。
+
+### P07-T33-R01 雙谷危機驗收
+
+- Rust locked offline workspace 231/0/7 ignored；core 覆蓋不守糧、實際轉移守恆、援助化解、離線自主／外部代理不強制、同一種子東西各有成功及失敗、無庫容/對方餘量、重複/晚到/越權、存檔偽造來源及冷卻；v16 空危機相容，legacy 不得夾新危機。舊和平八季完全保留。
+- AI provider strict schema 專用 crisis scope；native mock 確認真實 runtime 接收村 request／原生登記／結算，38:0→34:4，舊 scope、T32 五請求學習系統與隔離重播全部通過；機制版本2 metadata 路徑獨立且覆核舊實際 SQLite v1 bytes 不變。外部 loopback mock 非真實模型。
+- Godot 新 probe `GENESIS_VALLEY_CRISIS_UI_OK` 納入 tools/run_client.py；額外 opt-in test-owned synthetic SQLite 以環境變數指定給 probe 驗證真實遊戲讀檔與結果。涵蓋 pending/混合來源、雙語、取消、不採取、無舊欄位、map geometry。舊 journal/multi-model/learning/native terrain/world wizard/main smoke rc0；main 30 markers。非危機額外摘要原先造成大字可見列 6→5，修為完整提示與側欄保留原因、活躍才展開，舊 density 驗收再通過。原生場景均唯一隔離 project/profile；不取代跨平台 CI。

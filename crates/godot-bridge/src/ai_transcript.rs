@@ -244,6 +244,7 @@ impl Transcript {
                     PublicOutcome::Wait => "accepted",
                     PublicOutcome::Executed => "applied",
                     PublicOutcome::PledgeRecorded => "pledge_recorded",
+                    PublicOutcome::CrisisRecorded => "crisis_recorded",
                     PublicOutcome::Rejected => "rejected",
                     PublicOutcome::Queued => "queued",
                     _ => continue,

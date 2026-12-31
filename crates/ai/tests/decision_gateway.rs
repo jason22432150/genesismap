@@ -1217,3 +1217,86 @@ fn external_learning_reservation_never_expands_physical_gameplay_slots() {
         .is_empty());
     assert_eq!(scheduler.total_attempts(), 3);
 }
+
+#[test]
+fn valley_receiver_dispatches_only_a_genuine_crisis_and_cannot_send_a_pledge() {
+    let mut snap = Simulation::valley_demo().unwrap().snapshot();
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(2) {
+            r.food = 0;
+            r.hunger = 85;
+        }
+    }
+    snap.tribes[0].economy.stock.food = 20;
+    snap.tribes[1].economy.stock.food = 0;
+    let mut world = Simulation::restore(snap).unwrap();
+    let mut sched = Scheduler::new();
+    let receiver = AgentId::Tribe(2);
+    sched.configure(config(receiver, "fixture", 4)).unwrap();
+    let request = sched.poll(&world, 0).pop().expect("eligible receiver");
+    let input = serde_json::to_value(&request.observation).unwrap();
+    assert_eq!(input["valley"]["crisis"]["eligible"], true);
+    assert_eq!(input["valley"]["crisis"]["actor"], 2);
+    assert_eq!(
+        sched.complete(
+            &mut world,
+            request.ticket,
+            1,
+            r#"{"action":"granary","choice":"share"}"#
+        ),
+        Err(ScheduleError::Unauthorized)
+    );
+    assert!(sched.poll(&world, 300).is_empty());
+}
+
+#[test]
+fn crisis_wait_records_abstention_and_late_response_cannot_cross_seasons() {
+    let mut snap = Simulation::valley_demo().unwrap().snapshot();
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(2) {
+            r.food = 0;
+            r.hunger = 85;
+        }
+    }
+    snap.tribes[0].economy.stock.food = 20;
+    snap.tribes[1].economy.stock.food = 0;
+    let mut world = Simulation::restore(snap.clone()).unwrap();
+    let mut sched = Scheduler::new();
+    sched
+        .configure(config(AgentId::Tribe(2), "fixture", 4))
+        .unwrap();
+    let request = sched.poll(&world, 0).pop().unwrap();
+    sched
+        .complete(&mut world, request.ticket, 1, r#"{"action":"wait"}"#)
+        .unwrap();
+    let events = world.step();
+    sched.notify_events(&world, &events);
+    assert_eq!(
+        world.valley().unwrap().crisis_mandate.unwrap().choice,
+        genesis_core::CrisisChoice::Abstain
+    );
+    assert_eq!(
+        sched.public_reports().last().unwrap().outcome,
+        PublicOutcome::CrisisRecorded
+    );
+    assert!(sched.poll(&world, 300).is_empty());
+    snap.tick = 59;
+    let mut world = Simulation::restore(snap).unwrap();
+    let mut sched = Scheduler::new();
+    sched
+        .configure(config(AgentId::Tribe(2), "fixture", 4))
+        .unwrap();
+    let request = sched.poll(&world, 0).pop().unwrap();
+    world.step_with_crisis_control([true; 2]);
+    assert_eq!(
+        sched.complete(
+            &mut world,
+            request.ticket,
+            1,
+            r#"{"action":"crisis","choice":"raid"}"#
+        ),
+        Err(ScheduleError::Stale)
+    );
+    assert!(world.valley().unwrap().crisis_mandate.is_none());
+    assert!(world.valley().unwrap().crisis_history.is_empty());
+}

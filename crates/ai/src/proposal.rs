@@ -1,6 +1,7 @@
 use crate::{AgentId, ScheduleError};
 use genesis_core::{
-    Building, CivilizationChoice, GranaryChoice, ModelAction, NationPolicy, SocialChoice,
+    Building, CivilizationChoice, CrisisChoice, GranaryChoice, ModelAction, NationPolicy,
+    SocialChoice,
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,7 @@ pub enum Proposal {
     Social { choice: SocialChoice },
     Civilization { choice: CivilizationChoice },
     Granary { choice: GranaryChoice },
+    Crisis { choice: CrisisChoice },
     Wait,
     Rest {},
     Build { building: Building },
@@ -31,6 +33,7 @@ impl Proposal {
             Social { choice: SocialChoice },
             Civilization { choice: CivilizationChoice },
             Granary { choice: GranaryChoice },
+            Crisis { choice: CrisisChoice },
             Wait {},
             Rest {},
             Build { building: Building },
@@ -43,6 +46,7 @@ impl Proposal {
             Strict::Social { choice } => Self::Social { choice },
             Strict::Civilization { choice } => Self::Civilization { choice },
             Strict::Granary { choice } => Self::Granary { choice },
+            Strict::Crisis { choice } => Self::Crisis { choice },
             Strict::Wait {} => Self::Wait,
             Strict::Rest {} => Self::Rest {},
             // Repeatable explicit plots are selected by native local policy

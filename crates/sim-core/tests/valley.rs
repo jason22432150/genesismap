@@ -96,3 +96,72 @@ fn council_forecast_is_native_and_wrong_donor_is_rejected() {
     assert!(s.valley().unwrap().mandates[1].is_none());
     assert!(s.valley_forecast().is_some());
 }
+
+#[test]
+fn crisis_requires_an_eligible_receiver_and_round_and_cannot_duplicate() {
+    use genesis_core::{CrisisChoice, EventKind};
+    let mut snap = Simulation::valley_demo().unwrap().snapshot();
+    for r in &mut snap.entities {
+        if r.tribe_id == Some(2) {
+            r.food = 0;
+            r.hunger = 85;
+        }
+    }
+    snap.tribes[0].economy.stock.food = 20;
+    snap.tribes[1].economy.stock.food = 0;
+    let mut sim = Simulation::restore(snap).unwrap();
+    assert!(sim.valley_crisis().unwrap().eligible);
+    for (serial, tribe_id, round) in [(1, 1, 1), (2, 2, 2), (3, 2, 1), (4, 2, 1)] {
+        sim.queue(Command::ModelProposal {
+            serial,
+            action: ModelAction::Crisis {
+                tribe_id,
+                round,
+                choice: CrisisChoice::Raid,
+            },
+        })
+        .unwrap();
+    }
+    let accepted: Vec<_> = sim
+        .step()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::ModelResolved {
+                serial,
+                applied: true,
+            } => Some(serial),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(accepted, vec![3]);
+    assert!(sim.valley().unwrap().crisis_mandate.is_some());
+    let mut invalid_old = sim.snapshot();
+    invalid_old.version = 16;
+    assert!(Simulation::restore(invalid_old).is_err());
+}
+
+#[test]
+fn ordinary_eight_season_benchmark_preserves_peace_and_v16_legacy() {
+    let mut world = Simulation::valley_demo().unwrap();
+    let mut old = world.snapshot();
+    old.version = 16;
+    let old: genesis_core::Snapshot =
+        serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+    let mut loaded = Simulation::restore(old).unwrap();
+    assert_eq!(world.snapshot(), loaded.snapshot());
+    while world.tick() < 480 {
+        assert_eq!(world.step(), loaded.step());
+    }
+    let valley = world.valley().unwrap();
+    assert_eq!(valley.history.len(), 8);
+    assert!(valley.crisis_history.is_empty());
+    assert_eq!(valley.tension_until, 0);
+    println!(
+        "PEACEFUL_EIGHT_SEASONS {:?}",
+        valley.history.iter().map(|c| c.living).collect::<Vec<_>>()
+    );
+    assert!(valley
+        .history
+        .iter()
+        .all(|c| c.living.iter().all(|n| *n > 0)));
+}

@@ -674,7 +674,9 @@ impl GenesisWorld {
     fn advance_one(&mut self) -> usize {
         self.session.mark_used();
         let paint_baseline = self.overview.paint_baseline(&self.sim);
-        let events = self.sim.step();
+        let events = self
+            .sim
+            .step_with_crisis_control(self.ai.crisis_external_control());
         self.overview.step(&self.sim, paint_baseline);
         if self.session != WorldSession::Tutorial {
             self.ai.tick(&mut self.sim, &events);
@@ -1590,6 +1592,7 @@ impl GenesisWorld {
             "combat_enabled": self.sim.combat_enabled(),
             "ecology_enabled": self.sim.ecology_enabled(),
             "valley":self.sim.valley(),
+            "valley_crisis": self.sim.valley_crisis(),
             "civilization":self.sim.civilization(),
         });
         GString::from(view.to_string().as_str())

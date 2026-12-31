@@ -14,7 +14,10 @@ mod tribe;
 mod valley;
 mod world_setup;
 pub use civilization::*;
-pub use valley::{Council, GranaryChoice, Mandate, Valley, ValleyForecast, COUNCIL_PERIOD};
+pub use valley::{
+    Council, CrisisChoice, CrisisMandate, CrisisOutcome, CrisisQuote, CrisisReason, CrisisRecord,
+    GranaryChoice, Mandate, Valley, ValleyForecast, COUNCIL_PERIOD,
+};
 pub use world_setup::{MapPreset, Scenario, VillageSpec, WorldSetup};
 
 pub use authority::{Capability, Role};
@@ -45,7 +48,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 16;
+pub const SNAPSHOT_VERSION: u32 = 17;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -141,6 +144,11 @@ pub enum ModelAction {
         tribe_id: u64,
         choice: GranaryChoice,
     },
+    Crisis {
+        tribe_id: u64,
+        round: u64,
+        choice: CrisisChoice,
+    },
     Rest {
         resident_id: u64,
     },
@@ -162,6 +170,7 @@ impl ModelAction {
     fn tribe_action(self) -> Option<TribeAction> {
         Some(match self {
             Self::Granary { .. }
+            | Self::Crisis { .. }
             | Self::Rest { .. }
             | Self::Social { .. }
             | Self::Civilization { .. } => return None,
@@ -748,6 +757,11 @@ impl Simulation {
     }
 
     pub fn step(&mut self) -> Vec<Event> {
+        self.step_with_crisis_control([false; 2])
+    }
+    /// External assignment suppresses offline crisis action, including failures.
+    /// Not part of durable world state; explicit recorded mandates still settle.
+    pub fn step_with_crisis_control(&mut self, external: [bool; 2]) -> Vec<Event> {
         let Some(next) = self.tick.checked_add(1) else {
             return vec![Event {
                 tick: self.tick,
@@ -847,6 +861,28 @@ impl Simulation {
                             false
                         };
                         EventKind::ModelResolved { serial, applied }
+                    } else if let ModelAction::Crisis {
+                        tribe_id,
+                        round,
+                        choice,
+                    } = action
+                    {
+                        let current_round = self.tick.div_ceil(COUNCIL_PERIOD);
+                        let eligible = current_round == round
+                            && self
+                                .valley_crisis_at(round)
+                                .is_some_and(|q| q.actor == tribe_id && q.eligible);
+                        let applied = if let Some(v) = self
+                            .valley
+                            .as_mut()
+                            .filter(|v| eligible && v.crisis_mandate.is_none())
+                        {
+                            v.crisis_mandate = Some(CrisisMandate { round, choice });
+                            true
+                        } else {
+                            false
+                        };
+                        EventKind::ModelResolved { serial, applied }
                     } else if let ModelAction::Rest { resident_id } = action {
                         if self.world.query::<&Resident>().iter().any(|(_, resident)| {
                             resident.id == resident_id
@@ -923,7 +959,7 @@ impl Simulation {
                 kind,
             });
         }
-        self.life_step(first_new_id, &rest_requests, &mut events);
+        self.life_step(first_new_id, &rest_requests, &mut events, external);
         events
     }
 
@@ -932,6 +968,7 @@ impl Simulation {
         first_new_id: u64,
         rest_requests: &std::collections::BTreeMap<u64, u64>,
         events: &mut Vec<Event>,
+        external: [bool; 2],
     ) {
         let mut residents: Vec<_> = self
             .world
@@ -990,12 +1027,26 @@ impl Simulation {
         if let Some(v) = self.valley.as_mut() {
             if self.tick.is_multiple_of(COUNCIL_PERIOD) {
                 let mut living = [0; 2];
+                let mut hungry = [0; 2];
                 for r in &survivors {
                     if let Some(id @ (1 | 2)) = r.tribe_id {
-                        living[(id - 1) as usize] += 1;
+                        let i = (id - 1) as usize;
+                        living[i] += 1;
+                        if r.hunger >= 70 && r.food == 0 {
+                            hungry[i] += 1;
+                        }
                     }
                 }
                 v.council(self.tick, &mut self.tribes, living);
+                let round = self.tick / COUNCIL_PERIOD;
+                v.settle_crisis(
+                    round,
+                    self.seed,
+                    &mut self.tribes,
+                    living,
+                    hungry,
+                    external[(round % 2) as usize],
+                );
             }
         }
         if self.civilization.is_none() {
@@ -1176,6 +1227,23 @@ impl Simulation {
             })
         {
             return Err("invalid civilization state or schema".into());
+        }
+        if snapshot.version < 17
+            && (snapshot
+                .valley
+                .as_ref()
+                .is_some_and(Valley::has_crisis_state)
+                || snapshot.pending.iter().any(|c| {
+                    matches!(
+                        c,
+                        Command::ModelProposal {
+                            action: ModelAction::Crisis { .. },
+                            ..
+                        }
+                    )
+                }))
+        {
+            return Err("legacy snapshot contains crisis state".into());
         }
         if snapshot
             .valley

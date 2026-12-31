@@ -857,6 +857,7 @@ func _report(report: Dictionary, kind: String, target: int) -> String:
 		"queued": app._tr("提案通過檢查，等候套用", "Proposal validated, awaiting application"),
 		"wait": app._tr("決策：等待（未新增指令）", "Decision: wait (no new order)"),
 		"executed": app._tr("已由核心執行", "Applied by core"),
+		"crisis_recorded": app._tr("危機選擇已登記（未結算）", "Crisis choice recorded, not settled"),
 		"pledge_recorded": app._tr("糧約已登記（未結算）", "Pledge recorded, not settled"),
 		"rejected": app._tr("執行時遭核心拒絕", "Rejected by core"),
 		"fallback": app._tr("改用傳統規則", "Offline fallback"),

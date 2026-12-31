@@ -166,7 +166,7 @@ fn each_map_shape_has_native_resources_connected_camps_and_saveable_structures()
                 assert!((0..h).any(|y| (0..w)
                     .any(|x| next.tile_at(x, y).unwrap().terrain != grid[(y * w + x) as usize])));
                 let snap = s.snapshot();
-                assert_eq!(snap.version, 16);
+                assert_eq!(snap.version, 17);
                 assert_eq!(
                     snap.terrain_generation,
                     genesis_core::TerrainGeneration::CoherentBiomesV2

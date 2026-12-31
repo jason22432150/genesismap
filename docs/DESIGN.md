@@ -219,3 +219,13 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - 方案：固定可驗證機制手冊＋受限策略列舉及 evidence round；反思輸出嚴格 JSON，不能含任意文字、程式、指令、目標或預算。學習僅允許原本已真人授權的自架 keyless llama 不限次數連線，另由玩家開啟且有獨立每 session 初始 12、真人可調 12／24／48 呼叫上限；不擴張任何有限或付費模型權限。候選每次預留 5 呼叫（反思＋train/holdout 各 incumbent/candidate）；取消亦不釋放未完成 worker 的物理槽；遊戲優先，最多 1 學習 worker 佔原 4 槽之一。
 - 原生決策請求時擷取有大小上限的 snapshot + observation，依 ticket PledgeRecorded 與實際 Council 結算配對，只有已驗證且不同議會的案例才可學習。累積四次後挑兩個不同輪次為 train/holdout；反思看不到盲 holdout；訓練不早於引用證據，兩個版本接到相同 observation，native clone/restore 同 seed/Tick/RNG，比較兩輪實際原生結算；拒絕錯格式、失敗、退化或不確定。自己的存活／急迫缺糧不得更差，兩村各自角色目標有不同評估項，train 嚴格改善且 holdout 不退步才採用。玩家可停、恢復、復原；候選沒通過保留原本版本，預算耗盡／連續三次無更佳候選／連續三次錯誤／八版本上限各分開停止，不稱為已穩定，不改世界時鐘。保存驗證過的 train/holdout 結構化 native metrics、版本 parent、opaque model identity digest 和世界 snapshot SHA256；不保存 prompt、原始對話、金鑰、端點或未經採用候選。SQLite sidecar 與世界 DB 分開提交，讀取兩槽尋找精確 digest，不對位時拒絕，不覆寫既有畸形檔案。
 - 計畫：T32-A 純策略／反思解析、隔離 replay/guard；T32-B 以現有 provider 授權與共享 worker 限制新增學習 worker 及版本管理；T32-C 真實設定與手札讀回、UI 受權控制；T32-D 合成 HTTP 驗證 round/evidence、候選採用／拒絕、取消、預算及存檔不變，Rust/Godot 回歸、獨立 review 再 commit。若無法完成以上某項明確標示未完成。
+
+### P07-T33-R01：雙谷缺糧危機（使用者已核准）
+
+不把一般糧約改為戰鬥，也不自動讓每季互相攻擊。比較過將危機併入捐糧村選項（錯誤代理）、另起完整戰鬥系統（超出本階段），採獨立接收村危機決策；先正常結算糧約，再由核心重評缺糧、飢餓、庫容、對方庫存及冷卻。合法才可選 abstain/raid。抽象遊戲結果固定種子決定，原生移轉有限糧食並記錄信任代價與兩季緩衝；不描述真實作戰戰術。外部模型等待、逾時或拒絕不自動改為危機，普通離線邏輯只在嚴重缺糧及自主條件同時成立時選擇。危機與糧約的原有捐贈帳及原生事件分離，T32 學習拒收危機輪。
+
+實作計畫：
+1. 先測原生危機估計、原生結算與守恆、補助消除危機、拒絕重複／過期、不合法的危機，以及 deterministic success/failure；新增獨立型別、版本與遷移。
+2. 先測 scheduler 只在真正缺糧時另外向接收村提出危機選項，狀態失效不花額外推論；增加獨立 provider scope、JSON allowlist、原生 round、receipt；隔離 T32。
+3. 先測 Godot UI 的危機資訊、原生歷史與模型 mock，再將顯示接到實際手札/側欄，雙語；無真實模型請求。
+4. 跑完整 workspace、fmt、clippy、原生 Godot/固定種子和平基準，獨立審查；本機 commit 由 root 整合，未推送。

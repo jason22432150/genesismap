@@ -171,6 +171,7 @@ func _status_text(raw: String) -> String:
 		"pending","waiting","dispatched": return _tr("等待回覆","Waiting")
 		"accepted": return _tr("已接受","Accepted")
 		"applied","executed": return _tr("已執行","Applied")
+		"crisis_recorded": return _tr("危機選擇已登記（未結算）","Crisis choice recorded, not settled")
 		"pledge_recorded": return _tr("糧約已登記（未結算）","Pledge recorded, not settled")
 		"queued": return _tr("已排入決策","Queued")
 		"rejected": return _tr("已拒絕","Rejected")

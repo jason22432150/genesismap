@@ -164,6 +164,9 @@ pub struct ValleyNews {
     foodless_hungry_residents: [usize; 2],
     recent_councils: Vec<genesis_core::Council>,
     recorded_pledge: Option<genesis_core::Mandate>,
+    crisis: genesis_core::CrisisQuote,
+    recorded_crisis: Option<genesis_core::CrisisMandate>,
+    recent_crises: Vec<genesis_core::CrisisRecord>,
 }
 impl Observation {
     pub fn in_valley(&self) -> bool {
@@ -174,6 +177,9 @@ impl Observation {
                 ..
             }
         )
+    }
+    pub fn in_valley_crisis(&self) -> bool {
+        matches!(self, Self::Tribe { id, valley: Some(v), .. } if *id == v.crisis.actor && v.crisis.eligible)
     }
     pub fn in_civilization(&self) -> bool {
         match self {
@@ -270,6 +276,9 @@ impl Observation {
                                 foodless_hungry_residents: [1, 2].map(|tribe_id| residents.iter().filter(|r| r.tribe_id == Some(tribe_id) && r.health > 0 && r.food == 0 && r.hunger >= 70).count()),
                                 recent_councils: v.history.iter().rev().take(4).copied().collect(),
                                 recorded_pledge: v.mandates[(id - 1) as usize].filter(|p| p.round == round),
+                                crisis: world.valley_crisis()?,
+                                recorded_crisis: v.crisis_mandate.filter(|m| m.round == round && id != (round - 1) % 2 + 1),
+                                recent_crises: v.crisis_history.iter().rev().take(4).copied().collect(),
                             }))
                         }),
                 })
@@ -354,6 +363,7 @@ pub enum PublicOutcome {
     Queued,
     Executed,
     PledgeRecorded,
+    CrisisRecorded,
     Rejected,
     Wait,
     Fallback,
@@ -688,6 +698,8 @@ impl Scheduler {
                 if let Some(receipt) = self.awaiting.remove(&serial) {
                     let outcome = if applied && matches!(receipt.action, Proposal::Granary { .. }) {
                         PublicOutcome::PledgeRecorded
+                    } else if applied && matches!(receipt.action, Proposal::Crisis { .. }) {
+                        PublicOutcome::CrisisRecorded
                     } else if applied {
                         PublicOutcome::Executed
                     } else {
@@ -906,6 +918,7 @@ impl Scheduler {
             order.rotate_left(offset);
         }
         let mut requests = Vec::new();
+        let crisis = world.valley_crisis();
         let valley_round = world
             .valley()
             .map(|_| tick / genesis_core::COUNCIL_PERIOD + 1);
@@ -917,11 +930,16 @@ impl Scheduler {
             if slot.paused {
                 continue;
             }
-            // Only the actual donor may submit the next council mandate. A
-            // non-donor neither burns budget nor postpones its next eligible poll.
+            // The donor governs gifts; a genuinely insecure receiver gets one separate crisis decision.
             let council_round = valley_round.filter(|_| matches!(id, AgentId::Tribe(1 | 2)));
+            let crisis_role = crisis.is_some_and(|q| q.eligible && id == AgentId::Tribe(q.actor));
             if let Some(round) = council_round {
-                if id != AgentId::Tribe((round - 1) % 2 + 1) {
+                if id != AgentId::Tribe((round - 1) % 2 + 1)
+                    && (!crisis_role
+                        || world.valley().is_some_and(|v| v.crisis_mandate.is_some())
+                        || (slot.last_valley_round == Some(round)
+                            && !matches!(slot.work, Work::Retry { .. })))
+                {
                     continue;
                 }
                 // Automatic polling may be configured below 60 ticks. Still
@@ -938,7 +956,7 @@ impl Scheduler {
                 slot.followup = false;
             }
             let eligible = match slot.work {
-                Work::Idle => tick >= slot.next_tick,
+                Work::Idle => crisis_role || tick >= slot.next_tick,
                 Work::Queued => now >= slot.next_manual_ms,
                 Work::Retry { .. } => true,
                 Work::Active(_) => false,
@@ -976,7 +994,9 @@ impl Scheduler {
                     (decision, attempt)
                 }
                 Work::Idle | Work::Queued => {
-                    slot.next_tick = tick.saturating_add(slot.config.period_ticks);
+                    if !crisis_role {
+                        slot.next_tick = tick.saturating_add(slot.config.period_ticks);
+                    }
                     slot.last_valley_round = council_round;
                     slot.next_manual_ms = now.saturating_add(RETRY_DELAY_MS);
                     let Some(observation) = Observation::current(world, id) else {
@@ -1099,9 +1119,21 @@ impl Scheduler {
             return Err(ScheduleError::Timeout);
         }
         let verified = (|| {
-            let proposal = Proposal::parse(json)?;
+            let mut proposal = Proposal::parse(json)?;
             let valley = live.decision.observation.in_valley();
-            if valley && !matches!(proposal, Proposal::Granary { .. } | Proposal::Wait) {
+            let crisis = live.decision.observation.in_valley_crisis();
+            if crisis {
+                if proposal == Proposal::Wait {
+                    proposal = Proposal::Crisis {
+                        choice: genesis_core::CrisisChoice::Abstain,
+                    };
+                }
+                if !matches!(proposal, Proposal::Crisis { .. }) {
+                    return Err(ScheduleError::Unauthorized);
+                }
+            } else if matches!(proposal, Proposal::Crisis { .. })
+                || (valley && !matches!(proposal, Proposal::Granary { .. } | Proposal::Wait))
+            {
                 return Err(ScheduleError::Unauthorized);
             }
             // A council vote is a conditional policy, not an immediate spend.
@@ -1120,6 +1152,23 @@ impl Scheduler {
                 if !Self::same_clock(world, &live.decision, now)
                     || !Observation::current(world, ticket.agent)
                         .is_some_and(|o| live.decision.observation.civilization_identity(&o))
+                {
+                    return Err(ScheduleError::Stale);
+                }
+            } else if crisis {
+                let Observation::Tribe {
+                    valley: Some(old), ..
+                } = &live.decision.observation
+                else {
+                    return Err(ScheduleError::Unauthorized);
+                };
+                if !Self::same_clock(world, &live.decision, now)
+                    || world.valley().is_none_or(|v| v.crisis_mandate.is_some())
+                    || !world.valley_crisis().is_some_and(|q| {
+                        q.round == old.round
+                            && q.eligible
+                            && ticket.agent == AgentId::Tribe(q.actor)
+                    })
                 {
                     return Err(ScheduleError::Stale);
                 }
@@ -1147,7 +1196,24 @@ impl Scheduler {
                 assignment_id: self.agents[&ticket.agent].assignment_id,
                 action: proposal,
             };
-            let Some(action) = proposal.command(ticket.agent)? else {
+            let command = if let Proposal::Crisis { choice } = proposal {
+                let Observation::Tribe {
+                    valley: Some(old),
+                    id,
+                    ..
+                } = &live.decision.observation
+                else {
+                    return Err(ScheduleError::Unauthorized);
+                };
+                Some(genesis_core::ModelAction::Crisis {
+                    tribe_id: *id,
+                    round: old.round,
+                    choice,
+                })
+            } else {
+                proposal.command(ticket.agent)?
+            };
+            let Some(action) = command else {
                 return Ok(receipt.report(ticket.serial, world.tick(), PublicOutcome::Wait));
             };
             world

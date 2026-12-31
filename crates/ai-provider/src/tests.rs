@@ -335,6 +335,15 @@ fn llama_uses_closed_full_scope_schemas_and_allows_non_wait_results() {
             ]}),
             r#"{"action":"granary","choice":"reciprocate"}"#,
         ),
+        (
+            ProposalScope::ValleyCrisis,
+            "genesismap_valley_crisis",
+            json!({"anyOf":[
+                branch("wait", json!({}), &["action"]),
+                branch("crisis",json!({"choice":{"type":"string","enum":["abstain","raid"]}}), &["action","choice"]),
+            ]}),
+            r#"{"action":"crisis","choice":"raid"}"#,
+        ),
     ] {
         let (url, worker) = server(move |mut stream| {
             let (head, outbound) = request(&mut stream);

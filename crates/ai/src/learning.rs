@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_LESSON_BYTES: usize = 512;
 pub const MAX_REPLAY_BYTES: usize = 1_048_576;
-pub const MECHANICS_VERSION: u32 = 1;
+pub const MECHANICS_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,8 +90,26 @@ pub fn replay(
         return Err("invalid_case");
     }
     let snapshot: Snapshot = serde_json::from_str(snapshot).map_err(|_| "invalid_snapshot")?;
+    if snapshot.pending.iter().any(|c| {
+        matches!(
+            c,
+            Command::ModelProposal {
+                action: ModelAction::Crisis { .. },
+                ..
+            }
+        )
+    }) {
+        return Err("crisis_scope");
+    }
     let mut world = Simulation::restore(snapshot).map_err(|_| "invalid_snapshot")?;
     let quote = world.valley_forecast().ok_or("not_valley")?;
+    if world
+        .valley()
+        .is_some_and(|v| v.crisis_mandate.is_some() || v.tension_until >= round)
+        || world.valley_crisis().is_some_and(|c| c.eligible)
+    {
+        return Err("crisis_scope");
+    }
     if quote.round != round || quote.donor != donor {
         return Err("wrong_round");
     }
@@ -110,7 +128,7 @@ pub fn replay(
                     },
                 })
                 .map_err(|_| "queue_full")?;
-            let events = world.step();
+            let events = world.step_with_crisis_control([true; 2]);
             if !events.iter().any(|event| matches!(event.kind, genesis_core::EventKind::ModelResolved { serial: id, applied: true } if id == serial)) {
                 return Err("native_rejected");
             }
@@ -126,9 +144,12 @@ pub fn replay(
         return Err("invalid_horizon");
     }
     while world.tick() < end {
-        world.step();
+        world.step_with_crisis_control([true; 2]);
     }
     let valley = world.valley().ok_or("not_valley")?;
+    if valley.crisis_history.iter().any(|c| c.round >= round) {
+        return Err("crisis_scope");
+    }
     let first = valley
         .history
         .iter()

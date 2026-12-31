@@ -1,4 +1,5 @@
 extends VBoxContainer
+const CrisisDisplay = preload("res://valley_crisis_display.gd")
 const BudgetDisplay = preload("res://ai_budget_display.gd")
 ## All amounts and recorded outcomes come from the native simulation.
 var app: Control
@@ -115,6 +116,10 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	var balance := int(valley.balance)
 	if balance != 0:
 		lines.append(app._tr("人情帳：%s 已多給 %d 糧", "Favour ledger: %s has given %d more") % [_village(1 if balance > 0 else 2), absi(balance)])
+	var crisis: String = CrisisDisplay.summary(app, view)
+	if not crisis.is_empty(): lines.append(crisis)
+	var records: Array = valley.get("crisis_history", [])
+	if not records.is_empty(): lines.append(CrisisDisplay.record(app, records.back()))
 	var adaptation: String = app.ai_panel.learning_summary(ai)
 	if not adaptation.is_empty(): lines.append(adaptation)
 	story.text = "\n".join(lines)

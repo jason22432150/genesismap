@@ -426,3 +426,10 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 同一存檔 adopted typed lessons、版本 parent、active、已驗證 native metrics 存在獨立 owner-private SQLite sidecar，原 v16 未改；重啟同身分再啟用才復原 v2、手動 rollback v1、不同模型身分及 digest/schema/mechanics mismatch 不生效。雙 DB 分開提交，驗證主世界 B 成功但 sidecar 未寫時上一世代 A 從另一槽以 digest 精確匹配；初次失敗可重試、malformed/symlink 不覆寫、Unix 0600、完整 SQLite 暫存再 no-overwrite publish。新世界清除，不自動跨世界移植。
 - 本機 Rust 完整工作區 221 passed / 0 failed / 7 ignored，fmt、clippy -D warnings、native bridge build 均 rc0；Godot 4.4.1 唯一隔離 project/custom user dir + 獨立 HOME 的 UI probe（LEARNING_UI_PASS）與實際原生 UI probe（GENESIS_LEARNING_NATIVE_UI_OK）均 rc0，真人 toggle/額度/有限拒絕/觀察者拒絕/世界與一般預算不變；舊雙谷 mock、手札、六步世界、主場景 30 markers rc0 無 Script/Parse Error。標準 runner 已納入兩個新 probe，本次執行完整 Rust workspace 與上述特定 Godot probe、主場景，未把各平台遠端 CI 標為完成。
 - 未碰使用者真實世界、運行中遊戲、正式 native binary、模型或既有存檔；未推送／無遠端 CI 或 Origin。獨立複審後實際驗證。真實模型熟悉程度及長期穩定性待使用者另行實測。
+
+### P07-T33-R01 — 雙谷缺糧危機及自主選擇
+
+- 獨立接收村危機 scope；真實缺糧、挨餓無攜糧、對方餘量及庫容才出現，正常捐糧先結算；原生重新評估後可取消。每季只一危機 mandate，模型的 wait 等同不採取，外部控制逾時／拒絕／暫停不改成離線爭糧。有限額度／實體槽共用原 scheduler；嚴重餓且未獲回報的離線村落才有獨立自主機會，沒有強制爭糧。不得任選目標及數量；純抽象遊戲原生結果，使用 seed/round mixer 不耗正常世界 RNG，無固定村落偏差。成功最多 4，守恆、 donor 最低 4；失敗不移轉。嘗試造成兩季互信冷卻及自願援糧上限 6→3。與普通人情帳、T32 和平學習分離。
+- 原生 v17 可讀 v1～v16，危機 history 有界、維護同季、冷卻、轉移守恆及來源等儲存不變量；不捏造舊危機。T32 機制升級為2，獨立 owner-local .learning-v2.sqlite，實際 v1 SQLite bytes 完整保留；不自動套用老策略。學習拒危機及冷卻、pending 危機命令；重播不引入危機。手札同一季分別顯示實際危機、普通糧約；混合來源兩個篩選均可見（援助只計自願糧約）。pending 狀態明示未結算；非危機原因留側欄與摘要提示，真實可用或冷卻才顯示摘要額外行。
+- Native loopback 實際模型請求/結算：東谷 round1 crisis success，糧倉 38:0→34:4，信任直到第3季；不是實際模型推論。隔離真實 SQLite fixture 經 Godot read_save，手札顯示同一季、側欄顯示結果、明細確認 34:4。另測失敗／取消／不採取、混合來源、英文／繁中、舊欄位及 map geometry 不變，Godot GENESIS_VALLEY_CRISIS_UI_OK。舊手札 1120×720 大字保留 6 筆，1920×1080 保留 12 筆。原始離線雙谷 8 季無任何危機；人口 8:8、12:12、12:12、13:13、17:17、19:19、21:21、26:26，舊 v16 同種子每步完全一致。
+- 最終完整 Rust 231 passed / 0 failed / 7 ignored；fmt、clippy -D warnings、native build rc0。隔離 Godot 4.4.1 新 scope fixture、兩模型普通糧約、手札、學習 control、舊 terrain、世界嚮導均 rc0；主場景原套 30 markers rc0、無 Script Error。前次 main smoke 因舊生成驗收硬編碼 v16 而 RED，僅更新新輸出 v17 預期，原 512² 的真實按鈕/地圖驗收保留且 GREEN。未使用任何正式模型、運行中遊戲／使用者存檔或正式 native binary。未推送、未觸發遠端 CI／Origin；未實測真實模型危機選擇與完整文明戰鬥擴充。
