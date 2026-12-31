@@ -277,8 +277,12 @@ func _restore_focus(serial: int, to_window: bool) -> void:
 		_buttons[page].grab_focus()
 	elif app.hud_collapsed:
 		app.hud_expand.grab_focus()
-	else:
+	elif app.control_window_toggle.is_visible_in_tree():
 		app.control_window_toggle.grab_focus()
+	elif is_instance_valid(app._workspace_tools_toggle) and app._workspace_tools_toggle.is_visible_in_tree():
+		app._workspace_tools_toggle.grab_focus()
+	else:
+		app.run_button.grab_focus()
 
 func select_page(key: String) -> void:
 	if not detached or gui_disable_input or not _slots.has(key): return
@@ -300,6 +304,7 @@ func _sync_pages() -> void:
 		Shell.style_button(_buttons[key],"selected" if page==key else "plain")
 	_empty_journal.visible = not app.valley_journal.visible
 	_empty_chronicle.visible = not app.chronicle_panel.visible
+	app._sync_valley_summary_dedup()
 
 func content_changed() -> void:
 	if detached and not _transition: _sync_pages()

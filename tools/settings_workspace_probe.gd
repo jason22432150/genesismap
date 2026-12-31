@@ -83,7 +83,7 @@ func _run() -> void:
 			check(scroll.size.y>48,"fixed header/footer consume entire scroll "+str([dims,px]))
 			check(center.close_button.is_visible_in_tree(),"close unavailable")
 			check(actions.is_visible_in_tree(),"save actions unavailable")
-			for field in [panel.profile_id,panel.endpoint,panel.model,panel.requires_key,panel.tailnet_http,panel.llama_cpp_compatibility,panel.unlimited_local,panel.credential,panel.key_save,panel.key_remove]:
+			for field in [panel.profile_id,panel.endpoint,panel.model,app.find_child("AIModelProbe",true,false),app.find_child("AIModelCatalog",true,false),panel.requires_key,panel.tailnet_http,panel.llama_cpp_compatibility,panel.unlimited_local,panel.credential,panel.key_save,panel.key_remove]:
 				scroll.ensure_control_visible(field)
 				await settle()
 				check(scroll.get_global_rect().grow(2).encloses(field.get_global_rect()),"connection field unreachable "+str([dims,px,field.name,field.get_global_rect(),scroll.get_global_rect()]))

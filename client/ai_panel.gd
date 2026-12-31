@@ -70,6 +70,16 @@ var _identity_card: PanelContainer
 var _options_card: PanelContainer
 var _identity_fields: VBoxContainer
 var _connection_options: VBoxContainer
+var _authorization_group: VBoxContainer
+var _model_row: BoxContainer
+var _vault_row: BoxContainer
+var _catalog_probe: Button
+var _catalog_picker: OptionButton
+var _catalog_feedback: Label
+var _catalog_busy := false
+var _catalog_world: Object
+var _catalog_identity: Array = []
+var _catalog_key_revision := 0
 var _profile_actions: HFlowContainer
 var _profile_action_buttons: Array[Button] = []
 var _agent_group: VBoxContainer
@@ -118,14 +128,16 @@ func setup(owner_app: Control) -> void:
 	_options_card=PanelContainer.new()
 	for card in [_identity_card,_options_card]:
 		card.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		card.size_flags_vertical=Control.SIZE_SHRINK_BEGIN
 		card.add_theme_stylebox_override("panel",StyleBoxEmpty.new())
 		_connection_cards.add_child(card)
 	_identity_fields=app._column(_identity_card)
 	_connection_options=app._column(_options_card)
+	_connection_options.name="AIConnectionAdvanced"
 	_identity_fields.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	_connection_options.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	_card_heading(_identity_fields,"resource",app._tr("新增或修改連線","Add or edit connection"),app._tr("連線設定","Provider profile"))
-	_card_heading(_connection_options,"settings",app._tr("連線選項","Connection options"),app._tr("授權與相容模式","Authorization and compatibility"))
+	_card_heading(_connection_options,"settings",app._tr("進階連線選項","Advanced options"),app._tr("進階連線選項","Advanced options"))
 	preset_hint = app._label(LocalAIPreset.hint(app, app.local_ai_preset), 12, app.MUTED)
 	preset_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	preset_hint.visible = not preset_hint.text.is_empty()
@@ -134,12 +146,39 @@ func setup(owner_app: Control) -> void:
 	endpoint = _field(_identity_fields, "AIEndpoint", app._tr("完整 /v1/chat/completions URL", "Full /v1/chat/completions URL"), 512)
 	endpoint.tooltip_text = app._tr("請輸入完整的 Chat Completions 網址。預設使用 HTTPS；本機迴環與明確啟用的 Tailscale HTTP 另有規則。",
 		"Enter the full Chat Completions URL. Use HTTPS by default; loopback and explicitly enabled Tailscale HTTP have separate rules.")
-	model = _field(_identity_fields, "AIModel", app._tr("模型名稱", "Model name"), 128)
+	model = _field(_identity_fields, "AIModel", app._tr("模型名稱", "Model name"), 160)
+	_model_row=BoxContainer.new()
+	_model_row.vertical=true
+	_model_row.add_theme_constant_override("separation",8)
+	_identity_fields.add_child(_model_row)
+	model.reparent(_model_row,false)
+	model.size_flags_stretch_ratio=2.0
+	_catalog_probe=app._button(app._tr("搜尋服務模型", "Discover server models"), _discover_models, "AIModelProbe")
+	_catalog_probe.tooltip_text=app._tr("讀取指定服務的模型清單，不發送推論。", "Read this server's model catalog without inference.")
+	_catalog_probe.clip_text=true
+	_catalog_probe.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_model_row.add_child(_catalog_probe)
+	_catalog_picker=OptionButton.new()
+	_catalog_picker.name="AIModelCatalog"
+	_catalog_picker.fit_to_longest_item=false
+	_catalog_picker.clip_text=true
+	_catalog_picker.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_catalog_picker.custom_minimum_size=Vector2(72,Shell.COMPACT_HEIGHT)
+	_catalog_picker.disabled=true
+	_catalog_picker.item_selected.connect(_select_catalog_model)
+	_identity_fields.add_child(_catalog_picker)
+	_catalog_feedback=app._label("",12,app.MUTED)
+	_catalog_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_identity_fields.add_child(_catalog_feedback)
+	_authorization_group=app._column(_identity_fields)
+	_authorization_group.name="AIConnectionAuthorization"
+	_identity_fields.move_child(_authorization_group,endpoint.get_index()+1)
+	_authorization_group.add_child(HSeparator.new())
 	requires_key = CheckButton.new()
 	requires_key.name = "AIRequiresKey"
 	requires_key.text = app._tr("此連線需要 API Key", "This provider requires an API key")
 	requires_key.button_pressed = true
-	_connection_options.add_child(requires_key)
+	_authorization_group.add_child(requires_key)
 	tailnet_http = CheckButton.new()
 	tailnet_http.name = "AITailnetHttp"
 	tailnet_http.text = app._tr("允許 Tailscale HTTP（此連線）", "Allow Tailscale HTTP for this profile")
@@ -149,6 +188,7 @@ func setup(owner_app: Control) -> void:
 	tailnet_warning.name = "AITailnetWarning"
 	tailnet_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connection_options.add_child(tailnet_warning)
+	_connection_options.add_child(HSeparator.new())
 	llama_cpp_compatibility = CheckButton.new()
 	llama_cpp_compatibility.name = "AILlamaCppCompatibility"
 	llama_cpp_compatibility.text = app._tr("llama.cpp 相容模式", "llama.cpp compatibility mode")
@@ -162,6 +202,7 @@ func setup(owner_app: Control) -> void:
 	llama_cpp_help.name = "AILlamaCppCompatibilityHelp"
 	llama_cpp_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connection_options.add_child(llama_cpp_help)
+	_connection_options.add_child(HSeparator.new())
 	unlimited_local = CheckButton.new()
 	unlimited_local.name = "AIUnlimitedLocal"
 	unlimited_local.text = app._tr("自架 llama.cpp：不限次數", "Self-hosted llama.cpp: unlimited attempts")
@@ -172,10 +213,14 @@ func setup(owner_app: Control) -> void:
 	unlimited_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connection_options.add_child(unlimited_help)
 	requires_key.toggled.connect(func(_enabled: bool):
+		_discard_model_catalog()
 		_reset_unlimited()
 		_refresh_unlimited())
-	for field: LineEdit in [profile_id, endpoint, model]:
-		field.text_changed.connect(_profile_draft_changed)
+	for field: LineEdit in [profile_id, endpoint]:
+		field.text_changed.connect(func(value: String):
+			_discard_model_catalog()
+			_profile_draft_changed(value))
+	model.text_changed.connect(_profile_draft_changed)
 	_profile_actions=HFlowContainer.new()
 	_profile_actions.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	_profile_actions.add_theme_constant_override("h_separation",8)
@@ -196,16 +241,22 @@ func setup(owner_app: Control) -> void:
 	profile_feedback.name = "AIProfileFeedback"
 	profile_feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connection_group.add_child(profile_feedback)
-	credential = _field(_connection_options, "AICredential", app._tr("API Key（只輸入，不會顯示）", "API key (write-only)"), 1024)
+	credential = _field(_authorization_group, "AICredential", app._tr("API Key（只輸入，不會顯示）", "API key (write-only)"), 1024)
 	credential.secret = true
+	credential.text_changed.connect(func(_value: String):
+		_catalog_key_revision+=1
+		_discard_model_catalog())
 	credential.context_menu_enabled = false
 	credential.text_submitted.connect(func(_value: String) -> void: _store_key())
-	var vault := VBoxContainer.new()
-	_connection_options.add_child(vault)
+	_vault_row=BoxContainer.new()
+	_vault_row.vertical=true
+	_vault_row.add_theme_constant_override("separation",8)
+	_authorization_group.add_child(_vault_row)
 	key_save = app._button(app._tr("存入系統憑證", "Store in system keychain"), _store_key, "AIKeySave")
 	key_remove = app._button(app._tr("移除金鑰", "Remove key"), _remove_key, "AIKeyRemove")
-	vault.add_child(key_save)
-	vault.add_child(key_remove)
+	for button in [key_save,key_remove]:
+		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		_vault_row.add_child(button)
 	profile_status = app._label("", 12, app.MUTED)
 	profile_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connection_group.add_child(profile_status)
@@ -244,6 +295,7 @@ func setup(owner_app: Control) -> void:
 	_agent_group.add_child(feedback)
 	_setup_learning()
 	_setup_workspace()
+	_discard_model_catalog()
 	_show_config(false)
 	_refresh_actions()
 
@@ -322,6 +374,7 @@ func _setup_workspace() -> void:
 func set_workspace(enabled: bool) -> void:
 	if workspace_active==enabled: return
 	workspace_active=enabled
+	if not enabled: _discard_model_catalog()
 	_set_card_headings(enabled)
 	_workspace_roomy_state=-1
 	if enabled:
@@ -392,6 +445,8 @@ func set_workspace(enabled: bool) -> void:
 		_workspace_scroll.hide()
 		_workspace_actions.hide()
 		_connection_cards.vertical=true
+		_model_row.vertical=true
+		_vault_row.vertical=true
 		for card in [_identity_card,_options_card]: card.add_theme_stylebox_override("panel",StyleBoxEmpty.new())
 		_identity_fields.add_theme_constant_override("separation",6)
 		_connection_options.add_theme_constant_override("separation",6)
@@ -409,7 +464,9 @@ func set_workspace(enabled: bool) -> void:
 
 func select_workspace_page(id: String) -> void:
 	if not workspace_active or not id in WORKSPACE_PAGES: return
-	if workspace_page=="connection" and id!="connection": _clear_credential()
+	if workspace_page=="connection" and id!="connection":
+		_discard_model_catalog()
+		_clear_credential()
 	workspace_page=id
 	for key in WORKSPACE_PAGES: _style_workspace_tab(_workspace_buttons[key],key==id)
 	# The existing real status stays visible as a compact two-line indicator
@@ -423,10 +480,10 @@ func select_workspace_page(id: String) -> void:
 	else:
 		if status.get_parent()!=self: status.reparent(self,false)
 		move_child(status,_workspace_scroll.get_index() if id=="connection" and status.get_index()<_workspace_scroll.get_index() else (_workspace_scroll.get_index()+1 if id=="connection" else _workspace_tabs.get_index()+1))
-		var scope_home: Control=_identity_fields if id=="connection" else (_agent_group if id=="assignment" else self)
+		var scope_home: Control=_connection_options if id=="connection" else (_agent_group if id=="assignment" else self)
 		if scope.get_parent()!=scope_home: scope.reparent(scope_home,false)
 		if id in ["connection","assignment"]:
-			scope_home.move_child(scope,1)
+			scope_home.move_child(scope,scope_home.get_child_count()-1 if id=="connection" else 1)
 			scope.show()
 		else: scope.hide()
 		status.max_lines_visible=2
@@ -475,11 +532,15 @@ func _resize_workspace() -> void:
 	var usable:=_workspace_scroll.size.x-32.0
 	var threshold:=920.0 if app.hud_font_size<=22 else 1200.0
 	_connection_cards.vertical=usable<threshold
+	_identity_card.size_flags_stretch_ratio=1.0 if _connection_cards.vertical else 1.35
+	_options_card.size_flags_stretch_ratio=1.0
+	_model_row.vertical=_connection_cards.vertical or app.hud_font_size>22
+	_vault_row.vertical=_model_row.vertical
 	var roomy: bool=not _connection_cards.vertical and get_window().size.y>=850
 	if _workspace_roomy_state!=int(roomy):
 		_workspace_roomy_state=int(roomy)
-		for group in [_identity_fields,_connection_options]:
-			group.add_theme_constant_override("separation",12 if roomy else 6)
+		for group in [_identity_fields,_connection_options,_authorization_group]:
+			group.add_theme_constant_override("separation",8 if roomy else 6)
 		for card in [_identity_card,_options_card]:
 			var style:=Shell.panel_style("card")
 			style.border_color=Shell.LINE
@@ -785,6 +846,7 @@ func _show_config(show_settings: bool) -> void:
 	settings_box.visible=configured
 	_sync_workspace_visibility(configured)
 	if not configured:
+		_discard_model_catalog()
 		_clear_credential()
 		_reset_tailnet_draft()
 		_reset_llama_cpp_draft()
@@ -816,6 +878,7 @@ func refresh_controls() -> void:
 func refresh(public_state: Variant = null) -> void:
 	refresh_controls()
 	if active_world != app.world:
+		_discard_model_catalog()
 		active_world = app.world
 		actor_ids.clear()
 		restore_actor_id = 0
@@ -910,6 +973,9 @@ func _draft_identity() -> Array[String]:
 
 func _clear_credential() -> void:
 	if not credential.text.is_empty() or credential.has_undo() or credential.has_redo() or credential.has_ime_text():
+		if not credential.text.is_empty() or credential.has_ime_text():
+			_catalog_key_revision+=1
+			_discard_model_catalog()
 		credential.cancel_ime()
 		# Godot 4.4 seeds a fresh undo entry from the previous text.
 		# Clear again from an already empty buffer, so no historical key
@@ -968,6 +1034,95 @@ func _profile_draft_changed(_text: String) -> void:
 	Shell.feedback_color(profile_feedback)
 	_refresh_tailnet_controls()
 
+# Explicit catalog discovery shares the native single request slot with the wizard.
+# No automatic request while typing, no inference, no credential-vault read.
+func _catalog_signature() -> Array:
+	return [profile_id.text.strip_edges(),endpoint.text.strip_edges(),requires_key.button_pressed,tailnet_http.button_pressed,_catalog_key_revision]
+
+func _catalog_allowed() -> bool:
+	return (is_instance_valid(app) and _is_god() and not app.tutorial_active
+		and config_toggle.button_pressed and _connection_group.is_visible_in_tree()
+		and (not is_instance_valid(app.ai_world_wizard) or not app.ai_world_wizard.visible)
+		and (not is_instance_valid(app.debug_mcp) or app.debug_mcp.pending.is_empty()))
+
+func _discard_model_catalog() -> void:
+	if _catalog_busy and is_instance_valid(_catalog_world):
+		_catalog_world.discard_ai_model_probe()
+	_catalog_busy=false
+	_catalog_world=null
+	_catalog_identity.clear()
+	if is_instance_valid(_catalog_picker):
+		_catalog_picker.clear()
+		_catalog_picker.text=app._tr("尚未搜尋服務模型","Catalog not loaded")
+		_catalog_picker.disabled=true
+		_catalog_probe.disabled=false
+		_catalog_feedback.text=app._tr("搜尋指定服務可用的模型；也可手動輸入。需金鑰時先填入草稿金鑰。","Discover models from the specified server, or enter a model manually. Enter a draft API key if required.")
+		Shell.feedback_color(_catalog_feedback)
+	set_process(false)
+
+func _discover_models() -> void:
+	if not _catalog_allowed() or _catalog_busy: return
+	_discard_model_catalog()
+	var error: String = app.world.begin_ai_model_probe(profile_id.text.strip_edges(),endpoint.text.strip_edges(),requires_key.button_pressed,tailnet_http.button_pressed,credential.text if requires_key.button_pressed else "")
+	if not error.is_empty():
+		Shell.feedback_color(_catalog_feedback,"error")
+		_catalog_feedback.text=_catalog_error(error)
+		return
+	_catalog_world=app.world
+	_catalog_identity=_catalog_signature()
+	_catalog_busy=true
+	_catalog_probe.disabled=true
+	_catalog_feedback.text=app._tr("正在讀取模型清單，不發送推論或遊戲資料。","Reading model catalog; no inference or game data sent.")
+	Shell.feedback_color(_catalog_feedback,"warning")
+	set_process(true)
+
+func _catalog_error(code: String, status:=0) -> String:
+	match code:
+		"catalog_pending": return app._tr("另一個模型清單請求尚未完成，請稍後重試。","Another catalog request is running; retry shortly.")
+		"invalid_profile": return app._tr("位址或授權不符規則，請確認完整網址及連線選項。","Invalid URL or authorization. Check the full URL and connection options.")
+		"credential_missing", "credential_unavailable", "invalid_key": return app._tr("請輸入有效的草稿 API Key，或手動輸入模型。","Enter a valid draft API key or enter the model manually.")
+		"tailnet_unsupported", "tailnet_route_unverified": return app._tr("Tailscale 路由未驗證，請檢查連線。","Tailnet route not verified. Check the connection.")
+		"timeout": return app._tr("連線逾時，可手動輸入模型。","Request timed out. Manual model entry is available.")
+		"http_status": return app._tr("服務回傳 HTTP %d，可手動輸入模型。","Server returned HTTP %d. Manual model entry is available.") % status
+		_: return app._tr("未取得有效模型清單，可手動輸入。","No valid catalog. Manual model entry is available.")
+
+func _process(_delta: float) -> void:
+	if not _catalog_allowed() or app.world!=_catalog_world or _catalog_identity!=_catalog_signature():
+		_discard_model_catalog()
+		return
+	if not _catalog_busy: return
+	var data: Variant=JSON.parse_string(_catalog_world.poll_ai_model_probe())
+	if not data is Dictionary or data.get("state")=="pending": return
+	_catalog_busy=false
+	_catalog_probe.disabled=false
+	if data.get("state")=="ok":
+		for name_value: String in data.get("models", []):
+			_catalog_picker.add_item(name_value)
+		_catalog_picker.select(-1)
+		for i in range(_catalog_picker.item_count):
+			if _catalog_picker.get_item_text(i)==model.text: _catalog_picker.select(i)
+		_catalog_picker.disabled=_catalog_picker.item_count==0
+		if _catalog_picker.selected<0:
+			_catalog_picker.text=app._tr("選擇可用模型","Choose a model")
+		_catalog_feedback.text=app._tr("找到 %d 個模型，請選擇；尚未驗證推論。","Found %d models. Select one; inference is not tested.") % _catalog_picker.item_count
+		Shell.feedback_color(_catalog_feedback,"success")
+	else:
+		_catalog_feedback.text=_catalog_error(str(data.get("error","")),int(data.get("status",0)))
+		Shell.feedback_color(_catalog_feedback,"error")
+
+func _select_catalog_model(index: int) -> void:
+	if not _catalog_allowed() or _catalog_identity!=_catalog_signature() or index<0 or index>=_catalog_picker.item_count: return
+	model.text=_catalog_picker.get_item_text(index)
+	# Existing model-specific grants are cleared exactly as for manual edits.
+	_profile_draft_changed(model.text)
+	if _catalog_identity!=_catalog_signature():
+		_discard_model_catalog()
+		_catalog_feedback.text=app._tr("模型名稱已填入。請重新確認金鑰或 Tailscale 授權後再儲存。","Model name entered. Reconfirm the key or Tailscale authorization before saving.")
+
+func _exit_tree() -> void:
+	if _catalog_busy and is_instance_valid(_catalog_world):
+		_catalog_world.discard_ai_model_probe()
+
 func _tailnet_available() -> bool:
 	return app.world.ai_tailscale_http_supported()
 
@@ -995,6 +1150,7 @@ func _refresh_tailnet_controls() -> void:
 	tailnet_http.tooltip_text = warning
 
 func _toggle_tailnet(enabled: bool) -> void:
+	_discard_model_catalog()
 	_reset_unlimited()
 	if enabled:
 		if not _is_god() or not _tailnet_available():

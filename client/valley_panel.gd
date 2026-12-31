@@ -99,7 +99,6 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	var donor := floori(tick / 60.0) % 2 + 1
 	lines.append(app._tr("距下次收成 %d Tick · 輪到%s", "Next harvest in %d ticks · %s") % [due, _village(donor)])
 	for side in range(2):
-		var camp: Dictionary = view.tribes[side]
 		var label: String = names.local
 		for agent: Dictionary in ai.get("agents", []):
 			if agent.id.kind == "tribe" and int(agent.id.id) == side + 1 and agent.external:
@@ -112,7 +111,7 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 				elif agent.thinking:
 					label += app._tr("（決策中）", " (deciding)")
 				label += " · " + BudgetDisplay.agent_usage(app, agent)
-		lines.append(app._tr("%s｜%d 人 · 糧 %d｜%s", "%s | %d living · food %d | %s") % [_village(side + 1), int(camp.members), int(camp.economy.stock.food), label])
+		lines.append(app._tr("%s｜%s", "%s | %s") % [_village(side + 1), label])
 	var balance := int(valley.balance)
 	if balance != 0:
 		lines.append(app._tr("人情帳：%s 已多給 %d 糧", "Favour ledger: %s has given %d more") % [_village(1 if balance > 0 else 2), absi(balance)])

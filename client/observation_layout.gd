@@ -3,6 +3,7 @@ extends HBoxContainer
 ## widths; explicit presets, splitter drags and window resize do.
 signal custom_split_selected
 signal workspace_changed
+signal preset_selected(key: String)
 const Shell = preload("res://hud_shell.gd")
 const MIN_MAP := 240.0
 const MIN_JOURNAL := 330.0
@@ -22,6 +23,7 @@ var ai_open := false
 var _journal_available := false
 var _right_buttons: Dictionary = {}
 var _last_tab := ""
+var _chinese := true
 var _rail_mode := false
 var left_divider: Control
 var chronicle: Control
@@ -163,6 +165,7 @@ func _choose(index: int) -> void:
 	_wide=false
 	_sync_selector()
 	if was_wide: custom_split_selected.emit()
+	preset_selected.emit(preset)
 	_layout()
 	workspace_changed.emit()
 
@@ -266,22 +269,30 @@ func _layout() -> void:
 			chronicle.size_flags_vertical=Control.SIZE_EXPAND_FILL
 	if is_instance_valid(ai_panel): ai_panel.visible=ai_open and not _detached
 	_sync_right_tabs()
+	_sync_tab_captions(wanted if split else available)
 	divider.queue_redraw()
 	if is_instance_valid(left_divider): left_divider.queue_redraw()
 	_laying_out=false
 
-func localize(chinese: bool) -> void:
+func _sync_tab_captions(width: float) -> void:
 	for key in _right_buttons:
 		var button:Button=_right_buttons[key]
-		button.text={"journal":"手札","chronicle":"文明紀事","ai":"AI"}[key] if chinese else {"journal":"Notes","chronicle":"Chronicle","ai":"AI"}[key]
-		button.tooltip_text=button.text
+		var full: String={"journal":"手札","chronicle":"文明紀事","ai":"AI"}[key] if _chinese else {"journal":"Notes","chronicle":"Chronicle","ai":"AI"}[key]
+		var compact:bool=width>0 and width<430 and key=="chronicle"
+		var next: String=("紀事" if _chinese else "History") if compact else full
+		if button.text!=next: button.text=next
+		button.tooltip_text=full
+
+func localize(chinese: bool) -> void:
+	_chinese=chinese
+	_sync_tab_captions(right_frame.size.x)
 	if is_instance_valid(divider): divider.tooltip_text="拖曳調整右側寬度" if chinese else "Drag to resize right pane"
 	if is_instance_valid(left_divider): left_divider.tooltip_text="拖曳調整控制面板寬度" if chinese else "Drag to resize controls"
-	if is_instance_valid(selector) and (selector.item_count!=4 or selector.get_item_text(0)!=("平衡" if chinese else "Balanced")):
+	if is_instance_valid(selector) and (selector.item_count!=4 or selector.get_item_text(0)!=("管理" if chinese else "Manage")):
 		selector.clear()
-		for label in (["平衡","地圖優先","觀察優先","自訂布局"] if chinese else ["Balanced","Map first","Observation first","Custom layout"]): selector.add_item(label)
+		for label in (["管理","探索","觀察","自訂布局"] if chinese else ["Manage","Explore","Observe","Custom layout"]): selector.add_item(label)
 		selector.set_item_disabled(3,true)
-		selector.tooltip_text="工作區布局：拖曳分隔線可自訂" if chinese else "Workspace layout: drag splitters to customize"
+		selector.tooltip_text="管理：控制與資訊並排；探索：地圖優先；觀察：手札優先。拖曳分隔線可自訂。" if chinese else "Manage: controls and information; Explore: map first; Observe: notes first. Drag splitters to customize."
 		_sync_selector()
 
 func _draw_divider(grip: Control) -> void:

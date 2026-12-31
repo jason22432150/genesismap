@@ -21,6 +21,7 @@ from wizard_probe import exercise_wizard
 from local_ai_preset_probe import exercise_preset, exercise_remembered
 from transcript_window_probe import exercise_transcript
 from resident_ai_activity_probe import run_resident_ai_activity_probe
+from settings_ux_probe import exercise_settings_ux
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "client"
@@ -235,6 +236,10 @@ def main():
             ["--headless", "--script", str(ROOT / "tools" / "valley_probe.gd"), "--", *ports],
             "GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK",
         ))
+        exercise_valley(lambda ports: assert_process(
+            ["--headless", "--script", str(ROOT / "tools" / "journal_story_ux_probe.gd"), "--", *ports],
+            "GENESIS_JOURNAL_NATIVE_MODEL_STORY_OK",
+        ))
         exercise_chronicle(lambda ports: assert_process(
             ["--headless", "--script", str(ROOT / "tools" / "chronicle_game.gd"), "--", *ports],
             "GENESIS_CHRONICLE_REAL_MODELS_OK",
@@ -268,6 +273,9 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "three_pane_probe.gd")], "GENESIS_THREE_PANE_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "workspace_layout_probe.gd")], "GENESIS_WORKSPACE_LAYOUT_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "workspace_redesign_probe.gd")], "GENESIS_WORKSPACE_REDESIGN_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "workspace_ux_probe.gd")], "GENESIS_WORKSPACE_UX_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "journal_story_ux_probe.gd")], "GENESIS_JOURNAL_STORY_UX_OK")
+        exercise_settings_ux(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_workspace_probe.gd")], "GENESIS_SETTINGS_WORKSPACE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_workspace_probe.gd"), "--", "en"], "GENESIS_SETTINGS_WORKSPACE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "observation_timeline_probe.gd")], "GENESIS_OBSERVATION_TIMELINE_OK")

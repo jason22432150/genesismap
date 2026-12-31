@@ -136,11 +136,16 @@ var hud_heading: HBoxContainer
 var _workspace_heading_icon: TextureRect
 var hud_title: Label
 var _map_toolbar_scroll: ScrollContainer
+var _workspace_tools_toggle: Button
+var _workspace_auxiliary: HFlowContainer
 var _fixed_toolbar_scroll: ScrollContainer
 var _map_canvas: Control
 var hud_collapse: Button
 var hud_expand: HudRail
 var hud_collapsed := false
+var _workspace_focus := false
+var _workspace_next_action: Label
+var _workspace_focus_metrics: Label
 var _sidebar_scroll := Vector2i.ZERO
 var _sidebar_focus: WeakRef
 var _sidebar_revision := 0
@@ -483,6 +488,13 @@ func _make_layout() -> void:
 	hud_navigation.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hud_navigation_host.add_child(hud_navigation)
 	hud_navigation.enter_section.connect(_on_hud_navigation)
+	_workspace_focus_metrics=_label("",13,MUTED)
+	_workspace_focus_metrics.name="WorkspaceFocusMetrics"
+	_workspace_focus_metrics.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	_workspace_focus_metrics.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_workspace_focus_metrics.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_workspace_focus_metrics.hide()
+	hud_navigation.add_child(_workspace_focus_metrics)
 	_tutorial_notice = _label("", 15, MUTED)
 	_tutorial_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	side_stack.add_child(_tutorial_notice)
@@ -522,8 +534,9 @@ func _make_layout() -> void:
 	_map_toolbar_scroll.follow_focus=true
 	map_toolbar.add_child(_map_toolbar_scroll)
 	var header_row := HFlowContainer.new()
+	header_row.name="WorkspaceMapCommands"
 	header_row.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-	header_row.add_theme_constant_override("h_separation", 8)
+	header_row.add_theme_constant_override("h_separation", 5)
 	header_row.add_theme_constant_override("v_separation", 4)
 	_map_toolbar_scroll.add_child(header_row)
 	full_map_button = _button("", _show_2d_map, "FullMap")
@@ -541,14 +554,27 @@ func _make_layout() -> void:
 	header_row.add_child(journal_map_toggle)
 	journal_map_toggle.hide()
 	control_window_toggle = _button(_tr("雙視窗", "2 windows"), func(): control_window.toggle(), "ControlWindowToggle")
-	header_row.add_child(control_window_toggle)
+	_workspace_tools_toggle=_button(_tr("視窗工具 ▾","Window tools ▾"),_toggle_workspace_tools,"WorkspaceToolsToggle")
+	header_row.add_child(_workspace_tools_toggle)
+	var auxiliary:=HFlowContainer.new()
+	_workspace_auxiliary=auxiliary
+	auxiliary.name="WorkspaceAuxiliaryCommands"
+	auxiliary.add_theme_constant_override("h_separation",4)
+	auxiliary.add_theme_constant_override("v_separation",2)
+	auxiliary.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	header_row.add_child(auxiliary)
+	auxiliary.add_child(control_window_toggle)
 	ai_transcript_toggle = _button(_tr("AI 對話", "AI dialogue"), func(): ai_transcript_window.toggle(), "AITranscriptToggle")
-	header_row.add_child(ai_transcript_toggle)
+	auxiliary.add_child(ai_transcript_toggle)
+	auxiliary.hide()
+	for item in header_row.get_children():
+		if item is Control: item.size_flags_vertical=Control.SIZE_SHRINK_CENTER
+	for item in auxiliary.get_children():
+		if item is Control: item.size_flags_vertical=Control.SIZE_SHRINK_CENTER
 	region_label = _fixed_hud_line(_label("", 14, MINT))
 	region_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	region_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	region_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	header_row.add_child(region_label)
 
 	tutorial_panel = TutorialPanel.new()
 	tutorial_panel.name = "TutorialPanel"
@@ -627,7 +653,10 @@ func _make_layout() -> void:
 	readout.add_theme_constant_override("separation", 2)
 	pick_label = _fixed_hud_line(_label("", 14, MINT))
 	pick_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	readout.add_child(pick_label)
+	var footer_line:=_row(readout)
+	pick_label.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	footer_line.add_child(pick_label)
+	footer_line.add_child(region_label)
 	status_label = _label("", 13, MUTED)
 	status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -642,6 +671,9 @@ func _make_layout() -> void:
 	var workspace_config := ConfigFile.new()
 	workspace_config.load(_hud_path())
 	observation_layout.restore(workspace_config)
+	var stored_focus:Variant=workspace_config.get_value("workspace","focus",false)
+	_workspace_focus=stored_focus is bool and stored_focus
+	observation_layout.preset_selected.connect(_apply_workspace_preset)
 	observation_layout.workspace_changed.connect(_save_hud_preferences)
 	chronicle_panel.visibility_changed.connect(_sync_observation_layout)
 	_make_tile_context()
@@ -662,6 +694,7 @@ func _make_layout() -> void:
 	ai_transcript_window.setup(self)
 	_sync_ai_transcript_toggle()
 	_sync_control_window_toggle()
+	_sync_workspace_tools_caption()
 	resized.connect(_resize_hud)
 	_resize_hud()
 
@@ -729,6 +762,7 @@ func _restyle_hud_navigation(font_scale: float) -> void:
 	if is_instance_valid(wizard_start_button): wizard_start_button.text = _tr("開始 AI 世界", "Start AI World")
 	if is_instance_valid(observation_layout):
 		observation_layout.localize(chinese)
+	_sync_workspace_tools_caption()
 	_localize_workspace_ai()
 
 func _hud_path() -> String:
@@ -765,7 +799,9 @@ func _save_hud_preferences() -> void:
 	config.set_value("interface", "text_size", hud_text_size_policy)
 	config.set_value("interface","font_family",hud_font_family)
 	config.set_value("interface","font_size",hud_font_size)
-	if is_instance_valid(observation_layout): observation_layout.store(config)
+	if is_instance_valid(observation_layout):
+		observation_layout.store(config)
+		config.set_value("workspace","focus",_workspace_focus)
 	var target := ProjectSettings.globalize_path(_hud_path())
 	var temp := target + "." + str(OS.get_process_id()) + ".tmp"
 	_hud_preferences_saved = config.save(temp) == OK and DirAccess.rename_absolute(temp, target) == OK
@@ -993,14 +1029,15 @@ func _build_fixed_toolbar() -> void:
 	var brand_group := _row(hud_top)
 	brand_group.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	brand_group.add_child(_workspace_icon("brand",36))
-	var title_group := _column(brand_group)
-	title_group.add_theme_constant_override("separation", 0)
+	var title_group := _row(brand_group)
+	title_group.add_theme_constant_override("separation", 10)
 	title_group.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var title := _fixed_hud_line(_label("GenesisMap", 25))
+	var title := _fixed_hud_line(_label("GenesisMap", 23))
 	title.theme_type_variation = "HudHeading"
 	title_group.add_child(title)
 	world_title_label = _fixed_hud_line(_label("", 14, MINT))
 	world_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	world_title_label.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	title_group.add_child(world_title_label)
 	time_panel = _row(hud_top)
 	time_panel.add_theme_constant_override("separation", 7)
@@ -1266,6 +1303,11 @@ func _refresh_workspace_stats() -> void:
 	if tribes.size()>entries.size(): entries.append(_tr("另有 %d 部落","%d more tribes") % (tribes.size()-entries.size()))
 	if entries.is_empty(): entries.append(_tr("目前沒有部落。","No tribes yet."))
 	var values:Dictionary={"population":ui_snapshot.get("residents",[]).size(),"tribes":tribes.size(),"food":food}
+	if is_instance_valid(_workspace_focus_metrics):
+		var compact_text:=_tr("人口\n%d\n部落\n%d\n庫存糧\n%d","People\n%d\nTribes\n%d\nFood\n%d") % [values.population,values.tribes,values.food]
+		if _workspace_focus_metrics.text!=compact_text: _workspace_focus_metrics.text=compact_text
+		_workspace_focus_metrics.tooltip_text=compact_text
+
 	for key in workspace_kpis:
 		var label:Label=workspace_kpis[key]
 		var next:=str(values[key])
@@ -1360,7 +1402,11 @@ func _build_sidebar() -> void:
 	state_label = _label("", 13, MUTED)
 	state_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	observe_pane.add_child(state_label)
-	_panel_hint(observe_pane, _tr("點地圖可查看地塊、物件或居民。", "Choose a map tile, object, or resident."))
+	# The clock owns the simulation tick; don't print it a second time.
+	state_label.hide()
+	_workspace_next_action=_panel_hint(observe_pane, "")
+	_workspace_next_action.name="WorkspaceNextAction"
+
 
 	var residents_pane: VBoxContainer = hud_sections.residents
 	_panel_heading(residents_pane, _tr("居民操作", "Resident actions"))
@@ -1650,7 +1696,23 @@ func _show_tribe_tab(key: String) -> void:
 	hud_scroll.scroll_horizontal = 0
 	hud_scroll.scroll_vertical = 0
 
+func _apply_workspace_preset(key: String) -> void:
+	# A layout choice changes only navigation and pane geometry, never gameplay
+	# mode, simulation, active model, camera, or the existing right page.
+	if tutorial_active or (is_instance_valid(settings_center) and settings_center.visible) or (is_instance_valid(ai_world_wizard) and ai_world_wizard.visible): return
+	# Record the selected layout while undocked too; the secondary window
+	# retains its full controls and the primary restores the preset on dock.
+	_workspace_focus=key in ["map","observe"]
+	if hud_collapsed: _set_hud_collapsed(false,false)
+	if not _workspace_focus and active_section.is_empty(): _show_hud_section("observe")
+	_sync_sidebar()
+
 func _on_hud_navigation(key: String) -> void:
+	if _workspace_focus and key not in ["settings","more"]:
+		_workspace_focus=false
+		_show_hud_section(key)
+		_save_hud_preferences()
+		return
 	if is_instance_valid(settings_center) and key in ["settings","more"]:
 		if settings_center.visible:
 			if key == "settings": settings_center.close()
@@ -1705,6 +1767,12 @@ func _sync_sidebar() -> void:
 	hud_navigation.set_detached_layout(detached)
 	var desktop_allocation:=not detached and get_window().size.x>=1050
 	var rail_mode:=not narrow and desktop_allocation and not tutorial_active and not welcome
+	var focused_rail:=_workspace_focus and rail_mode
+	hud_content_stack.visible=not focused_rail
+	if is_instance_valid(_workspace_focus_metrics):
+		_workspace_focus_metrics.visible=focused_rail
+		if focused_rail and _workspace_focus_metrics.get_index()!=hud_navigation.get_child_count()-1:
+			hud_navigation.move_child(_workspace_focus_metrics,hud_navigation.get_child_count()-1)
 	var rail_width:=96.0 if not chinese or hud_large_text else 82.0
 	hud_navigation.set_rail_layout(rail_mode)
 	var nav_home: Control=hud_left_group if rail_mode else hud_content_stack
@@ -1715,22 +1783,23 @@ func _sync_sidebar() -> void:
 	hud_navigation_host.size_flags_horizontal=Control.SIZE_FILL if rail_mode else Control.SIZE_EXPAND_FILL
 	hud_navigation_host.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED if rail_mode else ScrollContainer.SCROLL_MODE_AUTO
 	var pane_min:=290.0 if hud_large_text else 272.0
-	observation_layout.set_left_state(narrow,detached,pane_min+rail_width if desktop_allocation else pane_min,110.0 if hud_large_text or not chinese else 92.0,desktop_allocation)
+	observation_layout.set_left_state(narrow or focused_rail,detached,pane_min+rail_width if desktop_allocation else pane_min,110.0 if hud_large_text or not chinese else 92.0,desktop_allocation)
 	var section:=active_section if HudShell.NAV.has(active_section) else "observe"
 	hud_title.text=(_tr("世界觀察","World observation") if section=="observe" else str(HudShell.NAV[section][0 if chinese else 2])) if rail_mode else _tr("控制面板","Control panel")
 	hud_title.tooltip_text=hud_title.text
 	_workspace_heading_icon.visible=rail_mode
 	_workspace_heading_icon.texture=HudShell.icon_texture("stats" if section=="observe" else section)
-	hud_heading.visible = not narrow
-	hud_collapse.visible = not narrow and not tutorial_active and not welcome and not detached
+	hud_heading.visible = not narrow and not focused_rail
+	hud_collapse.visible = not narrow and not focused_rail and not tutorial_active and not welcome and not detached
 	hud_expand.visible = narrow
 	hud_navigation.visible = not narrow and not tutorial_active
 	hud_navigation_host.visible = hud_navigation.visible
 	welcome_host.visible = welcome
-	hud_scroll.visible = not narrow and not tutorial_active and not welcome and not active_section.is_empty()
+	hud_scroll.visible = not narrow and not focused_rail and not tutorial_active and not welcome and not active_section.is_empty()
 
 func _set_hud_collapsed(value: bool, transfer_focus := true) -> void:
 	if hud_collapsed == value: return
+	if value: _workspace_focus=false
 	if value and transfer_focus:
 		_sidebar_scroll = Vector2i(hud_scroll.scroll_horizontal, hud_scroll.scroll_vertical)
 		# The collapse Button already owns focus at pressed time. Keep the
@@ -1782,6 +1851,13 @@ func _sync_observation_layout() -> void:
 	observation_layout.set_journal(valley_journal.visible and not chapter_open and not tutorial_active and not detached, valley_journal.wide if not detached else false)
 	observation_layout.set_journal_available(valley_journal.eligible() and not tutorial_active)
 	if detached: control_window.content_changed()
+	_sync_valley_summary_dedup()
+
+func _sync_valley_summary_dedup() -> void:
+	if is_instance_valid(valley_panel) and is_instance_valid(valley_panel.story) and is_instance_valid(valley_journal):
+		# Only hide duplicate data if its replacement is actually on screen,
+		# including the active tab of a compact detached window.
+		valley_panel.story.visible=not valley_journal.is_visible_in_tree()
 
 func _toggle_chronicle() -> void:
 	if is_instance_valid(control_window) and control_window.detached:
@@ -1798,6 +1874,19 @@ func _toggle_journal() -> void:
 	else:
 		if observation_layout.ai_open: _choose_observation_tab("journal")
 		else: valley_journal.toggle()
+
+func _toggle_workspace_tools() -> void:
+	if not is_instance_valid(_workspace_auxiliary) or tutorial_active: return
+	if is_instance_valid(ai_transcript_window) and ai_transcript_window._has_modal(): return
+	_workspace_auxiliary.visible=not _workspace_auxiliary.visible
+	_sync_workspace_tools_caption()
+	if not _workspace_auxiliary.visible and is_instance_valid(_workspace_tools_toggle): _workspace_tools_toggle.grab_focus()
+
+func _sync_workspace_tools_caption() -> void:
+	if not is_instance_valid(_workspace_tools_toggle) or not is_instance_valid(_workspace_auxiliary): return
+	_workspace_tools_toggle.text=_tr("視窗工具 ▴","Window tools ▴") if _workspace_auxiliary.visible else _tr("視窗工具 ▾","Window tools ▾")
+	_workspace_tools_toggle.tooltip_text=_tr("展開或收合雙視窗與唯讀 AI 對話監控。","Show or hide independent controls and read-only AI dialogue.")
+	HudShell.style_button(_workspace_tools_toggle,"selected" if _workspace_auxiliary.visible else "subtle")
 
 func _sync_control_window_toggle() -> void:
 	if not is_instance_valid(control_window_toggle) or not is_instance_valid(control_window): return
@@ -2557,6 +2646,15 @@ func _sync_world_atmosphere(dimensions: Vector2i) -> void:
 func _update_readout() -> void:
 	_update_camera_readout()
 	state_label.text = _tr("模擬步數 %s", "Tick %s") % ui_snapshot.tick
+	if is_instance_valid(_workspace_next_action):
+		var guidance: String
+		if follow_id!=0:
+			guidance=_tr("正在追蹤居民。點選地圖中的居民可查看詳細資訊。","Following a resident. Select a resident on the map to inspect details.")
+		elif selected!=INVALID:
+			guidance=_tr("已選取地塊。查看地圖資訊卡，或選擇居民開始追蹤。","Tile selected. Inspect its details or choose a resident to follow.")
+		else:
+			guidance=_tr("下一步：點選地圖上的居民或地塊；也可按上方「開始 AI 世界」建立新世界。","Next: select a resident or tile, or choose Start AI World to create a new world.")
+		if _workspace_next_action.text!=guidance: _workspace_next_action.text=guidance
 	_refresh_workspace_stats()
 	_update_time_title()
 	if activate_ecology_button != null:

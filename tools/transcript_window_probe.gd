@@ -132,6 +132,7 @@ func _exercise(entry: Control) -> void:
 	entry = app.find_child("AITranscriptToggle", true, false)
 	if graphical:
 		transcript.position = Vector2i(-9000, -8500)
+		if not entry.is_visible_in_tree(): await pointer_click(app.find_child("WorkspaceToolsToggle",true,false))
 		await pointer_click(entry)
 		check(transcript.visible and not transcript.is_embedded() and transcript.get_window_id() != root.get_window_id(), "native entry did not open a distinct secondary OS window")
 		check(not transcript.exclusive and not transcript.transient and root.gui_embed_subwindows == embed_before, "transcript unexpectedly modified main window embedding or blocked game")
@@ -348,6 +349,7 @@ func _exercise(entry: Control) -> void:
 	if graphical:
 		transcript.position = Vector2i(-9000, -8500)
 		entry = app.find_child("AITranscriptToggle", true, false)
+		if not entry.is_visible_in_tree(): await pointer_click(app.find_child("WorkspaceToolsToggle",true,false))
 		await pointer_click(entry)
 	else:
 		transcript.show()

@@ -73,7 +73,10 @@ func verify(label: String) -> void:
 		var height:=required_height(button,button.text,width,true)+style.get_minimum_size().y
 		check(button.autowrap_mode!=TextServer.AUTOWRAP_OFF and button.text_overrun_behavior==TextServer.OVERRUN_NO_TRIMMING,label+" row remains clipped "+str(i))
 		check(button.size.y+2>=height,label+" row too short "+str([i,button.size,height]))
-		check(button.text.contains(str(journal.filtered_rounds[i])) and button.text.contains("→"),label+" row lost real stock data")
+		check(button.text.contains(str(journal.filtered_rounds[i])) and not button.text.contains("→"),label+" collapsed row lost season or retained stock log")
+		var record: Dictionary = journal._history[journal._history.size()-1-i]
+		var stocks := "%d:%d → %d:%d" % [int(record.stock_before[0]),int(record.stock_before[1]),int(record.stock_after[0]),int(record.stock_after[1])]
+		check(button.tooltip_text.contains(stocks.replace(" → ","→")) and journal._row_details[i].text.contains(stocks),label+" row lost actual stock data in tooltip or expansion")
 		check(button.get_parent().get_global_rect().grow(1).encloses(button.get_global_rect()),label+" row overflows frame")
 		sample_count+=1
 	var first: Control=journal.rows.get_child(0)

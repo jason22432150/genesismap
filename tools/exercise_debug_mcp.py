@@ -100,7 +100,13 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 action("set",False,id="AILearningToggle1",value=True)
                 assert not [x["id"] for x in rows if not x["available"] and x["type"]!="human_only"], [x["id"] for x in rows if not x["available"]]
                 assert all(next(x for x in rows if x["id"]==name)["type"]=="button" for name in ("AITranscriptToggle","AITranscriptClose","ControlWindowToggle","ControlWindowDock","ControlWindowControls","ControlWindowJournal","ControlWindowChronicle"))
-                transcript_toggle = next(x for x in rows if x["id"]=="AITranscriptToggle")
+                button("WorkspaceToolsToggle")
+                assert action("get",id="AITranscriptToggle")["visible"]
+                assert action("get",id="ControlWindowToggle")["visible"]
+                for ident in ("AIModelProbe", "AIModelCatalog"):
+                    assert next(x for x in rows if x["id"]==ident)["type"]=="human_only"
+                    action("get",False,id=ident);action("invoke",False,id=ident)
+                transcript_toggle = next(x for x in action("inventory") if x["id"]=="AITranscriptToggle")
                 if not render:
                     assert not transcript_toggle["enabled"]
                 elif transcript_toggle["enabled"]:

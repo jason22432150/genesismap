@@ -346,7 +346,9 @@ func select_page(id: String) -> void:
 	if confirm_box.visible: return
 	page=id
 	var group: String=id
-	if page!="ai": app.ai_panel._clear_credential()
+	if page!="ai":
+		app.ai_panel._discard_model_catalog()
+		app.ai_panel._clear_credential()
 	for key in pages: pages[key].visible=key==group
 	content_scroll.visible=id!="ai"
 	for key in buttons:

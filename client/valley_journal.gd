@@ -222,6 +222,7 @@ func _queue_summary_layout() -> void:
 func _layout_summary() -> void:
 	_summary_layout_pending = false
 	if not is_instance_valid(_body) or _body.size.y <= 0: return
+	_update_count()
 	# A short desktop keeps six complete large-text seasons. Reduce only
 	# decorative outer padding, never the user's type size or text wrapping.
 	var compact:=get_window().size.y<800
@@ -290,7 +291,8 @@ func _compact_button_style(button: Button, role := "default") -> void:
 		button.add_theme_stylebox_override(state, style)
 
 func _update_count() -> void:
-	_title.text = _tr("觀察手札 %d／%d", "Field notes %d / %d") % [filtered_rounds.size(), _history.size()]
+	var caption:=(_tr("手札 %d／%d","Notes %d / %d") if size.x>0 and size.x<430 else _tr("觀察手札 %d／%d","Field notes %d / %d")) % [filtered_rounds.size(),_history.size()]
+	if _title.text!=caption: _title.text=caption
 	_title.tooltip_text = _tr("顯示 %d／%d 筆 · 最新在上（保留最近 12 筆）", "%d / %d records · Newest first (last 12 retained)") % [filtered_rounds.size(), _history.size()]
 
 func _localize() -> void:
@@ -429,6 +431,62 @@ func _expand(index: int) -> void:
 	expanded_round = -1 if expanded_round == round_id else round_id
 	_render_rows(anchor)
 
+# Use recorded choices and settled effects, never a guessed model motive.
+func _council_story(r: Dictionary) -> String:
+	var actor := _village(int(r.donor))
+	var receiver := _village(3 - int(r.donor))
+	var event: String
+	var consequence: String
+	var gift := int(r.gift)
+	var choice := str(r.choice)
+	if gift > 0:
+		event = _tr("%s援助%s", "%s aided %s") % [actor, receiver]
+		consequence = _tr("%s獲糧%d", "%s +%d food") % [receiver, gift]
+	elif choice == "keep":
+		event = _tr("%s選擇留糧", "%s kept reserves") % actor
+		consequence = _tr("未轉移糧食", "No food moved")
+	else:
+		event = _tr("%s未贈糧", "%s gave no aid") % actor
+		consequence = _tr("未轉移糧食", "No food moved")
+	var reason_text: String
+	if bool(r.model):
+		reason_text = _tr("動機未知", "Motive unknown")
+	else:
+		match choice:
+			"share": reason_text = _tr("分享規則", "Share rule")
+			"reciprocate": reason_text = _tr("互惠規則", "Repay rule")
+			"keep": reason_text = _tr("留糧規則", "Reserve rule")
+			_: reason_text = _tr("規則未知", "Rule unknown")
+	# The rule is known, but the record doesn't individually identify why
+	# an attempted voluntary gift became zero (capacity, reserves, debt).
+	return event + "\n" + reason_text + " · " + consequence
+
+func _crisis_story(r: Dictionary) -> String:
+	var actor := _village(int(r.actor))
+	var event: String
+	var consequence: String
+	var condition := CrisisDisplay.reason(app, str(r.reason))
+	match str(r.outcome):
+		"success":
+			event = _tr("爭糧成功", "Raid succeeded")
+			consequence = _tr("獲糧%d、互信受損", "+%d food, trust strained") % int(r.transferred)
+			condition = _tr("缺糧", "Shortage")
+		"failed":
+			event = _tr("爭糧失敗", "Raid failed")
+			consequence = _tr("無轉移、互信受損", "No food moved, trust strained")
+			condition = _tr("缺糧", "Shortage")
+		"averted":
+			event = _tr("危機取消", "Raid averted")
+			consequence = _tr("未轉移糧食", "No food moved")
+		"abstained":
+			event = _tr("不採取危機行動", "Abstained")
+			consequence = _tr("未轉移糧食", "No food moved")
+			condition = _tr("動機未知", "Motive unknown") if bool(r.model) else _tr("離線決策", "Offline choice")
+		_:
+			event = _tr("未知危機結果", "Unknown crisis outcome")
+			consequence = _tr("影響未確認", "Impact unknown")
+	return actor + " " + event + "\n" + condition + " · " + consequence
+
 func _render_rows(anchor: Dictionary) -> void:
 	_restoring_scroll = true
 	filtered_rounds.clear()
@@ -444,9 +502,11 @@ func _render_rows(anchor: Dictionary) -> void:
 		var arrow := "−" if expanded else "+"
 		var row_text := _tr("%s 第%d季 · %s · %s · %s｜收+%d 潮−%d 援%d｜糧倉 %d:%d→%d:%d", "%s S%d · %s · %s · %s | harvest +%d spoil −%d aid %d | stocks %d:%d→%d:%d") % [arrow, round_id, _village(int(r.donor)), origin, _choice(str(r.choice)), int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])]
 		var complete_text := row_text
-		row_text = _tr("%s 第%d季 · %s · %s｜收+%d 潮−%d 援%d｜糧倉 %d:%d→%d:%d", "%s S%d · %s · %s | +%d spoil −%d aid %d | stocks %d:%d→%d:%d") % [arrow, round_id, _village(int(r.donor)), _choice(str(r.choice)), int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])]
 		var crisis: Dictionary = r.get("crisis", {})
 		var crisis_text := CrisisDisplay.record(app, crisis) if not crisis.is_empty() else ""
+		var council_story := _council_story(r)
+		var event_story := _crisis_story(crisis) if not crisis.is_empty() else council_story
+		row_text = _tr("%s 第%d季 %s", "%s S%d %s") % [arrow, round_id, event_story]
 		var season := _row_seasons[index]
 		season.text = str(round_id)
 		season.tooltip_text = _tr("第%d季", "Season %d") % round_id
@@ -454,6 +514,8 @@ func _render_rows(anchor: Dictionary) -> void:
 		badge.text = origin
 		var badge_color := Color("#554773") if bool(r.model) else Color("#3B6049")
 		if not crisis.is_empty():
+			if bool(crisis.model) != bool(r.model):
+				badge.text = _tr("混合", "Mixed")
 			badge.text += "\n" + _tr("危機", "Crisis")
 			badge_color = Color("#765C35")
 		elif int(r.gift) > 0:
@@ -469,19 +531,28 @@ func _render_rows(anchor: Dictionary) -> void:
 		badge.add_theme_color_override("font_color", Shell.INK)
 		badge.add_theme_stylebox_override("normal", badge_style)
 		badge.tooltip_text = badge.text
+		if not crisis.is_empty():
+			badge.tooltip_text += "\n" + _tr("糧約：%s｜危機：%s", "Pledge: %s | Crisis: %s") % [origin,_tr("模型","Model") if bool(crisis.model) else _tr("離線","Offline")]
 		if not crisis_text.is_empty():
-			row_text += "\n" + crisis_text
 			complete_text += "\n" + crisis_text
 		_row_buttons[index].text = row_text
-		_row_buttons[index].tooltip_text = complete_text + "\n" + _tr("糧倉數字依西谷：東谷順序；點選展開詳情。", "Stock order is West:East. Click to expand details.")
+		_row_buttons[index].tooltip_text = event_story + "\n" + complete_text + "\n" + _tr("糧倉數字依西谷：東谷順序；點選展開詳情。", "Stock order is West:East. Click to expand details.")
 		_row_details[index].text = _tr("決策：%s｜收成 +%d｜鄰村受潮 −%d\n援助 %d｜糧倉 %d:%d → %d:%d（西:東）", "Decision: %s | Harvest +%d | neighbour spoilage −%d\nAid %d | Stores %d:%d → %d:%d (West:East)") % [_choice(str(r.choice)), int(r.harvest), int(r.spoiled), int(r.gift), int(r.stock_before[0]), int(r.stock_before[1]), int(r.stock_after[0]), int(r.stock_after[1])]
+		_row_details[index].text = council_story + "\n" + _tr("糧約來源：%s", "Pledge source: %s") % origin + "\n" + _row_details[index].text
+		if bool(r.model):
+			_row_details[index].text += "\n" + _tr("模型具體動機未記錄。", "The model's specific motive was not recorded.")
+		elif int(r.gift) == 0 and str(r.choice) in ["share","reciprocate"]:
+			_row_details[index].text += "\n" + _tr("本季未贈糧的具體原因未記錄。", "The exact cause of zero aid was not recorded.")
 		if not crisis_text.is_empty():
 			_row_details[index].text += "\n" + crisis_text + _tr("｜糧倉 %d:%d → %d:%d", " | stores %d:%d → %d:%d") % [int(crisis.stock_before[0]), int(crisis.stock_before[1]), int(crisis.stock_after[0]), int(crisis.stock_after[1])]
+		if not crisis.is_empty() and bool(crisis.model):
+			_row_details[index].text += "\n" + _tr("危機模型的具體動機未記錄；缺糧等為原生結算條件。", "The crisis model's motive was not recorded; shortage and other conditions are native settlement evidence.")
 		_row_details[index].visible = expanded
 		rows.get_child(index).show()
 		index += 1
 	for i in range(index, HISTORY_CAP):
 		_row_buttons[i].text = ""
+		_row_buttons[i].tooltip_text = ""
 		_row_seasons[i].text = ""
 		_row_seasons[i].tooltip_text = ""
 		_row_badges[i].text = ""
@@ -566,7 +637,14 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	var ledger := _tr("人情帳：平衡", "Favour ledger: balanced") if balance == 0 else _tr("%s 已多給 %d 糧", "%s has given %d more") % [_village(1 if balance > 0 else 2), absi(balance)]
 	var west: Dictionary = view.tribes[0]
 	var east: Dictionary = view.tribes[1]
-	var summary_text := _tr("下次收成 %d Tick · %s｜%s\n西谷 %d 人 · 糧 %d｜%s\n東谷 %d 人 · 糧 %d｜%s", "Harvest in %d ticks · %s | %s\nWest %d · food %d | %s\nEast %d · food %d | %s") % [60 - tick % 60, _village(donor), ledger, int(west.members), int(west.economy.stock.food), _agent_summary(1, ai), int(east.members), int(east.economy.stock.food), _agent_summary(2, ai)]
+	var summary_text := _tr("下次收成 %d Tick · %s｜%s\n西谷｜%s\n東谷｜%s", "Harvest in %d ticks · %s | %s\nWest | %s\nEast | %s") % [60 - tick % 60, _village(donor), ledger, _agent_summary(1, ai), _agent_summary(2, ai)]
+	var mandates: Array = valley.get("mandates", [])
+	var pending := ""
+	if mandates.size() >= donor and mandates[donor - 1] is Dictionary:
+		var mandate: Dictionary = mandates[donor - 1]
+		if int(mandate.round) == floori(tick / 60.0) + 1:
+			pending = _tr("糧約 · %s：%s 已登記／未結算", "Pledge · %s: %s recorded / not settled") % [_village(donor), _choice(str(mandate.choice))]
+	if not pending.is_empty(): summary_text += "\n" + pending
 	var crisis_summary: String = CrisisDisplay.summary(app, view)
 	if CrisisDisplay.active(view) and not crisis_summary.is_empty(): summary_text += "\n" + crisis_summary
 	var adaptation: String = app.ai_panel.learning_summary(ai)
@@ -575,6 +653,7 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 		summary.text = summary_text
 		_queue_summary_layout()
 	var summary_tooltip := _tr("下次收成 %d Tick · %s｜%s\n西谷 %d 人 · 糧 %d｜%s\n東谷 %d 人 · 糧 %d｜%s", "Harvest in %d ticks · %s | %s\nWest %d living · food %d | %s\nEast %d living · food %d | %s") % [60 - tick % 60, _village(donor), ledger, int(west.members), int(west.economy.stock.food), _agent_summary(1, ai, false), int(east.members), int(east.economy.stock.food), _agent_summary(2, ai, false)]
+	if not pending.is_empty(): summary_tooltip += "\n" + pending
 	if not crisis_summary.is_empty(): summary_tooltip += "\n" + crisis_summary
 	if not adaptation.is_empty(): summary_tooltip += "\n" + adaptation
 	if summary.tooltip_text != summary_tooltip:

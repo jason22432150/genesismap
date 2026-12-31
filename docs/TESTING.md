@@ -97,3 +97,8 @@ python3 tools/run_client.py --fetch-engine --smoke
 - 新增 workspace_redesign、settings_workspace（繁中及英文）、observation_timeline 原生檢查，皆進標準 smoke；保留原分隔線、AI 控制、模態、設定原始欄位與手札可讀性等斷言。
 - 標準檢查分段執行：前段 63 成功標記，首次在完整天氣 caption 失敗後以固定斷點還原獨立行；修正後天氣 integration 1 成功；後段 25 成功、exit 0。新增密度修正後的原手札測試及 3 組 288 列測試均 exit 0；原布局穩定、最大字、歡迎、三欄及主場景均另行通過。設定最終底部狀態欄更新後九組 probe 與 MCP 重跑通過；原生 Metal 相容渲染工作區、雙窗、設定通過。Rust 262/0/7 ignored、fmt、Clippy、Python 5/5。不可將分段本機驗證記為遠端 CI。
 - 最終實際 1920×1080 frame 核對：workspace SHA-256 f870ad0c654d0823797fb18fd59a124d90bfa93cfe829eb540382216d6552eab；settings SHA-256 72fffcf5d4e9ac7ada69594bc11737f470f66c443f1781fd269faf8a26a6c05b。此為隔離測試世界、合成未連線設定，無真實模型呼叫。
+
+### P07-T43-R01 任務工作區、手札與指定服務模型清單
+- 標準 smoke 分兩段：整合版前段 70 成功標記，在後續新加「寬窗授權欄位不需捲動」的斷言失敗（舊快照）；欄位排列已修正，在最終快照重新執行該測試及所有後段，24 成功標記、exit 0。最終受影響的工作區、原分隔線、布局穩定、最大字、設定繁中／英文、手札及兩種字級、catalog 及 MCP 共 11 組重跑通過。不是單次全套 exit 0，也不是跨平台 CI。
+- Native Metal/OpenGL 1920×1080 擷取四張真實遊戲畫面；探索 1422px、觀察右 864px。兩窗停駐與分頁測試通過。設定 720／1120／1920 寬、12／22／32 字級、雙語及真實來源清單測試通過。隔離 loopback 累計 5 GET／0 POST，沒有真實模型推論。
+- Rust 262 passed／0 failed／7 原先 ignored、fmt、Clippy、Python 5/5、MCP 249 registered／11 tools 通過；獨立複審 GO。使用者真人可用性驗收及 Windows/Linux CI 未執行。

@@ -59,9 +59,20 @@ func _run() -> void:
 			var before:=signature()
 			check(root.get_stretch_transform().get_scale().distance_to(Vector2.ONE)<0.01,"main no scale")
 			check(app.run_button.get_theme_font_size("font_size")==38,"actual Large38 font")
-			for control in [app.run_button,app.step_button,app.speed_select,app.mode_select,app.hud_settings,app.fit_detail_button,app.full_map_button,app.detail_map_button,app.chronicle_toggle_button,app.wizard_start_button,app.journal_map_toggle,app.control_window_toggle,app.ai_transcript_toggle]:
+			for control in [app.run_button,app.step_button,app.speed_select,app.mode_select,app.hud_settings,app.fit_detail_button,app.full_map_button,app.detail_map_button,app.chronicle_toggle_button,app.wizard_start_button,app.journal_map_toggle,app.find_child("WorkspaceToolsToggle",true,false)]:
 				if control.is_visible_in_tree(): await reachable(control,"main "+str([zh,dims,control.name]))
 			check(signature()==before,"map toolbar scrolling shook map")
+			var window_tools=app.find_child("WorkspaceToolsToggle",true,false)
+			window_tools.pressed.emit()
+			await settle()
+			var expanded:=signature()
+			for control in [app.control_window_toggle,app.ai_transcript_toggle]:
+				await reachable(control,"expanded window tools "+str([zh,dims,control.name]))
+			check(signature()==expanded,"expanded toolbar scrolling shook map")
+			window_tools.pressed.emit()
+			await settle()
+			check(signature()==before,"window tools close did not restore map")
+
 			check(root.get_visible_rect().grow(2).encloses(app.map_stage.get_global_rect()),"map stage clipped "+str([zh,dims]))
 			app.settings_center.open("display",app.active_section)
 			await settle()
