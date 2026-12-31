@@ -103,7 +103,7 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 button("WorkspaceToolsToggle")
                 assert action("get",id="AITranscriptToggle")["visible"]
                 assert action("get",id="ControlWindowToggle")["visible"]
-                for ident in ("AIModelProbe", "AIModelCatalog"):
+                for ident in ("AIModelProbe", "AIModelCatalog", "ContinueLastWorld", "RestoreLatestSave", "EventLocationReturn", "ChronicleLatestModelLocate", "ValleyJournalLocate0", "ChronicleEventLocate0", "ChronicleWildlifeLocate0", "ChronicleMemoryLocate0", "ChronicleBattleLocate0"):
                     assert next(x for x in rows if x["id"]==ident)["type"]=="human_only"
                     action("get",False,id=ident);action("invoke",False,id=ident)
                 transcript_toggle = next(x for x in action("inventory") if x["id"]=="AITranscriptToggle")
@@ -136,6 +136,9 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert all(wizard_ids[f"WizardRole{i}"]["type"]=="human_only" for i in range(6))
                 assert wizard_ids["WizardBudget"]["type"]=="human_only"
                 assert wizard_ids["WizardUnlimitedLocal"]["type"]=="human_only"
+                for ident in ("WizardQuickStart", "WizardExistingProfile", "WizardReuseProfile", "WizardBatchScope", "WizardBatchProfile", "WizardBatchApply"):
+                    assert wizard_ids[ident]["type"]=="human_only"
+                    action("get",False,id=ident);action("invoke",False,id=ident);action("set",False,id=ident,value=0)
                 setup_ids = ['WizardMapPreset', 'WizardMapSize', 'WizardMapSeed', 'WizardMapReroll', 'WizardVillageSpecies0', 'WizardVillageSpecies1', 'WizardVillageSpecies2', 'WizardVillagePopulation0', 'WizardVillagePopulation1', 'WizardVillagePopulation2']
                 assert all(wizard_ids[ident]["type"]=="human_only" for ident in setup_ids)
                 for ident in setup_ids:

@@ -27,6 +27,7 @@ var expanded_round := -1
 var _history: Array = []
 var _row_buttons: Array[Button] = []
 var _row_details: Array[Label] = []
+var _row_locators: Array[Button] = []
 var _row_seasons: Array[Label] = []
 var _row_badges: Array[Label] = []
 var _filter_buttons := {}
@@ -201,6 +202,11 @@ func setup(owner: Control) -> void:
 		var detail: Label = app._panel_hint(row, "")
 		detail.hide()
 		_row_details.append(detail)
+		var locate := _button(row, "ValleyJournalLocate%d" % i, _locate_season.bind(i))
+		locate.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+		locate.hide()
+		row.move_child(locate,detail.get_index()) # Keep the action above long numerical details.
+		_row_locators.append(locate)
 		frame.hide()
 	_empty = app._panel_hint(body, "")
 	_empty.hide()
@@ -487,6 +493,35 @@ func _crisis_story(r: Dictionary) -> String:
 			consequence = _tr("影響未確認", "Impact unknown")
 	return actor + " " + event + "\n" + condition + " · " + consequence
 
+# Council/crisis records identify villages, not historical coordinates.
+# Prefer the recorded actor, then the other participant if still present.
+func _season_target(record: Dictionary) -> int:
+	var crisis: Dictionary=record.get("crisis",{})
+	var actor:=int(crisis.get("actor",record.get("donor",0)))
+	for id in [actor,3-actor]:
+		if id not in [1,2]: continue
+		for tribe: Dictionary in app.ui_snapshot.get("tribes",[]):
+			if int(tribe.id)==id and tribe.has("x") and tribe.has("y"): return id
+	return 0
+
+func _locate_season(index: int) -> void:
+	if index<0 or index>=filtered_rounds.size() or not _row_locators[index].is_visible_in_tree(): return
+	if expanded_round!=filtered_rounds[index] or not app.has_method("_locate_event_evidence"): return
+	for record: Dictionary in _history:
+		if int(record.round)==expanded_round:
+			var target:=_season_target(record)
+			if target>0: app._locate_event_evidence("tribe",target,"journal")
+			return
+
+func _update_locator(index: int, record: Dictionary, expanded: bool) -> void:
+	var locate:=_row_locators[index]
+	var target:=_season_target(record)
+	var caption:=_tr("定位目前村落：%s","Locate current village: %s") % _village(target) if target>0 else _tr("無可定位的村落","No locatable village")
+	if locate.text!=caption: locate.text=caption
+	locate.tooltip_text=_tr("村落目前位置；原生紀事未記錄事發座標。","Current village, not an event-site coordinate.")
+	locate.disabled=target==0
+	locate.visible=expanded
+
 func _render_rows(anchor: Dictionary) -> void:
 	_restoring_scroll = true
 	filtered_rounds.clear()
@@ -547,6 +582,7 @@ func _render_rows(anchor: Dictionary) -> void:
 			_row_details[index].text += "\n" + crisis_text + _tr("｜糧倉 %d:%d → %d:%d", " | stores %d:%d → %d:%d") % [int(crisis.stock_before[0]), int(crisis.stock_before[1]), int(crisis.stock_after[0]), int(crisis.stock_after[1])]
 		if not crisis.is_empty() and bool(crisis.model):
 			_row_details[index].text += "\n" + _tr("危機模型的具體動機未記錄；缺糧等為原生結算條件。", "The crisis model's motive was not recorded; shortage and other conditions are native settlement evidence.")
+		_update_locator(index,r,expanded)
 		_row_details[index].visible = expanded
 		rows.get_child(index).show()
 		index += 1
@@ -559,6 +595,8 @@ func _render_rows(anchor: Dictionary) -> void:
 		_row_badges[i].tooltip_text = ""
 		_row_details[i].text = ""
 		_row_details[i].hide()
+		_row_locators[i].hide()
+		_row_locators[i].disabled=true
 		rows.get_child(i).hide()
 	_empty.visible = index == 0
 	_empty.text = _tr("尚無符合的收成紀錄。", "No matching harvest records.")
@@ -663,3 +701,10 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 		_history = history.duplicate(true)
 		_render_rows(anchor)
 		_update_buttons()
+	else:
+		# An unchanged retained event still may lose a current participant.
+		for i in filtered_rounds.size():
+			for record: Dictionary in _history:
+				if int(record.round)==filtered_rounds[i]:
+					_update_locator(i,record,expanded_round==filtered_rounds[i])
+					break

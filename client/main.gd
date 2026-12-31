@@ -232,6 +232,13 @@ var auto_note: Label
 var auto_notice := ""
 var mode := Mode.OBSERVER
 var paused := true
+var _pause_reason := "initial"
+var _continue_last_world: Button
+var _restore_latest_save_button: Button
+var _save_slot_summary: Label
+var _event_return_button: Button
+var _event_return_slot: MarginContainer
+var _event_view_return: Dictionary = {}
 var speed_index := 0
 var follow_id := 0
 var follow_camera_enabled := true
@@ -541,8 +548,13 @@ func _make_layout() -> void:
 	_map_toolbar_scroll.add_child(header_row)
 	full_map_button = _button("", _show_2d_map, "FullMap")
 	detail_map_button = _button("", _open_map_detail, "DetailMap")
-	fit_detail_button = _button("", _show_full_map, "FitDetail")
-	header_row.add_child(fit_detail_button)
+	fit_detail_button = _button(_tr("顯示全圖","Show full map"), _show_full_map, "FitDetail")
+	# Reserve one stable location for fit/return. Changing event context must
+	# not add a row to the toolbar and resize the map under the user's pointer.
+	_event_return_slot=MarginContainer.new()
+	_event_return_slot.size_flags_vertical=Control.SIZE_SHRINK_CENTER
+	header_row.add_child(_event_return_slot)
+	_event_return_slot.add_child(fit_detail_button)
 	header_row.add_child(full_map_button)
 	header_row.add_child(detail_map_button)
 	chronicle_toggle_button = _button(_tr("文明紀事", "Chronicle"), _toggle_chronicle, "ChronicleToggle")
@@ -550,6 +562,15 @@ func _make_layout() -> void:
 	wizard_start_button = _button(_tr("開始 AI 世界", "Start AI World"), func(): ai_world_wizard.open(), "StartAIWorld")
 	HudShell.style_button(wizard_start_button, "primary")
 	header_row.add_child(wizard_start_button)
+	_continue_last_world=_button(_tr("存檔／繼續","Saves / continue"),_open_save_overview,"ContinueLastWorld")
+	_continue_last_world.tooltip_text=_tr("查看手動及自動存檔，再確認要讀取哪一份。","Review manual and automatic saves before confirming a load.")
+	header_row.add_child(_continue_last_world)
+	_continue_last_world.hide()
+	_event_return_button=_button(_tr("返回原處","Return to view"),_return_event_location,"EventLocationReturn")
+	_event_return_button.tooltip_text=_tr("回到事件定位前的相機、選取與觀察頁面。","Restore camera, selection and observation page before locating the event.")
+	_event_return_slot.add_child(_event_return_button)
+	_event_return_button.hide()
+	_sync_event_return_slot()
 	journal_map_toggle = _button(_tr("手札", "Journal"), _toggle_journal, "ValleyJournalMapToggle")
 	header_row.add_child(journal_map_toggle)
 	journal_map_toggle.hide()
@@ -954,6 +975,7 @@ func _apply_hud_fonts(font_scale: float) -> void:
 	_restyle_hud_navigation(font_scale)
 	_resize_label_tree(self, font_scale)
 	_sync_large_layout()
+	_sync_event_return_slot()
 	_sync_clock_host()
 	if is_instance_valid(settings_center):
 		settings_center.sync_typography(font_scale)
@@ -1153,10 +1175,18 @@ func _update_time_title() -> void:
 	var state := _tr("暫停中", "Paused") if paused else _tr("執行中", "Running")
 	if mode == Mode.EDITOR:
 		state = _tr("編輯中 • 模擬暫停", "Editing · paused")
+	elif paused and _pause_reason=="wizard_cancel": state=_tr("暫停中 · 已取消開局","Paused · setup cancelled")
+	elif paused and _pause_reason=="loaded": state=_tr("暫停中 · 已載入","Paused · save loaded")
+	elif paused and _pause_reason=="tick_error": state=_tr("暫停中 · 步進失敗","Paused · tick failed")
 	if ui_snapshot.has("tick"):
 		state += " · %s" % ui_snapshot.tick
 	time_status_label.text = state
-	time_status_label.tooltip_text = state
+	var reason := _pause_reason_text() if paused else ""
+	time_status_label.tooltip_text = state + ("\n" + reason if not reason.is_empty() else "")
+	if paused and mode != Mode.EDITOR and not tutorial_active:
+		run_button.tooltip_text=_tr("繼續模擬。","Click to resume simulation.")+ ("\n"+reason if not reason.is_empty() else "")
+	else:
+		run_button.tooltip_text=_tr("暫停模擬。","Pause simulation.") if not paused else reason
 
 func _make_tile_context() -> void:
 	tile_context = PopupMenu.new()
@@ -1554,6 +1584,13 @@ func _build_sidebar() -> void:
 	tribes_panel.demo.reparent(world_pane, false)
 	campaign_panel.scenario.reparent(world_pane, false)
 	var save_pane: VBoxContainer = more_tabs.save
+	_panel_heading(save_pane, _tr("繼續上次世界", "Continue last world"))
+	_save_slot_summary=_panel_hint(save_pane,_tr("開啟此頁時顯示實際存檔。","Actual saves appear when opening this page."))
+	_save_slot_summary.name="SaveSlotSummary"
+	_restore_latest_save_button=_button(_tr("讀取最新存檔","Load latest save"),_request_latest_save,"RestoreLatestSave")
+	HudShell.style_button(_restore_latest_save_button,"primary")
+	_restore_latest_save_button.disabled=true
+	save_pane.add_child(_restore_latest_save_button)
 	_panel_heading(save_pane, _tr("手動與自動存檔", "Manual and automatic saves"))
 	var slots := _equal_row(save_pane)
 	slots.add_child(_button(_tr("儲存", "Save"), _save, "Save"))
@@ -1915,6 +1952,14 @@ func _toggle_language() -> void:
 	chinese = not chinese
 	if is_instance_valid(ai_transcript_window): ai_transcript_window.localize()
 	_sync_ai_transcript_toggle()
+	if is_instance_valid(_continue_last_world):
+		_continue_last_world.text=_tr("存檔／繼續","Saves / continue")
+		_continue_last_world.tooltip_text=_tr("查看手動及自動存檔，再確認要讀取哪一份。","Review manual and automatic saves before confirming a load.")
+	if is_instance_valid(_event_return_button):
+		_event_return_button.text=_tr("返回原處","Return to view")
+		_event_return_button.tooltip_text=_tr("回到事件定位前的相機、選取與觀察頁面。","Restore camera, selection and observation page before locating the event.")
+		fit_detail_button.text=_tr("顯示全圖","Show full map")
+		_sync_event_return_slot()
 	message = ""
 	_build_sidebar()
 	ai_panel.profile_id.text=draft[0]
@@ -1955,7 +2000,7 @@ func _set_mode(next: int) -> void:
 		ai_world_wizard.close()
 	mode_select.select(mode)
 	if mode == Mode.EDITOR:
-		_set_paused(true)
+		_set_paused(true,"editor")
 		follow_id = 0
 	else:
 		_clear_selection()
@@ -2002,9 +2047,46 @@ func _sync_resident_animation() -> void:
 		# The separate tutorial uses explicit single step/batches, not ambient clock.
 		atlas.resident_layer.set_animation_clock(false, 1.0)
 
-func _set_paused(value: bool) -> void:
+func _pause_reason_text() -> String:
+	match _pause_reason:
+		"wizard": return _tr("開局嚮導期間暫停。","Paused while setting up a world.")
+		"wizard_cancel":
+			if mode==Mode.EDITOR: return _tr("已取消開局嚮導，回到地圖編輯。要執行模擬，先切換觀察者。","World setup cancelled; returned to map editing. Switch to Observer to run the simulation.")
+			return _tr("已取消開局嚮導，原世界保留。按「執行」繼續。","World setup cancelled; original world retained. Click Run to resume.")
+		"loaded": return _tr("已載入存檔；按「執行」繼續模擬。","Save loaded; click Run to resume.")
+		"world_ready": return _tr("世界已就緒；按「執行」開始。","World ready; click Run to start.")
+		"tick_error": return _tr("模擬無法繼續步進，請檢查狀態。","Simulation could not advance. Check its status.")
+		"editor": return _tr("地圖編輯會暫停模擬。","Map editing pauses simulation.")
+		_: return _tr("模擬已暫停，按「執行」繼續。","Simulation paused; click Run to resume.")
+
+func _capture_wizard_view() -> Dictionary:
+	return {"generation":debug_world_generation,"mode":mode,"pose":world_atlas.capture_view_pose(),"full_map":full_map,"selected":selected,"selection":selection,"region":region,"follow":follow_id,"follow_camera":follow_camera_enabled}
+
+func _note_wizard_cancelled(prior:Dictionary={}) -> void:
+	if not prior.is_empty() and prior.generation==debug_world_generation and not tutorial_active:
+		_set_mode(int(prior.mode))
+		full_map=prior.full_map
+		selected=prior.selected
+		selection=prior.selection
+		region=prior.region
+		follow_id=0
+		follow_camera_enabled=false
+		_sync_map_presentation()
+		_refresh()
+		world_atlas.restore_view_pose(prior.pose)
+		follow_id=int(prior.follow) if resident_ids.has(int(prior.follow)) else 0
+		_refresh_people()
+		follow_camera_enabled=prior.follow_camera
+	_set_paused(true,"wizard_cancel")
+	message=_pause_reason_text()
+	_update_readout()
+
+func _set_paused(value: bool, reason: String = "") -> void:
 	var changed := paused != value
 	paused = value
+	if not value: _pause_reason=""
+	elif not reason.is_empty(): _pause_reason=reason
+	elif changed: _pause_reason="manual"
 	if paused:
 		timeline.stop()
 	else:
@@ -2022,7 +2104,7 @@ func _run_tick() -> void:
 	if tutorial_active or paused or mode == Mode.EDITOR:
 		return
 	if world.advance_ticks(SPEEDS[speed_index]) <= 0:
-		_set_paused(true)
+		_set_paused(true,"tick_error")
 		message = _tr("無法繼續步進。", "Could not advance the simulation.")
 	_refresh()
 	_maybe_autosave()
@@ -2049,6 +2131,7 @@ func _sync_world_fields() -> void:
 	height_input.value = dimensions.y
 
 func _sync_map_presentation() -> void:
+	_sync_continue_save_entry()
 	overview.visible = full_map and not tutorial_active
 	atlas.visible = tutorial_active
 	world_atlas.visible = not full_map and not tutorial_active
@@ -2057,13 +2140,13 @@ func _sync_map_presentation() -> void:
 	if world_atlas.viewport != null:
 		world_atlas.viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE if world_atlas.visible else SubViewport.UPDATE_DISABLED
 	detail_map_button.visible = not tutorial_active and full_map
-	fit_detail_button.visible = not tutorial_active
 	full_map_button.visible = not tutorial_active
 	detail_map_button.text = _tr("查看細節", "View detail")
 	fit_detail_button.text = _tr("顯示全圖", "Show full map")
 	fit_detail_button.tooltip_text = _tr("在同一個 3D 地圖拉遠到全圖。", "Pull back to the full view in the same 3D map.")
 	full_map_button.text = _tr("2D 全圖", "2D overview")
 	HudShell.style_button(fit_detail_button, "plain")
+	_sync_event_return_slot()
 	HudShell.style_button(full_map_button, "selected" if full_map else "plain")
 	if camera_nav != null:
 		camera_nav.visible = world_atlas.visible
@@ -2125,6 +2208,74 @@ func _zoom_from_2d(pos: Vector2i) -> void:
 	_refresh()
 	world_atlas.focus_tile(pos)
 	message = _tr("已開啟游標位置的 3D 視圖，原本的選取不變。", "3D detail opened at the pointer. The existing selection is unchanged.")
+	_update_readout()
+
+func _sync_event_return_slot() -> void:
+	if not is_instance_valid(_event_return_slot) or not is_instance_valid(_event_return_button) or not is_instance_valid(fit_detail_button): return
+	_event_return_slot.custom_minimum_size=fit_detail_button.get_combined_minimum_size().max(_event_return_button.get_combined_minimum_size())
+	_event_return_slot.visible=not tutorial_active
+	fit_detail_button.visible=_event_view_return.is_empty()
+	_event_return_button.visible=not _event_view_return.is_empty()
+
+func _clear_event_location() -> void:
+	_event_view_return.clear()
+	_sync_event_return_slot()
+
+func _locate_event_evidence(kind:String,entity_id:int,source:String,recorded_position:Vector2i=INVALID) -> bool:
+	if tutorial_active or not debug_mcp.pending.is_empty() or settings_center.visible or ai_world_wizard.visible: return false
+	if not source in ["journal","chronicle","wildlife","battle","people"]: return false
+	var pos:=INVALID
+	if kind=="recorded" and source=="wildlife": pos=recorded_position
+	elif kind in ["tribe","resident"] and entity_id>0:
+		for row:Dictionary in ui_snapshot.get("tribes" if kind=="tribe" else "residents",[]):
+			if int(row.get("id",0))==entity_id and row.has("x") and row.has("y"):
+				pos=Vector2i(int(row.x),int(row.y))
+				break
+	if pos==INVALID or pos.x<0 or pos.y<0 or pos.x>=world.map_size().x or pos.y>=world.map_size().y or world.terrain_code(pos.x,pos.y)<0: return false
+	if _event_view_return.is_empty():
+		_event_view_return={"generation":debug_world_generation,"pose":world_atlas.capture_view_pose(),"full_map":full_map,"selected":selected,"selection":selection,"follow":follow_id,"follow_camera":follow_camera_enabled,"source":source,"active_section":active_section,"chronicle_tab":chronicle_panel.active,"detached_page":control_window.page if control_window.detached else "","right_ai":observation_layout.ai_open,"right_chronicle":chronicle_panel.visible,"right_journal":valley_journal.visible}
+	if not control_window.detached and not map_stage.is_visible_in_tree():
+		observation_layout.set_ai(false)
+		chronicle_panel.hide()
+		valley_journal.hide()
+		_sync_observation_layout()
+	follow_camera_enabled=false
+	_focus_detail(pos)
+	message=_tr("已定位事件記錄座標。","Located the recorded event position.") if kind=="recorded" else _tr("已定位參與者目前位置，非事發座標。","Located participant’s current position, not the event site.")
+	_sync_event_return_slot()
+	_update_readout()
+	return true
+
+func _return_event_location() -> void:
+	if tutorial_active or settings_center.visible or ai_world_wizard.visible or not debug_mcp.pending.is_empty(): return
+	if _event_view_return.is_empty(): return
+	var saved:=_event_view_return.duplicate(true)
+	_clear_event_location()
+	if saved.generation!=debug_world_generation: return
+	_close_tile_context()
+	full_map=saved.full_map
+	selected=saved.selected
+	selection=saved.selection
+	# Restore exact viewport first; if original tracked resident still exists,
+	# original follow semantics apply on the subsequent real tick.
+	follow_id=0
+	follow_camera_enabled=false
+	drag_start=INVALID
+	_sync_map_presentation()
+	_refresh()
+	world_atlas.restore_view_pose(saved.pose)
+	follow_id=int(saved.follow) if resident_ids.has(int(saved.follow)) else 0
+	_refresh_people()
+	follow_camera_enabled=saved.follow_camera
+	if active_section!=saved.active_section: _show_hud_section(saved.active_section)
+	if chronicle_panel.active!=saved.chronicle_tab: chronicle_panel.show_tab(saved.chronicle_tab)
+	if control_window.detached and not str(saved.detached_page).is_empty(): control_window.select_page(saved.detached_page)
+	elif not control_window.detached:
+		observation_layout.set_ai(saved.right_ai)
+		chronicle_panel.visible=saved.right_chronicle
+		valley_journal.visible=saved.right_journal and valley_journal.eligible()
+		_sync_observation_layout()
+	message=_tr("已回到原本的觀察位置。","Returned to your original observation view.")
 	_update_readout()
 
 func _focus_detail(pos: Vector2i) -> void:
@@ -2252,6 +2403,7 @@ func _demo_playback_message(zh: String, en: String) -> String:
 
 func _after_world_change() -> void:
 	debug_world_generation += 1
+	_clear_event_location()
 	_close_tile_context()
 	world_atlas.set_resident_ai_activity({}, false)
 	# Replacing/loading simulation data retains the native session role. Only
@@ -2264,7 +2416,7 @@ func _after_world_change() -> void:
 	full_map = false
 	follow_camera_enabled = true
 	_sync_map_presentation()
-	_set_paused(true)
+	_set_paused(true,"world_ready")
 	tribes_panel.reset_roster()
 	campaign_panel.reset_state()
 	_reset_autosave_clock()
@@ -2648,7 +2800,9 @@ func _update_readout() -> void:
 	state_label.text = _tr("模擬步數 %s", "Tick %s") % ui_snapshot.tick
 	if is_instance_valid(_workspace_next_action):
 		var guidance: String
-		if follow_id!=0:
+		if paused and _pause_reason in ["wizard_cancel","loaded","tick_error"]:
+			guidance=_pause_reason_text()
+		elif follow_id!=0:
 			guidance=_tr("正在追蹤居民。點選地圖中的居民可查看詳細資訊。","Following a resident. Select a resident on the map to inspect details.")
 		elif selected!=INVALID:
 			guidance=_tr("已選取地塊。查看地圖資訊卡，或選擇居民開始追蹤。","Tile selected. Inspect its details or choose a resident to follow.")
@@ -3020,6 +3174,70 @@ func _auto_path() -> String:
 		return archive_override + ".auto.sqlite3"
 	return ProjectSettings.globalize_path("user://world-auto.sqlite3")
 
+func _save_slot_info(automatic: bool, preview := false) -> Dictionary:
+	var path := _auto_path() if automatic else _save_path()
+	var found := FileAccess.file_exists(path)
+	var info := {"automatic":automatic,"found":found,"time":FileAccess.get_modified_time(path) if found else 0,"ok":false}
+	if found and preview and not tutorial_active:
+		var data:Variant=JSON.parse_string(world.save_preview_json(path))
+		if data is Dictionary and data.get("ok",false): info.merge(data,true)
+	return info
+
+func _latest_info(preview := false) -> Dictionary:
+	var manual:=_save_slot_info(false,preview)
+	var automatic:=_save_slot_info(true,preview)
+	# Equal file timestamps favour the explicitly made manual save.
+	if automatic.found and (not manual.found or automatic.time>manual.time): return automatic
+	return manual
+
+func _sync_continue_save_entry() -> void:
+	if is_instance_valid(_continue_last_world):
+		_continue_last_world.visible=not tutorial_active
+
+func _save_slot_caption(info: Dictionary) -> String:
+	var label:=_tr("自動存檔","Automatic save") if info.automatic else _tr("手動存檔","Manual save")
+	if not info.found: return label+" · "+_tr("尚無存檔","No save")
+	var stamp:=Time.get_datetime_string_from_unix_time(int(info.time),true) if int(info.time)>0 else _tr("時間未知","Time unknown")
+	# Filesystem time is UTC; mark it explicitly, never pretend it is local.
+	var line:=label+" · "+stamp+" UTC"
+	if not info.ok: return line+"\n"+_tr("無法讀取預覽；可嘗試另一個槽位或上一份存檔。","Preview unavailable; try another slot or its previous revision.")
+	var scene: String={"valley":_tr("雙谷糧約","Two-Valley"),"civilization":_tr("文明紀事","Chronicle")}.get(info.get("scenario",""),_tr("世界","World"))
+	return line+"\n"+(_tr("%s · %d × %d · Tick %s · %d 人／%d 部落","%s · %d × %d · Tick %s · %d residents / %d tribes") % [scene,int(info.width),int(info.height),str(info.tick),int(info.residents),int(info.tribes)])
+
+func _refresh_save_overview() -> void:
+	if tutorial_active or not is_instance_valid(_save_slot_summary): return
+	var manual:=_save_slot_info(false,true)
+	var automatic:=_save_slot_info(true,true)
+	var latest:=automatic if automatic.found and (not manual.found or automatic.time>manual.time) else manual
+	_save_slot_summary.text=_save_slot_caption(manual)+"\n\n"+_save_slot_caption(automatic)+"\n\n"+_tr("預覽不代表存檔已完整驗證；讀取會替換未儲存的目前世界，且保持暫停。","Preview is not full validation; loading replaces the unsaved world and stays paused.")
+	_restore_latest_save_button.disabled=not latest.found or not latest.ok
+	_restore_latest_save_button.text=_tr("讀取最新自動存檔","Load latest autosave") if latest.automatic and latest.found else _tr("讀取最新手動存檔","Load latest manual save") if latest.found else _tr("讀取最新存檔","Load latest save")
+
+func _open_save_overview() -> void:
+	if tutorial_active or not is_instance_valid(settings_center) or not debug_mcp.pending.is_empty() or ai_world_wizard.visible: return
+	settings_center.open("save",active_section)
+
+func _request_latest_save() -> void:
+	if tutorial_active or not settings_center.visible or settings_center.page!="save" or not debug_mcp.pending.is_empty(): return
+	var info:=_latest_info(true)
+	if not info.found or not info.ok:
+		_refresh_save_overview()
+		return
+	var generation:=debug_world_generation
+	settings_center.request_action(_save_slot_caption(info),func():
+		if tutorial_active or generation!=debug_world_generation: return
+		var current:=_save_slot_info(info.automatic,false)
+		if not current.found or current.time!=info.time:
+			message=_tr("存檔已變更，請重新開啟存檔頁確認。","The save changed. Review the saves again before loading.")
+			_update_readout()
+			return
+		var path:=_auto_path() if info.automatic else _save_path()
+		var error:String=world.read_save_confirmed(path,str(info.fingerprint))
+		if error.is_empty(): _finish_loaded(bool(info.automatic))
+		elif error=="save_changed": message=_tr("存檔內容已變更，請重新開啟存檔頁確認。","The save content changed. Review the saves again before loading.")
+		else: message=_tr("無法讀取所選存檔，原世界未被替換。","Could not read the selected save; current world unchanged.")
+		_update_readout())
+
 func _reset_autosave_clock() -> void:
 	auto_last_tick = int(ui_snapshot.get("tick", 0))
 	auto_last_ms = Time.get_ticks_msec()
@@ -3049,6 +3267,13 @@ func _maybe_autosave() -> void:
 	var error: String = world.write_save(_auto_path())
 	auto_notice = (_tr("已自動存檔 · Tick %d", "Autosaved · Tick %d") % tick) if error.is_empty() else _tr("自動存檔失敗，手動存檔不受影響。", "Autosave failed. The manual slot is unchanged.")
 	auto_note.text = auto_notice
+	_sync_continue_save_entry()
+
+func _finish_loaded(automatic: bool) -> void:
+	_after_world_change()
+	world_title_code="valley" if ui_snapshot.get("valley") is Dictionary else "civilization" if ui_snapshot.get("civilization") is Dictionary else ""
+	_set_paused(true,"loaded")
+	message=_tr("自動存檔已載入。","Autosave loaded.") if automatic else _tr("已載入存檔。編輯歷史已重置。","Loaded. Edit history was reset.")
 
 func _load_auto(previous: bool) -> void:
 	if tutorial_active:
@@ -3060,8 +3285,7 @@ func _load_auto(previous: bool) -> void:
 	else:
 		var error: String = world.read_save(_auto_path(), previous)
 		if error.is_empty():
-			_after_world_change()
-			message = _tr("自動存檔已載入。", "Autosave loaded.")
+			_finish_loaded(true)
 		else:
 			message = _tr("這份自動存檔無法讀取，手動存檔不受影響。", "Could not read that autosave. The manual slot is unchanged.")
 	_update_readout()
@@ -3073,6 +3297,8 @@ func _save() -> void:
 		return
 	var error: String = world.write_save(_save_path())
 	message = _tr("存檔已寫入。上一份可由「上一份存檔」讀取。", "Saved. The prior revision remains available.") if error.is_empty() else error
+	_sync_continue_save_entry()
+	if is_instance_valid(settings_center) and settings_center.visible and settings_center.page=="save": _refresh_save_overview()
 	_update_readout()
 
 func _load_save(previous: bool) -> void:
@@ -3082,8 +3308,7 @@ func _load_save(previous: bool) -> void:
 		return
 	var error: String = world.read_save(_save_path(), previous)
 	if error.is_empty():
-		_after_world_change()
-		message = _tr("已載入存檔。編輯歷史已重置。", "Loaded. Edit history was reset.")
+		_finish_loaded(false)
 	else:
 		message = error
 	_update_readout()

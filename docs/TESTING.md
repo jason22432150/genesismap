@@ -102,3 +102,8 @@ python3 tools/run_client.py --fetch-engine --smoke
 - 標準 smoke 分兩段：整合版前段 70 成功標記，在後續新加「寬窗授權欄位不需捲動」的斷言失敗（舊快照）；欄位排列已修正，在最終快照重新執行該測試及所有後段，24 成功標記、exit 0。最終受影響的工作區、原分隔線、布局穩定、最大字、設定繁中／英文、手札及兩種字級、catalog 及 MCP 共 11 組重跑通過。不是單次全套 exit 0，也不是跨平台 CI。
 - Native Metal/OpenGL 1920×1080 擷取四張真實遊戲畫面；探索 1422px、觀察右 864px。兩窗停駐與分頁測試通過。設定 720／1120／1920 寬、12／22／32 字級、雙語及真實來源清單測試通過。隔離 loopback 累計 5 GET／0 POST，沒有真實模型推論。
 - Rust 262 passed／0 failed／7 原先 ignored、fmt、Clippy、Python 5/5、MCP 249 registered／11 tools 通過；獨立複審 GO。使用者真人可用性驗收及 Windows/Linux CI 未執行。
+
+### P07-T44-R01 玩家全流程
+- 標準 smoke 依修訂分段覆蓋 98 成功標記：最終 Rust SHA-256 確認版核心前段 43；穩定工具列版中段 34（至開局嚮導前）；最後取消復原版後段 21，另重跑工作區 1，exit 0。最後版實際主場景及兩程序存讀檔在工具列修正後另跑 34 標記 exit 0。未聲稱單次整套 exit 0；兩個舊快照故意遇到新增的 RED 斷言（存檔指紋／分頁／幾何／取消模式），修正後相關原生測試 GREEN。
+- 新增四組：wizard_flow（18 組繁中英文×720/1120/1920×12/22/32、快速兩情境全部離線、120 Tick 無外部模型請求、批次與個別分配）；event_flow（真實村落、文明紀事及水生事件座標、無證據拒絕、三尺寸字體與獨立窗原生通過）；player_flow（空槽、手動/自動、損壞、唯讀預覽、實際改變 payload 的 SHA-256 拒絕、取消原模式、原分頁及畫面幾何）；model_status_flow（原生公開狀態形狀與 assignment_id／actor 識別、雙語）。實際 catalog 5 GET/0 POST，開局 fixture 另測 4 GET/0 POST。
+- Rust 262 passed／0 failed／7 既有 ignored、fmt、Clippy -D warnings、Python 5/5、MCP 312 controls 及既有 11 tools，最後版 MCP exit 0。獨立複審發現並修正同秒更新、紀事原分頁、工具列換行、取消原角色，複審 GO。Mac 原生 1920×1050 實際四張流程畫面；存檔流程測試通過，但該截圖未成功捕捉設定層，不交付不可靠畫面。未測真人完成時間、未用真實外部模型，未觸發 Windows/Linux CI。

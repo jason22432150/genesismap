@@ -1903,8 +1903,67 @@ impl GenesisWorld {
         GString::from(result.err().unwrap_or_default().as_str())
     }
 
+    /// Read only the current slot's display metadata. This does not replace the
+    /// world, load the AI sidecar, dispatch inference, or claim restore succeeded.
+    #[func]
+    fn save_preview_json(&self, path: GString) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("{\"ok\":false}");
+        }
+        let result = genesis_storage::load_readonly(path.to_string(), Slot::Current)
+            .ok()
+            .and_then(|payload| {
+                let snapshot = serde_json::from_str::<Snapshot>(&payload).ok()?;
+                Some((snapshot, save_payload_fingerprint(&payload)))
+            })
+            .map(|(snapshot, fingerprint)| {
+                serde_json::json!({
+                    "ok": true,
+                    "fingerprint": fingerprint,
+                    "seed": snapshot.seed.to_string(),
+                    "tick": snapshot.tick,
+                    "width": snapshot.width,
+                    "height": snapshot.height,
+                    "residents": snapshot.entities.len(),
+                    "tribes": snapshot.tribes.len(),
+                    "scenario": if snapshot.valley.is_some() { "valley" }
+                        else if snapshot.civilization.is_some() { "civilization" }
+                        else { "world" },
+                })
+            })
+            .unwrap_or_else(|| serde_json::json!({"ok": false}));
+        GString::from(result.to_string().as_str())
+    }
+
     #[func]
     fn read_save(&mut self, path: GString, previous: bool) -> GString {
+        self.read_save_checked(path, previous, None)
+    }
+
+    /// Only the current generation whose exact bytes the user confirmed may
+    /// replace the current world. The compared bytes are the ones restored.
+    #[func]
+    fn read_save_confirmed(&mut self, path: GString, fingerprint: GString) -> GString {
+        let expected = fingerprint.to_string();
+        self.read_save_checked(path, false, Some(&expected))
+    }
+}
+
+fn save_payload_fingerprint(payload: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, payload.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+impl GenesisWorld {
+    fn read_save_checked(
+        &mut self,
+        path: GString,
+        previous: bool,
+        expected: Option<&str>,
+    ) -> GString {
         if !self.session.allows_io() {
             return GString::from("tutorial world cannot access save files");
         }
@@ -1919,6 +1978,9 @@ impl GenesisWorld {
         let result = genesis_storage::load(path.to_string(), slot)
             .map_err(|e| e.to_string())
             .and_then(|s| {
+                if expected.is_some_and(|wanted| save_payload_fingerprint(&s) != wanted) {
+                    return Err("save_changed".into());
+                }
                 let snapshot = serde_json::from_str::<Snapshot>(&s).map_err(|e| e.to_string())?;
                 let mut pending = OverviewState::default();
                 pending.restored_commands(&snapshot.pending);

@@ -15,6 +15,19 @@ var preset_hint: Label
 var _preset_roles_id := ""
 var summary: Label
 var scenario_pick: OptionButton
+var quick_start: Button
+var _quick_offline := false
+var existing_pick: OptionButton
+var existing_note: Label
+var reuse_profile: Button
+var _existing_options: Dictionary = {}
+var batch_scope: OptionButton
+var batch_profile: OptionButton
+var batch_apply: Button
+var batch_feedback: Label
+var _batch_source_id := ""
+var _batch_scope_id := 0
+var _batch_applied := 0
 const SCENARIO_STEP := 0
 const MAP_STEP := 1
 const VILLAGE_STEP := 2
@@ -67,6 +80,7 @@ var _key_needed := false
 var _active_generation := 0
 var _outside_focus := {}
 var _return_focus: WeakRef
+var _cancel_view: Dictionary = {}
 var _interface_chinese := true
 var _translations: Dictionary = {}
 var unlimited_hint: Label
@@ -132,7 +146,7 @@ func _input(event: InputEvent) -> void:
 			controls[posmod(i+direction, controls.size())].grab_focus()
 		get_viewport().set_input_as_handled()
 	elif event.keycode == KEY_ESCAPE and not event.echo:
-		close()
+		_cancel()
 		get_viewport().set_input_as_handled()
 	else:
 		var focus := get_viewport().gui_get_focus_owner()
@@ -177,7 +191,7 @@ func setup(owner: Control) -> void:
 	summary = _hint(pages[CONFIRM_STEP], "")
 	var controls := HFlowContainer.new()
 	body.add_child(controls)
-	cancel = app._button(_tr("取消", "Cancel"), close)
+	cancel = app._button(_tr("取消", "Cancel"), _cancel)
 	cancel.name = "WizardCancel"
 	back = app._button(_tr("上一步", "Back"), _back)
 	back.name = "WizardBack"
@@ -211,7 +225,7 @@ func _translate_controls(node: Node) -> void:
 	if node is OptionButton:
 		# The catalog and role list may contain arbitrary model identifiers;
 		# never translate those. Role captions are rebuilt from role IDs.
-		if node != catalog and not role_picks.has(node):
+		if node not in [catalog,existing_pick,batch_profile] and not role_picks.has(node):
 			for i in range(node.item_count):
 				node.set_item_text(i, _translated_label(node.get_item_text(i)))
 	elif node is Label or node is Button:
@@ -236,9 +250,10 @@ func _localize() -> void:
 	# Dynamic pages derive captions from their preserved IDs/draft rather
 	# than translating user-entered values or clearing an active probe.
 	if visible:
+		if step == CONNECTION_STEP: _refresh_existing_profiles(true)
 		if step == CONFIRM_STEP:
 			role_caption = _role_names()
-			available = _profile_options(app._read_ai_status())
+			available = {"local":_tr("離線規則","Offline rules")} if _quick_offline else _profile_options(app._read_ai_status())
 		_show_step(step)
 
 func _hint(parent: Container, text: String) -> Label:
@@ -258,6 +273,7 @@ func _field(parent: Container, text: String, limit: int) -> LineEdit:
 func _check(parent: Container, caption: String) -> CheckButton:
 	var button := CheckButton.new()
 	button.text = caption
+	button.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(button)
 	return button
 
@@ -265,13 +281,19 @@ func _resize() -> void:
 	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
 	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.follow_focus=true
-	var dims := Vector2(minf(680.0, size.x - 32.0), minf(590.0, size.y - 32.0))
+	var dims := Vector2(minf(780.0, size.x - 32.0), minf(720.0, size.y - 32.0))
 	panel.size = dims.max(Vector2(240, 200))
 	panel.position = (size - panel.size) * 0.5
 
 func _build_scenarios() -> void:
 	_hint(pages[0], _tr("先選你想觀察的故事。完成六步以前，不建立或替換世界。", "Choose the story to observe. No world is created or replaced until the final step."))
 	scenario_pick = app._options(pages[0], [_tr("雙谷糧約 · 2 村 / 2 代理", "Two-Valley · 2 villages / 2 agents"), _tr("文明紀事 · 3 村 / 6 代理", "Living Chronicle · 3 villages / 6 agents")], "WizardScenario")
+	quick_start = app._button(_tr("快速離線開局", "Quick offline start"), _quick_start, "WizardQuickStart")
+	quick_start.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	Shell.style_button(quick_start,"primary")
+	quick_start.tooltip_text=_tr("使用所選情境的原始示範，所有角色離線，不使用已存連線；仍需最後確認。","Use the selected scenario's original demo; all roles are offline, no saved connections used. Final confirmation is still required.")
+	pages[0].add_child(quick_start)
+	_hint(pages[0], _tr("快速開局：固定地圖與角色、全部離線；不使用既有模型。進階設定請按下一步。","Quick start uses fixed terrain and roles, all offline; no configured models are used. Choose Next for advanced setup."))
 	_hint(pages[0], _tr("雙谷糧約：觀察兩村的糧食壓力、合作與人情帳。", "Two-Valley: observe food scarcity, aid and obligations."))
 	_hint(pages[0], _tr("文明紀事：觀察議會、個別人物、家庭、信仰、外交與實際奇幻事件。", "Chronicle: observe councils, residents, families, beliefs, diplomacy and fictional events."))
 	scenario_pick.item_selected.connect(func(index: int):
@@ -279,6 +301,17 @@ func _build_scenarios() -> void:
 			scenario = index
 			role_ids.clear()
 			_reset_scenario_draft())
+
+func _quick_start() -> void:
+	if not _allowed() or step!=SCENARIO_STEP: return
+	_quick_offline=true
+	map_pick.select(0)
+	_refresh_map_draft()
+	role_caption=_role_names()
+	available={"local": _tr("離線規則","Offline rules")}
+	role_ids.clear()
+	for i in range(role_caption.size()): role_ids.append("local")
+	_show_step(CONFIRM_STEP)
 
 func _map_names() -> Array[String]:
 	return [_tr("原始示範（固定地圖與角色）", "Original demo (fixed map and residents)"), _tr("開闊平原", "Open plain"), _tr("河谷", "River valley"), _tr("林地丘陵", "Wooded hills")]
@@ -388,6 +421,15 @@ func _village_summary() -> String:
 func _build_connections() -> void:
 	var page := pages[CONNECTION_STEP]
 	_hint(page, _tr("已有連線或想完全離線？直接下一步即可。新增請先填服務位址，主動測試清單或手填模型。", "Already configured or prefer offline? Continue. To add a connection, enter its base, explicitly read the catalog or type a model."))
+	_hint(page, _tr("已設定的連線（不代表推論成功）","Configured connections (inference not verified)"))
+	existing_pick=app._options(page,[],"WizardExistingProfile")
+	existing_note=_hint(page,"")
+	reuse_profile=app._button(_tr("選此連線並前往分配","Use connection and assign roles"),_reuse_connection,"WizardReuseProfile")
+	reuse_profile.disabled=true
+	page.add_child(reuse_profile)
+	existing_pick.item_selected.connect(func(_i:int): _update_existing_selection())
+	page.add_child(HSeparator.new())
+	_hint(page,_tr("新增連線","Add a connection"))
 	preset_hint = _hint(page, "")
 	alias = _field(page, _tr("連線名稱（英數、-、_）", "Connection alias"), 32)
 	alias.name = "WizardAlias"
@@ -438,6 +480,9 @@ func _build_connections() -> void:
 	page.add_child(app._button(_tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save(true), "WizardRememberProfile"))
 	_hint(page, _tr("記住後重開仍可選；不限次數須每次確認。", "Remembered connections return after restart; unlimited attempts require fresh consent."))
 	feedback = _hint(page, "")
+	for control in page.get_children():
+		if control is Button and not control is OptionButton:
+			control.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	for field: LineEdit in [alias, address]:
 		field.text_changed.connect(func(_text: String):
 			tailnet.set_pressed_no_signal(false)
@@ -455,6 +500,38 @@ func _build_connections() -> void:
 			key.editable = false
 			_clear_key()
 		_changed())
+
+func _refresh_existing_profiles(force := false) -> void:
+	var options:=_profile_options(app._read_ai_status())
+	options.erase("local")
+	if not force and options==_existing_options: return
+	var prior:=str(existing_pick.get_item_metadata(existing_pick.selected)) if existing_pick.selected>=0 else ""
+	_existing_options=options
+	existing_pick.clear()
+	existing_pick.add_item(_tr("選擇既有連線","Choose a saved connection"))
+	existing_pick.set_item_metadata(0,"")
+	for id:String in options:
+		existing_pick.add_item(str(options[id]))
+		existing_pick.set_item_metadata(existing_pick.item_count-1,id)
+		if id==prior: existing_pick.select(existing_pick.item_count-1)
+	existing_pick.disabled=options.is_empty()
+	_update_existing_selection()
+
+func _update_existing_selection() -> void:
+	var selected_id:=str(existing_pick.get_item_metadata(existing_pick.selected)) if existing_pick.selected>=0 else ""
+	reuse_profile.disabled=not _existing_options.has(selected_id)
+	existing_note.text=_tr("尚無既有連線。可新增連線，或直接下一步選離線規則。","No existing connections. Add one, or continue to assign offline rules.") if _existing_options.is_empty() else _tr("既有 %d 條連線；選擇後前往分配，不會重新測試、讀取金鑰或自動指派。","%d configured connections. Selecting continues to assignments; no retest, key retrieval or automatic assignment.") % _existing_options.size()
+
+func _reuse_connection() -> void:
+	if not _allowed() or step!=CONNECTION_STEP: return
+	_refresh_existing_profiles()
+	var id:=str(existing_pick.get_item_metadata(existing_pick.selected)) if existing_pick.selected>=0 else ""
+	if not _existing_options.has(id): return
+	if _busy: _discard_probe()
+	_clear_key()
+	_batch_source_id=id
+	_preset_roles_id=""
+	_show_step(ASSIGNMENT_STEP)
 
 func _clear_key() -> void:
 	if not key.text.is_empty() or key.has_undo() or key.has_redo() or key.has_ime_text():
@@ -506,13 +583,19 @@ func open() -> void:
 	if visible or app.tutorial_active or not app.debug_mcp.pending.is_empty():
 		return
 	_localize()
+	_cancel_view=app._capture_wizard_view()
 	app.tutorial_panel.hide()
-	app._set_paused(true)
+	app._set_paused(true,"wizard")
 	app._set_mode(app.Mode.GOD)
 	if app.mode != app.Mode.GOD:
+		_cancel_view.clear()
 		return
 	_active_generation = app.debug_world_generation
 	scenario = 0
+	_quick_offline=false
+	_batch_source_id=""
+	_batch_scope_id=0
+	_batch_applied=0
 	scenario_pick.select(0)
 	role_ids.clear()
 	_reset_scenario_draft()
@@ -549,8 +632,15 @@ func open() -> void:
 	_show_step(0)
 	set_process(true)
 
+func _cancel() -> void:
+	if not visible: return
+	var prior:=_cancel_view.duplicate(true)
+	close()
+	app._note_wizard_cancelled(prior)
+
 func close() -> void:
 	if not visible and not _busy: return
+	_cancel_view.clear()
 	_clear_key()
 	_reset_unlimited()
 	_draft_rev += 1
@@ -698,6 +788,7 @@ func _save(remember := false) -> void:
 	_clear_key()
 	app.ai_panel.refresh()
 	app._refresh_ai_profile_choices(app._read_ai_status())
+	_refresh_existing_profiles()
 	var preset: Dictionary = app.local_ai_preset
 	if preset.get("status") == "loaded" and id == preset.profile and address.text.strip_edges() == preset.base and model_name == preset.model and not requires_key.button_pressed and not tailnet.button_pressed:
 		_preset_roles_id = id
@@ -727,12 +818,55 @@ func _profile_options(state: Dictionary) -> Dictionary:
 		options[id] = "%s · %s" % [id, str(p.model)] + (" · " + BudgetDisplay.unlimited_label(app) if p.get("unlimited", false) else "")
 	return options
 
+func _build_batch_controls() -> void:
+	_hint(roles_box,_tr("批次套用模型（可再個別修改）","Batch assignments (individual edits remain available)"))
+	batch_scope=app._options(roles_box,[_tr("全部角色","All roles"),_tr("議會","Councils"),_tr("代表居民","Representative residents")],"WizardBatchScope")
+	batch_scope.set_item_disabled(2,scenario==0)
+	if scenario==0 and _batch_scope_id==2: _batch_scope_id=0
+	batch_scope.select(_batch_scope_id)
+	batch_scope.item_selected.connect(func(index:int): _batch_scope_id=index)
+	batch_profile=app._options(roles_box,[_tr("選擇要套用的模型","Choose a model to apply")],"WizardBatchProfile")
+	batch_profile.set_item_metadata(0,"")
+	for id:String in available:
+		batch_profile.add_item(str(available[id]))
+		batch_profile.set_item_metadata(batch_profile.item_count-1,id)
+		if id==_batch_source_id: batch_profile.select(batch_profile.item_count-1)
+	batch_apply=app._button(_tr("套用到選定範圍","Apply to selected roles"),_apply_batch,"WizardBatchApply")
+	batch_apply.disabled=not available.has(_batch_source_id)
+	batch_profile.item_selected.connect(func(index:int):
+		_batch_source_id=str(batch_profile.get_item_metadata(index))
+		batch_apply.disabled=not available.has(_batch_source_id))
+	roles_box.add_child(batch_apply)
+	batch_feedback=_hint(roles_box,"")
+	_update_batch_feedback()
+	roles_box.add_child(HSeparator.new())
+
+func _update_batch_feedback() -> void:
+	batch_feedback.text=_tr("已套用 %d 個角色；可再個別修改。","Applied to %d roles; individual edits remain available.") % _batch_applied if _batch_applied>0 else _tr("選擇模型及範圍，再按套用；不會建立世界或送出推論。","Choose a model and scope, then apply. No world creation or inference.")
+
+func _apply_batch() -> void:
+	if not _allowed() or step!=ASSIGNMENT_STEP or not available.has(_batch_source_id): return
+	var count:=0
+	for i in range(role_ids.size()):
+		var council:=scenario==0 or i%2==0
+		if _batch_scope_id==0 or (_batch_scope_id==1 and council) or (_batch_scope_id==2 and not council):
+			role_ids[i]=_batch_source_id
+			for j in range(role_picks[i].item_count):
+				if str(role_picks[i].get_item_metadata(j))==_batch_source_id:
+					role_picks[i].select(j)
+					break
+			count+=1
+	_batch_applied=count
+	_update_batch_feedback()
+	next.disabled=not _valid_roles()
+
 func _build_roles() -> void:
 	var previous_budget := int(budget.value) if is_instance_valid(budget) else 12
 	app._clear_children(roles_box)
 	role_picks.clear()
 	role_caption = _role_names()
 	available = _profile_options(app._read_ai_status())
+	_build_batch_controls()
 	while role_ids.size() < role_caption.size():
 		# Only the two-valley setup receives the explicitly saved preset.
 		# Never replace an already selected role or pick a remote provider.
@@ -758,7 +892,9 @@ func _build_roles() -> void:
 		budget = null
 
 func profiles_changed(state: Dictionary) -> void:
+	if visible and step==CONNECTION_STEP: _refresh_existing_profiles()
 	if visible and step == ASSIGNMENT_STEP and available != _profile_options(state):
+		_batch_applied=0
 		_build_roles()
 		next.disabled = not _valid_roles()
 
@@ -775,7 +911,13 @@ func _show_step(index: int) -> void:
 	scroll.scroll_vertical = 0
 	back.visible = step > 0
 	next.visible = step < CONFIRM_STEP
+	next.text=_tr("完整六步設定","Full six-step setup") if step==SCENARIO_STEP else _tr("下一步","Next")
+	Shell.style_button(next,"plain" if step==SCENARIO_STEP else "primary")
 	finish.visible = step == CONFIRM_STEP
+	finish.text=_tr("確認開始（全部離線）","Confirm offline start") if _quick_offline else _tr("開始觀察","Start watching")
+	if step==CONFIRM_STEP and _quick_offline:
+		heading.text=_tr("快速離線開局 · 確認","Quick offline start · Confirm")
+	if step == CONNECTION_STEP: _refresh_existing_profiles(true)
 	if step == MAP_STEP: _refresh_map_draft()
 	if step == VILLAGE_STEP: _refresh_villages()
 	if step == ASSIGNMENT_STEP: _build_roles()
@@ -783,15 +925,16 @@ func _show_step(index: int) -> void:
 	if step == CONFIRM_STEP:
 		var lines := PackedStringArray()
 		lines.append(scenario_pick.get_item_text(scenario))
+		if _quick_offline: lines.append(_tr("全部離線：不採用已存模型或 .env 設定，不發送推論。","All offline: saved profiles and .env are not used; no inference requests."))
 		var original := map_pick.selected == 0
 		var dims := _base_size() if original else _map_dimensions()
 		lines.append(_tr("地圖：%s · %d × %d · 種子 %s", "Map: %s · %d × %d · seed %s") % [map_pick.get_item_text(map_pick.selected), dims.x, dims.y, str(_original_seed()) if original else map_seed.text.strip_edges()])
 		lines.append(_village_summary())
 		finish_feedback.text = ""
 		finish_feedback.hide()
-		if scenario == 0:
+		if scenario == 0 and not _quick_offline:
 			lines.append(_tr("雙谷每 60 Tick 收成，只詢問當季收成村。倍速會縮短可用時間，逾期保留本機規則。", "Two-Valley asks only the harvesting village every 60 ticks. Higher speeds shorten the window; late proposals leave offline rules in place."))
-		lines.append(_tr("有限模式每位最多 %d 次、連線 40 次、工作階段有限請求 100 次。標記不限次數的自架模型不受上述次數限制。", "Limited mode: %d per agent, 40 per profile, 100 limited attempts per session. Confirmed self-hosted unlimited models are exempt from these attempt caps.") % (8 if scenario == 0 else int(budget.value)))
+		if not _quick_offline: lines.append(_tr("有限模式每位最多 %d 次、連線 40 次、工作階段有限請求 100 次。標記不限次數的自架模型不受上述次數限制。", "Limited mode: %d per agent, 40 per profile, 100 limited attempts per session. Confirmed self-hosted unlimited models are exempt from these attempt caps.") % (_attempt_budget()))
 		for i in range(role_caption.size()): lines.append("%s：%s" % [role_caption[i], available.get(role_ids[i], "?")])
 		lines.append(_tr("已設定不等於推論成功；世界開始後才由核心驗證決策。", "Configured does not mean inference succeeded; decisions are validated after the world starts."))
 		summary.text = "\n".join(lines)
@@ -800,16 +943,27 @@ func _show_step(index: int) -> void:
 
 func _next() -> void:
 	if not _allowed() or (step == MAP_STEP and not _valid_map()) or (step == ASSIGNMENT_STEP and not _valid_roles()): return
+	if step==CONNECTION_STEP and _busy: _discard_probe()
 	if step < CONFIRM_STEP: _show_step(step+1)
 
 func _back() -> void:
+	if _quick_offline and step==CONFIRM_STEP:
+		_quick_offline=false
+		role_ids.clear()
+		_reset_scenario_draft()
+		_show_step(SCENARIO_STEP)
+		return
+	if step==CONNECTION_STEP and _busy: _discard_probe()
 	if step > 0: _show_step(step-1)
+
+func _attempt_budget() -> int:
+	return 8 if scenario==0 else (12 if _quick_offline or not is_instance_valid(budget) else int(budget.value))
 
 func _finish() -> void:
 	if not _allowed() or not _valid_roles() or not _valid_map() or step != CONFIRM_STEP: return
 	var state: Dictionary = app._read_ai_status()
 	app._refresh_ai_profile_choices(state)
-	if available != _profile_options(state):
+	if not _quick_offline and available != _profile_options(state):
 		_show_step(ASSIGNMENT_STEP)
 		return
 	var target: Control = app.valley_panel if scenario == 0 else app.chronicle_panel
@@ -840,6 +994,6 @@ func _finish() -> void:
 	if scenario == 0:
 		target.complete_start(chosen)
 	else:
-		target.budget.value = budget.value
-		target.complete_start(chosen, int(budget.value))
+		target.budget.value = _attempt_budget()
+		target.complete_start(chosen, _attempt_budget())
 	close()

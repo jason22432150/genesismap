@@ -892,7 +892,8 @@ func refresh(public_state: Variant = null) -> void:
 		_refresh_learning({})
 		_set_reports_text(app._tr("暫無 AI 狀態。", "No AI status available."))
 		return
-	_render_reports(state.get("reports", []), state.get("profiles", []), state.get("agents", []), state)
+	var evidence:=_status_evidence(state.get("agents",[]),state.get("reports",[]))
+	_render_reports(state.get("reports", []), state.get("profiles", []), state.get("agents", []), state,evidence)
 	_refresh_learning(state)
 	if _is_god():
 		var valid_profiles: Array[String] = ["local"]
@@ -911,7 +912,7 @@ func refresh(public_state: Variant = null) -> void:
 				if bool(entry.get("tailscale_http", false)):
 					_saved_tailnet_profiles[id] = true
 					row += app._tr(" · Tailscale HTTP（無金鑰）", " · Tailscale HTTP (no key)")
-				var error_code := str(entry.get("last_error_kind", ""))
+				var error_code := _profile_error_code(entry)
 				var reason := _tailnet_error(error_code) if bool(entry.get("tailscale_http", false)) else ""
 				if bool(entry.get("llama_cpp_compatibility", false)):
 					row += app._tr(" · llama.cpp 相容模式", " · llama.cpp compatibility mode")
@@ -919,10 +920,11 @@ func refresh(public_state: Variant = null) -> void:
 						reason = _llama_cpp_error(error_code)
 				if not reason.is_empty():
 					row += "\n" + reason
+				row += "\n" + _profile_evidence(entry,evidence.get(id,{}))
 				model_rows.append(row)
 		_refresh_tailnet_controls()
 		if settings_box.visible:
-			profile_status.text = "\n".join(model_rows) if not model_rows.is_empty() else app._tr("尚無外部連線。", "No external profiles.")
+			profile_status.text = "\n".join(model_rows) if not model_rows.is_empty() else app._tr("尚無外部連線；可使用離線規則。", "No external profiles. Offline rules are available.")
 		var displayed: Array[String] = []
 		for i in range(profiles.item_count): displayed.append(profiles.get_item_text(i))
 		if profile_ids != valid_profiles or displayed != option_labels:
@@ -1321,7 +1323,78 @@ func _trigger() -> void:
 	feedback.text = app._tr("已要求決策；實際結果將由核心驗證。", "Decision requested; the core will validate the result.") if error.is_empty() else app._tr("未觸發：請先配置代理，並檢查限制或既有要求。", "Not triggered. Assign the agent first, then check the limit or pending request.")
 	refresh()
 
-func _render_reports(reports: Array, connections: Array, agents: Array, state: Dictionary = {}) -> void:
+# Match reports to the native assignment identity; actor IDs alone can be
+# reused after reassignment and must not attribute historical success to a new model.
+func _assignment_key(actor: Variant, assignment: Variant) -> String:
+	if not actor is Dictionary or not assignment is String or assignment.is_empty(): return ""
+	var kind:=str(actor.get("kind",""))
+	var id:=int(actor.get("id",0))
+	if id<=0 or not kind in ["tribe","resident"]: return ""
+	return "%s:%d:%s" % [kind,id,assignment]
+
+func _status_evidence(agents: Array,reports: Array) -> Dictionary:
+	var latest: Dictionary={}
+	for report: Dictionary in reports:
+		var key:=_assignment_key(report.get("agent",{}),report.get("assignment_id"))
+		if not key.is_empty(): latest[key]=report
+	var result: Dictionary={}
+	for agent: Dictionary in agents:
+		if not agent.get("external",false): continue
+		var id:=str(agent.get("profile",""))
+		if id.is_empty() or id=="local": continue
+		if not result.has(id):
+			result[id]={"assigned":0,"thinking":0,"waiting":0,"paused":0,"retiring":0,"reports":[]}
+		var detail:Dictionary=result[id]
+		detail.assigned+=1
+		if agent.get("thinking",false): detail.thinking+=1
+		elif agent.get("waiting_for_worker",false): detail.retiring+=1
+		elif agent.get("pending",false) or agent.get("in_flight",false): detail.waiting+=1
+		if agent.get("paused",false): detail.paused+=1
+		var key:=_assignment_key(agent.get("id",{}),agent.get("assignment_id"))
+		if not key.is_empty() and latest.has(key) and detail.reports.size()<MAX_REPORTS:
+			detail.reports.append(latest[key])
+	return result
+
+func _profile_error_code(entry: Dictionary) -> String:
+	var error:Variant=entry.get("last_error_kind")
+	return error if error is String else ""
+
+func _profile_error_note(code: String) -> String:
+	match code:
+		"timeout": return app._tr("模型逾時；檢查服務、位址及模型，或切換離線規則。","Model timed out. Check service, endpoint and model, or switch to offline rules.")
+		"invalid_key","credential_missing","credential_unavailable": return app._tr("API Key 或系統憑證不可用；請檢查授權設定。","API key or keychain unavailable. Check authorization.")
+		"tailnet_unsupported","tailnet_route_unverified": return _tailnet_error(code)
+		"invalid_profile","invalid_request","unavailable","redirect","http_status": return app._tr("連線或 API 要求失敗；請檢查完整網址、服務、金鑰及模型名稱。","Connection or API request failed. Check full endpoint, server, key and model name.")
+		"invalid_response","response_truncated","response_too_large","stale_proposal","invalid_proposal": return app._tr("模型結果未能使用；檢查模型相容性，或分配離線規則。","Model result unusable. Check compatibility or assign offline rules.")
+		_: return app._tr("最近推論有錯誤；請檢查服務設定或切換離線規則。","A recent inference error occurred. Check server settings or switch to offline rules.")
+
+func _profile_evidence(entry: Dictionary,detail: Dictionary) -> String:
+	var rows:=PackedStringArray()
+	var attempts:=int(entry.get("requests",0))
+	var current_reports:Array=detail.get("reports",[])
+	var error:=_profile_error_code(entry)
+	rows.append(app._tr("已設定連線","Configured connection"))
+	if attempts==0:
+		rows.append(app._tr("尚未送出推論；可先分配代理。","No inference sent; assign an agent first."))
+	elif current_reports.is_empty() and error.is_empty():
+		rows.append(app._tr("未確認推論結果（嘗試次數並非成功）。","Inference result unconfirmed (attempts do not prove success)."))
+	if int(detail.get("thinking",0))>0:
+		rows.append(app._tr("模型推論進行中：%d 個代理。","Inference in progress: %d agents.") % int(detail.thinking))
+	if int(detail.get("waiting",0))>0:
+		rows.append(app._tr("等候處理：%d 個代理（不代表正在推論）。","Awaiting processing: %d agents (not necessarily inferring).") % int(detail.waiting))
+	if int(detail.get("retiring",0))>0:
+		rows.append(app._tr("舊工作等待回收：%d 個代理（結果不再適用）。","Retiring workers: %d agents (results no longer applicable).") % int(detail.retiring))
+	if int(detail.get("paused",0))>0:
+		rows.append(app._tr("暫停：%d 個代理。","Paused: %d agents.") % int(detail.paused))
+	if not error.is_empty(): rows.append(_profile_error_note(error))
+	if not current_reports.is_empty():
+		rows.append(app._tr("目前指派的最近決策紀錄（非即時連線健康）：","Recent decisions for current assignments (not live connection health):"))
+		for report:Dictionary in current_reports:
+			var actor:Dictionary=report.get("agent",{})
+			rows.append(_report(report,str(actor.get("kind","")),int(actor.get("id",0))))
+	return "\n".join(rows)
+
+func _render_reports(reports: Array, connections: Array, agents: Array, state: Dictionary = {}, evidence: Dictionary = {}) -> void:
 	var rows := PackedStringArray()
 	var calls := 0
 	var by_provider := 0
@@ -1341,9 +1414,14 @@ func _render_reports(reports: Array, connections: Array, agents: Array, state: D
 		else:
 			rows.append(app._tr("服務目前未回報 token 數。", "No token counts reported by the provider."))
 	else:
-		rows.append(app._tr("外部連線嘗試 0；傳統 AI 可離線運作。", "External attempts: 0. Traditional AI works offline."))
+		if connections.is_empty():
+			rows.append(app._tr("尚無外部連線；離線規則可運作。","No external profiles; offline rules are available."))
+		else:
+			rows.append(app._tr("已設定 %d 條連線；尚未送出推論。","%d configured connections; no inference sent.") % connections.size())
 	for connection: Dictionary in connections:
-		rows.append("%s · %s · %s" % [str(connection.get("id", "")), app._tr("已用 %d 次", "%d attempts") % int(connection.get("requests", 0)), BudgetDisplay.profile_usage(app, connection)])
+		var profile:=str(connection.get("id",""))
+		rows.append("%s · %s · %s" % [profile, app._tr("已用 %d 次", "%d attempts") % int(connection.get("requests", 0)), BudgetDisplay.profile_usage(app, connection)])
+		rows.append(_profile_evidence(connection,evidence.get(profile,{})))
 	var pending := 0
 	var paused := 0
 	var external := 0
@@ -1363,6 +1441,7 @@ func _render_reports(reports: Array, connections: Array, agents: Array, state: D
 		for row in agent_rows: rows.append(row)
 	rows.append(app._tr("工作階段有限請求 %d／%d", "Session limited attempts %d / %d") % [int(state.get("limited_attempts", 0)), int(state.get("attempt_limit", 100))])
 	var seen := {}
+	if not reports.is_empty(): rows.append(app._tr("歷史決策（含先前指派，不代表目前模型）：","Decision history (may include previous assignments, not the current model):"))
 	for i in range(reports.size() - 1, -1, -1):
 		var report: Dictionary = reports[i]
 		var actor: Dictionary = report.get("agent", {})

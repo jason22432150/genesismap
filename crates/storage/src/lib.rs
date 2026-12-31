@@ -198,8 +198,18 @@ fn save_with(
 /// interruption. In normal reads no SQL write is issued.
 pub fn load(path: impl AsRef<Path>, slot: Slot) -> Result<String> {
     let p = path.as_ref();
-    let mut conn = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    let conn = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .or_else(|_| Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY))?;
+    load_from_connection(conn, slot)
+}
+
+/// The save browser must never open an archive for writes or create a file.
+pub fn load_readonly(path: impl AsRef<Path>, slot: Slot) -> Result<String> {
+    let conn = Connection::open_with_flags(path.as_ref(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    load_from_connection(conn, slot)
+}
+
+fn load_from_connection(mut conn: Connection, slot: Slot) -> Result<String> {
     prepare(&conn)?;
     let tx = conn.transaction()?;
     check_schema(&tx, false)?;

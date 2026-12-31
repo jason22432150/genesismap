@@ -39,6 +39,13 @@ var _header_scroll: ScrollContainer
 var _view := {}
 var _ai := {}
 var _profiles := {}
+var _history_cards: VBoxContainer
+var _history_title: Label
+var _latest_model_row: Dictionary
+var _history_rows: Array[Dictionary]=[]
+var _wildlife_rows: Array[Dictionary]=[]
+var _memory_rows: Array[Dictionary]=[]
+var _battle_event_rows: Array[Dictionary]=[]
 
 func setup(owner: Control) -> void:
 	app = owner
@@ -88,22 +95,29 @@ func setup(owner: Control) -> void:
 	model_only.toggled.connect(func(_value: bool): render())
 	panes.history.add_child(model_only)
 	story = _text(panes.history, "", 16)
+	_history_cards=app._column(panes.history)
+	_latest_model_row=_make_event_row(_history_cards,"ChronicleLatestModelLocate","chronicle")
+	_history_title=_text(_history_cards,"",15,Shell.GOLD)
+	for i in range(12): _history_rows.append(_make_event_row(_history_cards,"ChronicleEventLocate%d"%i,"chronicle"))
 	wildlife_story = _text(panes.wildlife, "", 16)
 	wildlife_story.name = "WildlifeStory"
+	for i in range(12): _wildlife_rows.append(_make_event_row(panes.wildlife,"ChronicleWildlifeLocate%d"%i,"wildlife"))
 	residents = app._options(panes.people, [], "ChronicleResident")
 	residents.item_selected.connect(_select)
 	focus = app._button(_tr("定位並追蹤此居民", "Locate and follow resident"), _locate, "ChronicleFollow")
 	panes.people.add_child(focus)
 	people_story = _text(panes.people, "", 16)
+	for i in range(7): _memory_rows.append(_make_event_row(panes.people,"ChronicleMemoryLocate%d"%i,"people"))
 	nation_story = _text(panes.nations, "", 16)
 	battle_status = _text(panes.battle, "", 19, Color("#f3bd82"))
-	battle_focus = app._button(_tr("定位最新交鋒", "Locate latest engagement"), focus_battle, "ChronicleBattleFocus")
+	battle_focus = app._button(_tr("定位最新交鋒參與者（目前）", "Locate current participant"), focus_battle, "ChronicleBattleFocus")
 	panes.battle.add_child(battle_focus)
 	_text(panes.battle, _tr("地圖：上綠條＝生命；下藍條＝精力；橘圈＝近期實際交鋒命中。衣色辨識村落。", "Map: upper green bar = health; lower blue bar = energy; orange ring = recent confirmed hit. Outfit color shows faction."), 14, Shell.MUTED)
 	dispute_story = _text(panes.battle, "", 16)
 	dispute_story.name = "ChronicleFoodDisputes"
 	battle_rows = app._column(panes.battle)
 	battle_story = _text(panes.battle, "", 16)
+	for i in range(10): _battle_event_rows.append(_make_event_row(panes.battle,"ChronicleBattleLocate%d"%i,"battle"))
 	_text(panes.setup, _tr("建立新的三村世界。先在「更多 → AI」新增不同模型連線。每村的議會與一名代表居民可獨立選擇 AI；其餘居民仍會自主生活。", "Create a new three-village world. Add model profiles in More → AI first. Each council and one resident may use independent AI; all others live autonomously."), 16)
 	_text(panes.setup, _tr("批次套用模型", "Apply model in bulk"), 18, Shell.GOLD)
 	_text(panes.setup, _tr("模型", "Model"), 15, Shell.MUTED)
@@ -141,6 +155,80 @@ func setup(owner: Control) -> void:
 	panes.setup.add_child(start)
 	show_tab("history")
 	hide()
+
+# Fixed action IDs keep retained history bounded and accessible. The event
+# text is still native; target lookup never substitutes a guessed position.
+func _make_event_row(parent: Container, id: String, source: String) -> Dictionary:
+	var row:=VBoxContainer.new()
+	parent.add_child(row)
+	var detail:=_text(row,"",16)
+	var button: Button=app._button("",_locate_event_row.bind(id,source),id)
+	button.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	button.text_overrun_behavior=TextServer.OVERRUN_NO_TRIMMING
+	row.add_child(button)
+	row.hide()
+	return {"row":row,"detail":detail,"button":button}
+
+func _clear_event_rows(items: Array[Dictionary], from_index:=0) -> void:
+	# Do not hide live rows during a periodic render: hiding a focused
+	# control instantly removes its keyboard focus and can disturb scroll.
+	for i in range(from_index,items.size()):
+		var row: Dictionary=items[i]
+		row.row.hide()
+		row.button.disabled=true
+		if row.button.has_meta("evidence"): row.button.remove_meta("evidence")
+
+func _native_entity(kind: String, id: int) -> bool:
+	if id<=0 or kind not in ["tribe","resident"]: return false
+	for r: Dictionary in app.ui_snapshot.get("tribes" if kind=="tribe" else "residents",[]):
+		if int(r.id)==id and r.has("x") and r.has("y"): return true
+	return false
+
+func _story_target(record: Dictionary) -> Dictionary:
+	var scope:=str(record.get("scope",""))
+	if scope not in ["tribe","resident"]: return {}
+	var actor:=int(record.get("actor",0))
+	var target:=int(record.get("target",0))
+	if _native_entity(scope,actor): return {"kind":scope,"id":actor}
+	# Succession targets a resident, not a village with coincidentally equal ID.
+	var other_kind: String="resident" if str(record.get("action",""))=="succession" else scope
+	if _native_entity(other_kind,target): return {"kind":other_kind,"id":target}
+	return {}
+
+func _set_event_row(row: Dictionary, detail_text: String, evidence: Dictionary, show_details:=true) -> void:
+	var button: Button=row.button
+	row.detail.visible=show_details
+	row.detail.text=detail_text
+	row.row.show()
+	button.disabled=evidence.is_empty()
+	if evidence.is_empty():
+		button.text=_tr("無可定位的事發地或參與者","No known event site or participant")
+		button.tooltip_text=_tr("原生紀事沒有座標或仍存在的參與者。","The native record lacks coordinates or a current participant.")
+		if button.has_meta("evidence"): button.remove_meta("evidence")
+	else:
+		var kind:=str(evidence.kind)
+		if kind=="recorded":
+			var at: Vector2i=evidence.position
+			button.text=_tr("定位已記錄事發地 %d,%d","Locate recorded event site %d,%d") % [at.x,at.y]
+			button.tooltip_text=_tr("原生事件記錄的真實座標。","Exact coordinate from the native event record.")
+		else:
+			var id:=int(evidence.id)
+			button.text=(_tr("定位目前村落：%s","Locate current village: %s") % _village(id)) if kind=="tribe" else (_tr("定位目前居民：%s","Locate current resident: %s") % _name(id))
+			button.tooltip_text=_tr("定位參與者現在的位置，非事發座標。","Current participant position, not the event site.")
+		button.set_meta("evidence",evidence)
+	if not show_details: button.text=detail_text+"\n"+button.text
+	button.set_meta("generation",app.debug_world_generation)
+
+func _locate_event_row(id: String, source: String) -> void:
+	var button:=find_child(id,true,false) as Button
+	if not is_instance_valid(button) or not button.is_visible_in_tree() or button.disabled or not button.has_meta("evidence"): return
+	if int(button.get_meta("generation",-1))!=app.debug_world_generation or not app.has_method("_locate_event_evidence"): return
+	var e: Dictionary=button.get_meta("evidence")
+	var kind:=str(e.kind)
+	if kind=="recorded":
+		app._locate_event_evidence(kind,0,source,e.position)
+	elif _native_entity(kind,int(e.id)):
+		app._locate_event_evidence(kind,int(e.id),source)
 
 func _text_unparented(value: String, px: int, color := Shell.INK) -> Label:
 	var label: Label = app._label(value, px, color)
@@ -407,6 +495,7 @@ func _render_wildlife() -> void:
 	if ranked.is_empty(): lines.append(_tr("尚無野生動物。","No wildlife yet."))
 	lines.append("")
 	lines.append(_tr("近期狩獵與捕魚紀事","Recent hunting and fishing"))
+	var event_idx:=0
 	for i in range(events.size()-1,maxi(-1,events.size()-13),-1):
 		var e=events[i]
 		if not e is Dictionary: continue
@@ -416,6 +505,15 @@ func _render_wildlife() -> void:
 			lines.append(_tr("Tick %d｜%s｜%s +%d","Tick %d | %s | %s +%d") % [int(e.tick),_animal_name(str(e.species)),_tr("魚類","Fish") if fish else _tr("肉類","Meat"),int(e.get("food",0))])
 		elif action=="hit":
 			lines.append(_tr("Tick %d｜%s｜%s（尚未產糧）","Tick %d | %s | %s (no food yet)") % [int(e.tick),_animal_name(str(e.species)),_tr("捕魚接觸","Fishing contact") if fish else _tr("狩獵接觸","Hunting contact")])
+		else: continue
+		var evidence: Dictionary={}
+		if e.has("x") and e.has("y"):
+			var at:=Vector2i(int(e.x),int(e.y))
+			if at.x>=0 and at.y>=0 and at.x<int(_view.get("width",0)) and at.y<int(_view.get("height",0)):
+				evidence={"kind":"recorded","position":at}
+		_set_event_row(_wildlife_rows[event_idx],lines[-1],evidence,false)
+		event_idx+=1
+	_clear_event_rows(_wildlife_rows,event_idx)
 	wildlife_story.text="\n".join(lines)
 
 func render() -> void:
@@ -425,6 +523,12 @@ func render() -> void:
 		return
 	var civ = _view.get("civilization")
 	if not civ is Dictionary:
+		_history_cards.hide()
+		story.show()
+		_clear_event_rows(_history_rows)
+		_latest_model_row.row.hide()
+		_clear_event_rows(_memory_rows)
+		_clear_event_rows(_battle_event_rows)
 		headline.text = _tr("尚未開始文明世界","No civilization world yet")
 		story.text = _tr("從 AI 開局建立世界後，就可觀察居民生活。","Start an AI world to watch its residents.")
 		people_story.text = story.text
@@ -437,22 +541,32 @@ func render() -> void:
 	headline.text = _tr("Tick %d     居民 %d     村落 %d","Tick %d    People %d    Villages %d") % [int(_view.tick),_view.residents.size(),_view.tribes.size()]
 	if active == "history":
 		var news: Array = civ.get("history",[])
+		var model_shown:=false
+		_history_title.text=_tr("近期世界紀事","RECENT WORLD EVENTS")
+		_history_title.visible=not model_only.button_pressed
 		var lines := PackedStringArray()
 		if not model_only.button_pressed:
 			for i in range(news.size()-1,-1,-1):
 				if news[i].get("model",false):
 					lines.append(_tr("最近一個模型成果","LATEST MODEL OUTCOME") + "\n" + _event(news[i]))
+					_set_event_row(_latest_model_row,lines[-1],_story_target(news[i]))
+					model_shown=true
 					break
 			lines.append(_tr("近期世界紀事","RECENT WORLD EVENTS"))
+		if not model_shown: _latest_model_row.row.hide()
 		var shown := 0
 		for i in range(news.size()-1,-1,-1):
 			if model_only.button_pressed and not news[i].get("model",false):
 				continue
 			lines.append(_event(news[i]))
+			_set_event_row(_history_rows[shown],lines[-1],_story_target(news[i]))
 			shown += 1
 			if shown >= 12:
 				break
 		story.text = "\n\n".join(lines) if not lines.is_empty() else _tr("居民正在生活，等待第一則紀事…","Residents are living. Waiting for their first story…")
+		_clear_event_rows(_history_rows,shown)
+		_history_cards.visible=shown>0
+		story.visible=shown==0
 	elif active == "people":
 		var person := {}
 		for p in _view.residents:
@@ -460,6 +574,7 @@ func render() -> void:
 				person = p
 				break
 		if person.is_empty():
+			_clear_event_rows(_memory_rows)
 			people_story.text = _tr("沒有在世居民。","No living residents.")
 			focus.disabled = true
 			return
@@ -485,6 +600,8 @@ func render() -> void:
 		var mem: Array = life.get("memories",[])
 		for i in range(mem.size()-1,maxi(-1,mem.size()-7),-1):
 			lines.append(_event(mem[i]))
+			_set_event_row(_memory_rows[mem.size()-1-i],lines[-1],_story_target(mem[i]),false)
+		_clear_event_rows(_memory_rows,mini(mem.size(),7))
 		people_story.text = "\n\n".join(lines)
 	elif active == "battle":
 		_render_battle(civ)
@@ -632,6 +749,7 @@ func _render_battle(civ: Dictionary) -> void:
 			faction_rows[id].get_parent().queue_free()
 			faction_rows.erase(id)
 	battle_target = 0
+	var event_idx:=0
 	var lines := PackedStringArray()
 	var hits := 0
 	var losses := 0
@@ -656,15 +774,25 @@ func _render_battle(civ: Dictionary) -> void:
 			var text := _battle_event(r)
 			if not text.is_empty():
 				lines.append(text)
+				if event_idx<_battle_event_rows.size():
+					var evidence: Dictionary={}
+					for id in [int(r.actor),int(r.target)]:
+						if active_ids.has(id):
+							evidence={"kind":"resident","id":id}
+							break
+					_set_event_row(_battle_event_rows[event_idx],text,evidence,false)
+					event_idx+=1
+	_clear_event_rows(_battle_event_rows,event_idx)
 	if records.is_empty():
 		lines.append(_tr("等待實際交鋒；各村的 AI 獨立決定是否宣戰、防守、撤離或議和。","Awaiting real contact; each village's AI independently decides war, defense, withdrawal or peace."))
 	battle_story.text = "
 
 ".join(lines)
 	battle_focus.disabled = battle_target == 0
+	battle_focus.tooltip_text=_tr("定位仍在世的最新交鋒參與者目前位置（並非事發地）。","Current position of a living participant in the latest engagement, not the event site.")
 
 func focus_battle() -> void:
 	if battle_target <= 0:
 		return
-	selected_resident = battle_target
-	_locate()
+	if _native_entity("resident",battle_target) and app.has_method("_locate_event_evidence"):
+		app._locate_event_evidence("resident",battle_target,"battle")

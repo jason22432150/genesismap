@@ -345,6 +345,7 @@ func select_page(id: String) -> void:
 	if not KEYS.has(id) or not visible: return
 	if confirm_box.visible: return
 	page=id
+	if id=="save": app._refresh_save_overview()
 	var group: String=id
 	if page!="ai":
 		app.ai_panel._discard_model_catalog()
