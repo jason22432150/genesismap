@@ -36,3 +36,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 ## P02 地圖資料與編輯器
 
 相同 smoke 指令也必須通過 P02 地圖編輯、自動輸入及獨立行程資料重開探針。範圍、輸出標記、512² 測試指令及限制見 [P02 使用及驗收紀錄](PLAYER-GUIDE.md#p02-map-editor)。即使測試綠燈也不能據此宣稱完成 NPC 生存、P06 或實機效能。
+
+## P07-T32 雙谷模型自我適配
+
+- Rust workspace 的 learning 與 valley_learning 回歸：typed lesson 證據、真實 native snapshot clone、匱乏 always-share 負對照、真正合成 loopback 5 呼叫 train/盲 holdout 採用與拒絕、取消在途、retry 證據、共享實體 slot、獨立預算、same model save/stage/rollback、上一世代 digest 跨槽及 malformed/初次失敗/滿版本拒絕。
+- tools/run_client.py --smoke 納入 LEARNING_UI_PASS 與 GENESIS_LEARNING_NATIVE_UI_OK；後者以真的 native bridge、合成 loopback profile（不推進 Tick、不送請求），驗證上帝模式明確設定、12→24、有限模型拒絕、觀察者禁止、正常預算及原生世界不變。模型反思、配對與採用流程在 Rust 真實 native 測試中由自管 localhost fixture 回覆；從未使用真實模型、憑證或付費推論。
+- P07-T32-R01 本次 Mac 實際結果：完整 Rust 221/0/7 ignored、fmt/clippy/build通過；Godot 兩種學習 UI probe、現有 valley、journal、world setup、主場景30 markers rc0。獨立 project 名和 custom user dir、獨立 HOME、合成世界，不接觸公開/真實資料。Windows/Linux CI 尚未執行；測試不能證明真實模型收斂或訓練品質。

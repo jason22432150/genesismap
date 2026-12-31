@@ -115,4 +115,6 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	var balance := int(valley.balance)
 	if balance != 0:
 		lines.append(app._tr("人情帳：%s 已多給 %d 糧", "Favour ledger: %s has given %d more") % [_village(1 if balance > 0 else 2), absi(balance)])
+	var adaptation: String = app.ai_panel.learning_summary(ai)
+	if not adaptation.is_empty(): lines.append(adaptation)
 	story.text = "\n".join(lines)

@@ -1,6 +1,7 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
 mod ai_runtime;
 mod ai_transcript;
+mod valley_learning;
 
 use ai_runtime::AiRuntime;
 use genesis_core::{
@@ -1424,6 +1425,30 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn set_ai_learning_enabled(&mut self, tribe_id: i64, enabled: bool) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI learning settings require God mode in a real world");
+        }
+        ai_runtime::message(self.ai.set_learning(&self.sim, tribe_id, enabled))
+    }
+
+    #[func]
+    fn set_ai_learning_limit(&mut self, limit: i64) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI learning settings require God mode in a real world");
+        }
+        ai_runtime::message(self.ai.set_learning_limit(&self.sim, limit))
+    }
+
+    #[func]
+    fn rollback_ai_learning(&mut self, tribe_id: i64) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI learning settings require God mode in a real world");
+        }
+        ai_runtime::message(self.ai.rollback_learning(&self.sim, tribe_id))
+    }
+
+    #[func]
     fn ai_transcript_revision(&self) -> GString {
         GString::from(self.ai.transcript_revision().to_string().as_str())
     }
@@ -1824,7 +1849,10 @@ impl GenesisWorld {
         }
         let result = serde_json::to_string(&self.sim.snapshot())
             .map_err(|e| e.to_string())
-            .and_then(|s| genesis_storage::save(path.to_string(), &s).map_err(|e| e.to_string()));
+            .and_then(|s| {
+                genesis_storage::save(path.to_string(), &s).map_err(|e| e.to_string())?;
+                self.ai.write_learning_metadata(&path.to_string(), &s)
+            });
         GString::from(result.err().unwrap_or_default().as_str())
     }
 
@@ -1843,16 +1871,22 @@ impl GenesisWorld {
         };
         let result = genesis_storage::load(path.to_string(), slot)
             .map_err(|e| e.to_string())
-            .and_then(|s| serde_json::from_str::<Snapshot>(&s).map_err(|e| e.to_string()))
-            .and_then(|snapshot| {
+            .and_then(|s| {
+                let snapshot = serde_json::from_str::<Snapshot>(&s).map_err(|e| e.to_string())?;
                 let mut pending = OverviewState::default();
                 pending.restored_commands(&snapshot.pending);
-                Simulation::restore(snapshot).map(|sim| (sim, pending.restored_paints))
+                Simulation::restore(snapshot).map(|sim| (sim, pending.restored_paints, s))
             });
         match result {
-            Ok((sim, restored_paints)) => {
+            Ok((sim, restored_paints, saved_snapshot)) => {
                 self.replace_world(sim);
                 self.overview.restored_paints = restored_paints;
+                self.ai.read_learning_metadata(
+                    &path.to_string(),
+                    &saved_snapshot,
+                    previous,
+                    self.sim.valley().is_some(),
+                );
                 GString::default()
             }
             Err(err) => GString::from(err.as_str()),

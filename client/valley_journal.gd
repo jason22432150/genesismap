@@ -442,10 +442,13 @@ func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	var west: Dictionary = view.tribes[0]
 	var east: Dictionary = view.tribes[1]
 	var summary_text := _tr("下次收成 %d Tick · %s｜%s\n西谷 %d 人 · 糧 %d｜%s\n東谷 %d 人 · 糧 %d｜%s", "Harvest in %d ticks · %s | %s\nWest %d · food %d | %s\nEast %d · food %d | %s") % [60 - tick % 60, _village(donor), ledger, int(west.members), int(west.economy.stock.food), _agent_summary(1, ai), int(east.members), int(east.economy.stock.food), _agent_summary(2, ai)]
+	var adaptation: String = app.ai_panel.learning_summary(ai)
+	if not adaptation.is_empty(): summary_text += "\n" + adaptation
 	if summary.text != summary_text:
 		summary.text = summary_text
 		_queue_summary_layout()
 	var summary_tooltip := _tr("下次收成 %d Tick · %s｜%s\n西谷 %d 人 · 糧 %d｜%s\n東谷 %d 人 · 糧 %d｜%s", "Harvest in %d ticks · %s | %s\nWest %d living · food %d | %s\nEast %d living · food %d | %s") % [60 - tick % 60, _village(donor), ledger, int(west.members), int(west.economy.stock.food), _agent_summary(1, ai, false), int(east.members), int(east.economy.stock.food), _agent_summary(2, ai, false)]
+	if not adaptation.is_empty(): summary_tooltip += "\n" + adaptation
 	if summary.tooltip_text != summary_tooltip:
 		summary.tooltip_text = summary_tooltip
 	if changed or language_changed or history != _history:

@@ -19,6 +19,7 @@ pub enum ProviderCompatibility {
 pub enum ProposalScope {
     Tribe,
     ValleyCouncil,
+    ValleyReflection,
     Resident,
     ChronicleTribe,
     ChronicleResident,
@@ -54,6 +55,21 @@ impl ProposalScope {
         // Use the conservative grammar converter subset: a top-level anyOf
         // of disjoint closed objects, with explicit required fields. Keep in
         // sync with genesis-ai's Proposal allowlist, not all ModelAction types.
+        if self == Self::ValleyReflection {
+            return ResponseFormat {
+                format: "json_schema",
+                json_schema: Schema {
+                    name: "genesismap_valley_reflection",
+                    strict: true,
+                    schema: json!({"type":"object","additionalProperties":false,
+                        "properties":{
+                            "strategy":{"type":"string","enum":["balanced","cautious","cooperative","reciprocal"]},
+                            "mechanic":{"type":"string","enum":["surplus","spoilage","reciprocity","timing"]},
+                            "evidence_round":{"type":"integer","minimum":1}
+                        }, "required":["strategy","mechanic","evidence_round"]}),
+                },
+            };
+        }
         let mut actions = vec![action("wait", None)];
         let name = match self {
             Self::Resident | Self::ChronicleResident => {
@@ -69,6 +85,7 @@ impl ProposalScope {
                 }
                 "genesismap_resident_action"
             }
+            Self::ValleyReflection => unreachable!(),
             Self::ValleyCouncil => {
                 actions.push(action(
                     "granary",

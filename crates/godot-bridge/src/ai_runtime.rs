@@ -1,6 +1,7 @@
 //! Composition only: networking happens off the UI/simulation thread, and
 //! returning text still must pass scoped scheduler and rules validation.
 use crate::ai_transcript::{self, Transcript};
+use crate::valley_learning::{profile_identity, Learning};
 use genesis_ai::{
     AgentConfig, AgentId, DecisionTiming, Fallback, ScheduleError, Scheduler, Ticket,
     MAX_GLOBAL_ATTEMPTS, MAX_PROFILE_ATTEMPTS,
@@ -69,6 +70,7 @@ enum WorkerEvent {
 
 pub struct AiRuntime {
     transcript: Transcript,
+    learning: Learning,
     catalog_worker: Option<Receiver<Result<Vec<String>, ProviderError>>>,
     catalog_discarded: bool,
     scheduler: Scheduler,
@@ -113,6 +115,7 @@ impl AiRuntime {
         Self {
             scheduler: Scheduler::new(),
             transcript: Transcript::default(),
+            learning: Learning::default(),
             catalog_worker: None,
             catalog_discarded: false,
             profiles: BTreeMap::new(),
@@ -130,6 +133,7 @@ impl AiRuntime {
         // completions from the previous world no longer carry valid tickets.
         self.scheduler.reset_world();
         self.transcript.clear();
+        self.learning.clear_world();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -212,6 +216,7 @@ impl AiRuntime {
         if self.profiles.contains_key(id) {
             self.scheduler.reset_world();
             self.transcript.reset_assignments();
+            self.learning.reset_assignments();
             if let Some(usage) = self.usage.get_mut(id) {
                 usage.last_error_kind = None;
             }
@@ -373,7 +378,59 @@ impl AiRuntime {
             )
             .map_err(|e| e.to_string())?;
         self.transcript.cancel(Some(id));
+        self.learning.remove_agent(id);
+        self.learning.in_valley = sim.valley().is_some();
         Ok(())
+    }
+
+    pub fn set_learning(
+        &mut self,
+        sim: &Simulation,
+        tribe: i64,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let id = agent(0, tribe)?;
+        let valley = sim.valley().ok_or("learning requires Two-Valley")?;
+        if !matches!(id, AgentId::Tribe(1 | 2)) {
+            return Err("invalid council actor".into());
+        }
+        self.learning.in_valley = true;
+        let (revision, identity) = if enabled {
+            let alias = self
+                .scheduler
+                .assigned_profile(id)
+                .ok_or("assign a self-hosted unlimited model first")?;
+            let profile = self.profiles.get(alias).filter(|p|p.unlimited).ok_or("learning requires an explicitly authorized self-hosted unlimited llama.cpp profile")?;
+            profile
+                .profile
+                .verify_unlimited_local_llama()
+                .map_err(|_| "learning profile unverified")?;
+            (profile.revision, profile_identity(&profile.profile))
+        } else {
+            (0, String::new())
+        };
+        self.learning.enable(
+            id,
+            revision,
+            identity,
+            enabled,
+            valley.history.last().map_or(0, |r| r.round),
+        )
+    }
+
+    pub fn set_learning_limit(&mut self, sim: &Simulation, limit: i64) -> Result<(), String> {
+        if sim.valley().is_none() {
+            return Err("learning requires Two-Valley".into());
+        }
+        self.learning
+            .set_limit(u32::try_from(limit).map_err(|_| "invalid learning limit")?)
+    }
+
+    pub fn rollback_learning(&mut self, sim: &Simulation, tribe: i64) -> Result<(), String> {
+        if sim.valley().is_none() {
+            return Err("learning requires Two-Valley".into());
+        }
+        self.learning.rollback(agent(0, tribe)?)
     }
 
     pub fn trigger(&mut self, kind: i64, id: i64) -> Result<(), String> {
@@ -541,9 +598,14 @@ impl AiRuntime {
             }
         }
         self.scheduler.notify_events(sim, events);
+        self.learning.observe(sim, &self.scheduler.public_reports());
+        self.learning.poll_done();
         let now = elapsed_ms(self.clock, Instant::now());
         self.transcript.expire(now);
-        for request in self.scheduler.poll(sim, now) {
+        for request in
+            self.scheduler
+                .poll_with_reserved_workers(sim, now, self.learning.reserved_workers())
+        {
             let Some(connection) = self.profiles.get(&request.profile) else {
                 // Local rules never use credentials, network, or model text.
                 if request.profile == "local" {
@@ -589,9 +651,13 @@ impl AiRuntime {
                 (AgentId::Resident(_), false, _) => ProposalScope::Resident,
             };
             let system_message = if scope == ProposalScope::ValleyCouncil {
-                VALLEY_SYSTEM_MESSAGE
+                self.learning.capture(sim, ticket, request.attempt, &input);
+                genesis_ai::learning::strategy_prompt(
+                    VALLEY_SYSTEM_MESSAGE,
+                    self.learning.lesson(ticket.agent),
+                )
             } else {
-                SYSTEM_MESSAGE
+                SYSTEM_MESSAGE.to_owned()
             };
             let runtime_clock = self.clock;
             let worker_running = Arc::new(AtomicBool::new(true));
@@ -606,7 +672,7 @@ impl AiRuntime {
                         complete_for_scope_before_observed(
                             &p,
                             scope,
-                            system_message,
+                            &system_message,
                             &input,
                             MAX_OUTPUT_TOKENS,
                             deadline,
@@ -652,6 +718,44 @@ impl AiRuntime {
             }
         }
         self.transcript.reports(self.scheduler.public_reports());
+        // Normal decisions reserve slots first. Do not open learning calls
+        // on finite/paid profiles or exceed the physical worker cap.
+        if self.workers.len() < genesis_ai::MAX_IN_FLIGHT {
+            if let Some(id) = self.learning.next_actor() {
+                if let Some(c) = self
+                    .scheduler
+                    .assigned_profile(id)
+                    .and_then(|alias| self.profiles.get(alias))
+                    .filter(|c| c.unlimited)
+                {
+                    self.learning
+                        .start(id, c.profile.clone(), c.revision, VALLEY_SYSTEM_MESSAGE);
+                }
+            }
+        }
+    }
+
+    pub fn write_learning_metadata(&self, path: &str, snapshot: &str) -> Result<(), String> {
+        self.learning
+            .write_metadata(path, snapshot)
+            .map_err(|_| "world saved; learning metadata could not be saved".into())
+    }
+    pub fn read_learning_metadata(
+        &mut self,
+        path: &str,
+        snapshot: &str,
+        previous: bool,
+        valley: bool,
+    ) {
+        self.learning.in_valley = valley;
+        if valley
+            && self
+                .learning
+                .read_metadata(path, snapshot, previous)
+                .is_err()
+        {
+            self.learning.mark_metadata_error();
+        }
     }
 
     pub fn transcript_revision(&self) -> u64 {
@@ -695,7 +799,22 @@ impl AiRuntime {
                 row
             })
             .collect();
-        json!({"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports(), "limited_attempts":self.scheduler.total_attempts(), "attempt_limit":MAX_GLOBAL_ATTEMPTS})
+        let learning_agents = (1..=2)
+            .map(|tribe| {
+                let id = AgentId::Tribe(tribe);
+                let alias = self.scheduler.assigned_profile(id).unwrap_or("local");
+                let profile = self.profiles.get(alias);
+                self.learning.agent_status(
+                    id,
+                    alias,
+                    profile.map_or("", |c| c.public_model.as_str()),
+                    self.learning.in_valley && profile.is_some_and(|c| c.unlimited),
+                    &profile.map_or_else(String::new, |c| profile_identity(&c.profile)),
+                )
+            })
+            .collect();
+        let learning = self.learning.status(learning_agents);
+        json!({"learning":learning,"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports(), "limited_attempts":self.scheduler.total_attempts(), "attempt_limit":MAX_GLOBAL_ATTEMPTS})
             .to_string()
     }
 }

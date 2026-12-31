@@ -2,6 +2,7 @@
 //! The host dispatches each Request once and acknowledges its worker after it
 //! stops I/O, even after a logical timeout, reassignment, or world reset.
 //! Completion returns only typed actions.
+pub mod learning;
 mod proposal;
 
 use genesis_core::{Activity, Command, Economy, Event, EventKind, Simulation, Species};
@@ -362,6 +363,11 @@ pub enum PublicOutcome {
 /// use floating-point numbers cannot round or conflate adjacent IDs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PublicSequence(u64);
+impl PublicSequence {
+    pub fn value(self) -> u64 {
+        self.0
+    }
+}
 
 impl Serialize for PublicSequence {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -838,6 +844,16 @@ impl Scheduler {
     }
 
     pub fn poll(&mut self, world: &Simulation, now_ms: u64) -> Vec<Request> {
+        self.poll_with_reserved_workers(world, now_ms, 0)
+    }
+    /// Separate bounded learning worker occupies the same physical pool.
+    pub fn poll_with_reserved_workers(
+        &mut self,
+        world: &Simulation,
+        now_ms: u64,
+        reserved: usize,
+    ) -> Vec<Request> {
+        let available = MAX_IN_FLIGHT.saturating_sub(reserved);
         let now = self.now(now_ms);
         self.serial = self.serial.max(world.highest_pending_model_serial());
         let tick = world.tick();
@@ -934,7 +950,7 @@ impl Scheduler {
                 continue;
             }
             let local = slot.config.profile == LOCAL_PROFILE;
-            if !local && (self.flights.len() >= MAX_IN_FLIGHT || self.flights.contains_key(&id)) {
+            if !local && (self.flights.len() >= available || self.flights.contains_key(&id)) {
                 continue;
             }
             let (decision, attempt) = match std::mem::replace(&mut slot.work, Work::Idle) {

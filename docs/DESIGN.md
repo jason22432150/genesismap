@@ -212,3 +212,10 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - 目標：不強制分享、不放寬安全或暫停遊戲；模型只在真正收成村的議會輪次決定糧約。拒絕非收成村的無效模型提案；記錄糧約不等同實際移轉。現有離線西谷分享／東谷回報與存檔 v16 不變。
 - 將實際議會的收成、折損、容量、保留糧、人口需求、餘糧、可援助量與欠糧同一原生純計算抽成當下預估，附上 round/donor/截止 Tick、角色目標與近期歷史，不承諾未來數值。專用 scope 只提供 wait／granary，非糧約的普通部落不允許 granary，文明角色不改。
 - 方案比較：單純提高 temperature 不能補足資料且降低重現性；強迫分享破壞自主決策；採可驗證的原生預估及角色目標，不改外部模型輸出安全或遊戲時鐘。實作計畫：先寫預估一致性、非收成村拒絕、節省無用請求回歸；再實作原生 helper、scope prompt/grammar、排程與 UI 記錄；Rust workspace、模擬 HTTP 與 Godot 回歸，獨立審查後再提交。無真實模型推論或外部花費。
+
+## P07-T32-R01 — 雙谷模型自我適配（已核准：第一版）
+
+- 目標是讓模型理解原生機制與各村自己的決策目標，而非強制共享糧食或追求同一分數；不訓練權重、不准自由重寫系統提示、不能執行工具或變更原生規則。執行期間與同一存檔使用已採用的策略版本，手動保存世界時另存 owner-local sidecar（不改 v16）；重新啟動後需同一模型／連線身分、同一精確世界 snapshot，且真人明確啟用才恢復。新世界不承襲；重新指派僅當原身分符合且已手動啟用才可還原。
+- 方案：固定可驗證機制手冊＋受限策略列舉及 evidence round；反思輸出嚴格 JSON，不能含任意文字、程式、指令、目標或預算。學習僅允許原本已真人授權的自架 keyless llama 不限次數連線，另由玩家開啟且有獨立每 session 初始 12、真人可調 12／24／48 呼叫上限；不擴張任何有限或付費模型權限。候選每次預留 5 呼叫（反思＋train/holdout 各 incumbent/candidate）；取消亦不釋放未完成 worker 的物理槽；遊戲優先，最多 1 學習 worker 佔原 4 槽之一。
+- 原生決策請求時擷取有大小上限的 snapshot + observation，依 ticket PledgeRecorded 與實際 Council 結算配對，只有已驗證且不同議會的案例才可學習。累積四次後挑兩個不同輪次為 train/holdout；反思看不到盲 holdout；訓練不早於引用證據，兩個版本接到相同 observation，native clone/restore 同 seed/Tick/RNG，比較兩輪實際原生結算；拒絕錯格式、失敗、退化或不確定。自己的存活／急迫缺糧不得更差，兩村各自角色目標有不同評估項，train 嚴格改善且 holdout 不退步才採用。玩家可停、恢復、復原；候選沒通過保留原本版本，預算耗盡／連續三次無更佳候選／連續三次錯誤／八版本上限各分開停止，不稱為已穩定，不改世界時鐘。保存驗證過的 train/holdout 結構化 native metrics、版本 parent、opaque model identity digest 和世界 snapshot SHA256；不保存 prompt、原始對話、金鑰、端點或未經採用候選。SQLite sidecar 與世界 DB 分開提交，讀取兩槽尋找精確 digest，不對位時拒絕，不覆寫既有畸形檔案。
+- 計畫：T32-A 純策略／反思解析、隔離 replay/guard；T32-B 以現有 provider 授權與共享 worker 限制新增學習 worker 及版本管理；T32-C 真實設定與手札讀回、UI 受權控制；T32-D 合成 HTTP 驗證 round/evidence、候選採用／拒絕、取消、預算及存檔不變，Rust/Godot 回歸、獨立 review 再 commit。若無法完成以上某項明確標示未完成。

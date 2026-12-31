@@ -46,6 +46,20 @@ var _require_key_before_tailnet := true
 var _tailnet_draft_identity: Array[String] = []
 var _llama_cpp_draft_identity: Array[String] = []
 var _saved_tailnet_profiles: Dictionary = {}
+var _learning_section: VBoxContainer
+var _learning_budget: Label
+var _learning_feedback: Label
+var _learning_toggles: Dictionary = {}
+var _learning_rollbacks: Dictionary = {}
+var _learning_status: Dictionary = {}
+var _learning_agents: Dictionary = {}
+var _learning_generation := -1
+const LEARNING_LIMITS := [12, 24, 48]
+var _learning_limit: OptionButton
+var _learning_limit_apply: Button
+var _learning_actual_limit := -1
+var _learning_commitment := -1
+
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
@@ -167,8 +181,249 @@ func setup(owner_app: Control) -> void:
 	feedback.name = "AIFeedback"
 	feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	settings_box.add_child(feedback)
+	_setup_learning()
 	_show_config(false)
 	_refresh_actions()
+
+# Native adaptation is separate from ordinary model budgeting and from MCP.
+func _setup_learning() -> void:
+	_learning_section = VBoxContainer.new()
+	_learning_section.name = "AILearningSection"
+	_learning_section.add_theme_constant_override("separation", 10)
+	add_child(_learning_section)
+	move_child(_learning_section, config_toggle.get_index())
+	_learning_section.add_child(HSeparator.new())
+	_learning_section.add_child(app._label(app._tr("雙谷 · AI 自我適配", "Two-Valley · AI adaptation"), 16, app.MINT))
+	app._panel_hint(_learning_section, app._tr("由玩家另行開啟；僅適用已授權不限次數的自架無金鑰 llama.cpp，每個工作階段另有學習額度。暫停保留策略；回復會停止學習並回到上一版本。不訓練模型權重。", "Separate opt-in for explicitly authorized unlimited keyless self-hosted llama.cpp. Learning has its own session budget. Pausing preserves the strategy; rollback also stops learning. No model weights are trained."))
+	_learning_budget = app._panel_hint(_learning_section, "")
+	_learning_budget.name = "AILearningBudget"
+	app._panel_hint(_learning_section, app._tr("學習額度（每工作階段）", "Learning budget (per session)"))
+	_learning_limit = OptionButton.new()
+	_learning_limit.name = "AILearningLimit"
+	for limit in LEARNING_LIMITS:
+		_learning_limit.add_item(app._tr("%d 次", "%d calls") % limit)
+	_learning_limit.custom_minimum_size.y = 33
+	_learning_limit.item_selected.connect(func(_index: int): _refresh_learning_limit_controls())
+	_learning_section.add_child(_learning_limit)
+	_learning_limit_apply = app._button(app._tr("套用學習額度", "Apply learning budget"), _set_learning_limit, "AILearningLimitApply")
+	_learning_section.add_child(_learning_limit_apply)
+	app._panel_hint(_learning_section, app._tr("不可低於已用與尚預留的總次數。調整後仍需手動啟用各村的學習。", "Cannot be below spent plus reserved attempts. Learning still requires separate opt-in for each village."))
+	for id in [1, 2]:
+		var card := VBoxContainer.new()
+		card.add_theme_constant_override("separation", 6)
+		_learning_section.add_child(card)
+		card.add_child(app._label(app._tr("西谷", "West") if id == 1 else app._tr("東谷", "East"), 14, app.MINT))
+		var detail: Label = app._panel_hint(card, "")
+		detail.name = "AILearningStatus%d" % id
+		_learning_status[id] = detail
+		var toggle := CheckButton.new()
+		toggle.name = "AILearningToggle%d" % id
+		toggle.text = app._tr("啟用自我適配", "Enable adaptation")
+		toggle.custom_minimum_size.y = 33
+		toggle.toggled.connect(_toggle_learning.bind(id))
+		card.add_child(toggle)
+		_learning_toggles[id] = toggle
+		var rollback: Button = app._button(app._tr("回復上一策略並停止學習", "Roll back and stop learning"), _rollback_learning.bind(id), "AILearningRollback%d" % id)
+		rollback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		rollback.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+		card.add_child(rollback)
+		_learning_rollbacks[id] = rollback
+	_learning_feedback = app._panel_hint(_learning_section, "")
+	_learning_section.hide()
+
+func _learning_state(raw: String) -> String:
+	match raw:
+		"disabled": return app._tr("未啟用", "Disabled")
+		"collecting": return app._tr("收集結算證據", "Collecting evidence")
+		"evaluating": return app._tr("隔離重播評估中", "Evaluating isolated replays")
+		"promoted": return app._tr("已採用改善策略", "Improved strategy adopted")
+		"retained": return app._tr("保留現有策略", "Current strategy retained")
+		"paused": return app._tr("學習已暫停", "Learning paused")
+		"budget_exhausted": return app._tr("學習額度用盡", "Learning budget exhausted")
+		_: return app._tr("狀態未知", "State unknown")
+
+func _learning_strategy(raw: String) -> String:
+	match raw:
+		"balanced": return app._tr("平衡", "Balanced")
+		"cautious": return app._tr("審慎", "Cautious")
+		"cooperative": return app._tr("合作", "Cooperative")
+		"reciprocal": return app._tr("互惠", "Reciprocal")
+		_: return app._tr("未知策略", "Unknown strategy")
+
+func _learning_mechanic(raw: String) -> String:
+	match raw:
+		"surplus": return app._tr("餘糧與底線", "Surplus and reserve floor")
+		"spoilage": return app._tr("糧食腐敗與收成", "Spoilage and harvest")
+		"reciprocity": return app._tr("互惠與欠糧", "Reciprocity and debt")
+		"timing": return app._tr("輪次與結算時機", "Round and settlement timing")
+		_: return app._tr("未知課題", "Unknown lesson")
+
+func _learning_reason(raw: String) -> String:
+	match raw:
+		"": return ""
+		"learning_budget": return app._tr("本次工作階段額度已用盡。", "Session learning budget exhausted.")
+		"rolled_back": return app._tr("已回復上一版本。", "Rolled back to the previous version.")
+		"paired_replay_improved": return app._tr("配對原生重播確認改善。", "Paired native replays verified improvement.")
+		"no_verified_improvement", "no_change": return app._tr("重播未驗證改善。", "Replay did not verify improvement.")
+		"no_better_candidate": return app._tr("連續候選未驗證改善，停止評估並保留現有策略。", "Consecutive candidates did not verify improvement; evaluation stopped and current strategy retained.")
+		"consecutive_errors": return app._tr("連續評估失敗，停止學習並保留現有策略。", "Consecutive evaluation errors stopped learning; current strategy retained.")
+		"saved_strategy_available": return app._tr("此連線與模型有保存的策略；僅在手動啟用後載入。", "A saved strategy exists for this exact profile and model; only explicit enabling can load it.")
+		"version_limit": return app._tr("策略版本達上限，停止評估。", "Strategy version limit reached; evaluation stopped.")
+		"profile_unverified": return app._tr("連線授權未符合學習條件。", "Profile authorization does not qualify.")
+		"cancelled": return app._tr("評估已取消。", "Evaluation cancelled.")
+		"provider_failure", "worker_failed": return app._tr("模型或評估工作失敗；保留現有策略。", "Provider or evaluation failed; current strategy retained.")
+		"replay_world_too_large", "replay_too_large": return app._tr("隔離重播資料超過上限。", "Isolated replay data exceeded the limit.")
+		"invalid_lesson", "invalid_decision", "wrong_round", "native_rejected": return app._tr("候選資料未通過原生驗證。", "Candidate data did not pass native validation.")
+		_: return app._tr("未提供可辨識的結算原因。", "No recognized settlement reason was provided.")
+
+# Comparison values come only from the native isolated paired replay. Do not
+# replace missing numbers with zero or present replay values as live stocks.
+func _learning_count_valid(value: Variant) -> bool:
+	return (value is int or value is float) and is_finite(float(value)) and float(value) == floor(float(value)) and float(value) >= 0.0
+
+func _learning_pair_metrics(pair: Variant, side: int, compact: bool) -> String:
+	if not pair is Array or pair.size() != 2: return ""
+	var values := []
+	for entry in pair:
+		if not entry is Dictionary: return ""
+		var hunger: Variant = entry.get("foodless_hungry")
+		if not hunger is Array or hunger.size() != 2 or not _learning_count_valid(hunger[side]) or not _learning_count_valid(entry.get("first_donor_food")) or not _learning_count_valid(entry.get("first_gift")): return ""
+		values.append([int(entry.first_donor_food), int(hunger[side]), int(entry.first_gift)])
+	var template: String = app._tr("首輪留糧 %d→%d · 無糧飢餓 %d→%d · 首輪贈糧 %d→%d", "First donor food %d→%d · foodless hungry %d→%d · first gift %d→%d") if compact else app._tr("首輪保留糧食 %d→%d · 兩輪後無糧飢餓人數 %d→%d · 首輪贈糧 %d→%d", "First retained food %d→%d · foodless hungry after two rounds %d→%d · first gift %d→%d")
+	return template % [values[0][0], values[1][0], values[0][1], values[1][1], values[0][2], values[1][2]]
+
+func _learning_comparison_text(agent: Dictionary, compact: bool) -> String:
+	var comparison: Variant = agent.get("comparison")
+	var side := int(agent.get("tribe", 0)) - 1
+	if not comparison is Dictionary or side not in [0, 1] or not comparison.get("promoted") is bool: return ""
+	var train: Variant = comparison.get("train_round")
+	var holdout: Variant = comparison.get("holdout_round")
+	if not _learning_count_valid(train) or not _learning_count_valid(holdout) or train <= 0 or holdout <= 0 or train == holdout: return ""
+	var train_text := _learning_pair_metrics(comparison.get("train"), side, compact)
+	var holdout_text := _learning_pair_metrics(comparison.get("holdout"), side, compact)
+	if train_text.is_empty() or holdout_text.is_empty(): return ""
+	var result: String = app._tr("採用候選", "Candidate adopted") if comparison.promoted else app._tr("保留原策略", "Original strategy retained")
+	if compact:
+		return app._tr("已完成隔離重播（非實況）｜%s · 驗證第 %d 輪：%s", "Completed isolated replay (not live) | %s · Holdout round %d: %s") % [result, int(holdout), holdout_text]
+	return app._tr("已完成的隔離重播比較（原→候選，非實況）｜%s\n訓練第 %d 輪：%s\n保留驗證第 %d 輪：%s", "Completed isolated replay (original → candidate, not live) | %s\nTraining round %d: %s\nHoldout round %d: %s") % [result, int(train), train_text, int(holdout), holdout_text]
+
+func _learning_agent_text(agent: Dictionary, compact := false) -> String:
+	var version: String = "v%d" % int(agent.version) if agent.has("version") else "?"
+	var result: String = "%s · %s · %s" % [_learning_state(str(agent.get("state", ""))), version, _learning_strategy(str(agent.get("strategy", "")))]
+	var lesson: Variant = agent.get("lesson")
+	if lesson is Dictionary and lesson.has("mechanic") and lesson.has("evidence_round"):
+		result += (" · " if compact else "\n") + app._tr("課題：%s（第 %d 輪）", "Lesson: %s (round %d)") % [_learning_mechanic(str(lesson.mechanic)), int(lesson.evidence_round)]
+	if compact and agent.has("evidence"):
+		result += " · " + app._tr("證據 %d", "%d cases") % int(agent.evidence)
+	if not compact:
+		if agent.has("evidence"):
+			result += "\n" + app._tr("已配對 %d 輪結算證據", "%d paired settlements") % int(agent.evidence)
+		if agent.get("restorable_version") != null:
+			result += "\n" + app._tr("手動啟用後可載入保存策略 v%d", "Explicit enabling can restore saved strategy v%d") % int(agent.restorable_version)
+		if not agent.get("eligible", false):
+			result += "\n" + app._tr("需已授權不限次數的自架無金鑰 llama.cpp 連線。", "Requires an authorized unlimited keyless self-hosted llama.cpp profile.")
+		var reason := _learning_reason(str(agent.get("reason", "")))
+		if not reason.is_empty(): result += "\n" + reason
+	var comparison := _learning_comparison_text(agent, compact)
+	if not comparison.is_empty(): result += "\n" + comparison
+	return result
+
+func _learning_usage(learning: Dictionary) -> String:
+	if not learning.has("limit") or not learning.has("spent") or not learning.has("reserved"):
+		return app._tr("學習額度未知", "Learning budget unknown")
+	var result: String = app._tr("學習額度 %d／%d · 預留 %d", "Learning %d/%d · %d reserved") % [int(learning.spent), int(learning.limit), int(learning.reserved)]
+	if learning.get("active_worker", false): result += app._tr(" · 評估工作尚在處理", " · Evaluation worker busy")
+	return result
+
+func learning_summary(ai: Dictionary) -> String:
+	var learning: Variant = ai.get("learning")
+	if not learning is Dictionary: return ""
+	var lines := PackedStringArray()
+	for agent in learning.get("agents", []):
+		if not agent is Dictionary or int(agent.get("tribe", 0)) not in [1, 2]: continue
+		if not agent.get("enabled", false) and int(agent.get("version", 0)) <= 1 and int(agent.get("evidence", 0)) == 0 and agent.get("state") == "disabled": continue
+		var village: String = app._tr("西谷", "West") if int(agent.tribe) == 1 else app._tr("東谷", "East")
+		lines.append(village + " · " + _learning_agent_text(agent, true))
+	if lines.is_empty(): return ""
+	return app._tr("自我適配｜", "Adaptation | ") + _learning_usage(learning) + "\n" + "\n".join(lines)
+
+func _learning_can_control() -> bool:
+	return _is_god() and not app.tutorial_active and app.ui_snapshot.get("valley") is Dictionary and active_world == app.world and _learning_generation == app.debug_world_generation
+
+func _refresh_learning(state: Dictionary) -> void:
+	var learning: Variant = state.get("learning")
+	_learning_agents.clear()
+	if _learning_generation != app.debug_world_generation:
+		_learning_generation = app.debug_world_generation
+		_learning_actual_limit = -1
+		_learning_feedback.text = ""
+	var show_learning: bool = app.ui_snapshot.get("valley") is Dictionary and not app.tutorial_active and learning is Dictionary
+	_learning_section.visible = show_learning
+	if not show_learning:
+		_learning_feedback.text = ""
+		_learning_actual_limit = -1
+		_learning_commitment = -1
+		return
+	_learning_budget.text = _learning_usage(learning)
+	var actual: int = int(learning.get("limit", -1))
+	_learning_commitment = int(learning.spent) + int(learning.reserved) if learning.has("spent") and learning.has("reserved") else -1
+	if actual != _learning_actual_limit:
+		_learning_actual_limit = actual
+		_learning_limit.select(LEARNING_LIMITS.find(actual))
+	_refresh_learning_limit_controls()
+	for agent in learning.get("agents", []):
+		if agent is Dictionary and int(agent.get("tribe", 0)) in [1, 2]:
+			_learning_agents[int(agent.tribe)] = agent
+	for id in [1, 2]:
+		var agent: Dictionary = _learning_agents.get(id, {})
+		var available := not agent.is_empty()
+		var toggle: CheckButton = _learning_toggles[id]
+		var rollback: Button = _learning_rollbacks[id]
+		var enabled: bool = agent.get("enabled", false)
+		toggle.set_pressed_no_signal(enabled)
+		var admits_enable: bool = _learning_admits_enable(agent)
+		toggle.disabled = not (_learning_can_control() and available and (admits_enable or enabled))
+		rollback.disabled = not (_learning_can_control() and available and bool(agent.get("can_rollback", false)))
+		_learning_status[id].text = _learning_agent_text(agent) if available else app._tr("尚無此村學習資料。", "No adaptation data for this village.")
+
+func _refresh_learning_limit_controls() -> void:
+	var valid := _learning_actual_limit in LEARNING_LIMITS and _learning_commitment >= 0
+	for i in range(LEARNING_LIMITS.size()):
+		_learning_limit.set_item_disabled(i, not valid or LEARNING_LIMITS[i] < _learning_commitment)
+	_learning_limit.disabled = not (_learning_can_control() and valid)
+	var selected := _learning_limit.selected
+	_learning_limit_apply.disabled = _learning_limit.disabled or selected < 0 or selected >= LEARNING_LIMITS.size() or _learning_limit.is_item_disabled(selected) or LEARNING_LIMITS[selected] == _learning_actual_limit
+
+func _set_learning_limit() -> void:
+	_refresh_learning_limit_controls()
+	if _learning_limit_apply.disabled or not app.world.has_method("set_ai_learning_limit"): return
+	var error: String = app.world.set_ai_learning_limit(LEARNING_LIMITS[_learning_limit.selected])
+	_learning_feedback.text = app._tr("已更新學習額度。", "Learning budget updated.") if error.is_empty() else app._tr("原生引擎拒絕額度變更，請確認已用與預留次數。", "Native engine rejected the budget change; check spent and reserved attempts.")
+	refresh()
+
+func _learning_admits_enable(agent: Dictionary) -> bool:
+	# A full reflection/replay batch reserves five attempts. The native
+	# can_enable flag also knows whether the strategy history is at its cap.
+	if not agent.get("eligible", false) or agent.get("enabled", false) or _learning_actual_limit not in LEARNING_LIMITS or _learning_commitment < 0 or _learning_actual_limit - _learning_commitment < 5:
+		return false
+	if agent.has("can_enable"): return bool(agent.can_enable)
+	return int(agent.get("version", 8)) < 8 and agent.get("reason") != "version_limit"
+
+func _toggle_learning(enabled: bool, id: int) -> void:
+	var row: Dictionary = _learning_agents.get(id, {})
+	if not _learning_can_control() or row.is_empty() or (enabled and not _learning_admits_enable(row)) or not app.world.has_method("set_ai_learning_enabled"):
+		_learning_toggles[id].set_pressed_no_signal(bool(row.get("enabled", false)))
+		return
+	var error: String = app.world.set_ai_learning_enabled(id, enabled)
+	_learning_feedback.text = app._tr("已更新學習設定。", "Learning setting updated.") if error.is_empty() else app._tr("原生引擎拒絕變更；請確認上帝模式與連線授權。", "Native engine rejected the change; check God mode and profile authorization.")
+	refresh()
+
+func _rollback_learning(id: int) -> void:
+	var row: Dictionary = _learning_agents.get(id, {})
+	if not _learning_can_control() or not row.get("can_rollback", false) or not app.world.has_method("rollback_ai_learning"): return
+	var error: String = app.world.rollback_ai_learning(id)
+	_learning_feedback.text = app._tr("已回復上一策略並停止學習。", "Rolled back to the previous strategy and stopped learning.") if error.is_empty() else app._tr("原生引擎拒絕回復；請重新確認狀態。", "Native engine rejected rollback; refresh the state.")
+	refresh()
 
 func _row() -> HBoxContainer:
 	var result := HBoxContainer.new()
@@ -229,9 +484,11 @@ func refresh(public_state: Variant = null) -> void:
 		_saved_tailnet_profiles.clear()
 	var state: Variant = public_state if public_state is Dictionary else JSON.parse_string(app.world.ai_status_json())
 	if not state is Dictionary:
+		_refresh_learning({})
 		status.text = app._tr("暫無 AI 狀態。", "No AI status available.")
 		return
 	_render_reports(state.get("reports", []), state.get("profiles", []), state.get("agents", []), state)
+	_refresh_learning(state)
 	if _is_god():
 		var valid_profiles: Array[String] = ["local"]
 		var option_labels: Array[String] = [app._tr("傳統 AI（離線）", "Traditional AI (offline)")]

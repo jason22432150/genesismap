@@ -636,6 +636,8 @@ dependencies = [
  "genesis-core",
  "genesis-storage",
  "godot",
+ "ring",
+ "serde",
  "serde_json",
  "zeroize",
 ]

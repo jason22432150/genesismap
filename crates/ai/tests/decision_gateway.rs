@@ -1200,3 +1200,20 @@ fn valley_wait_does_not_revoke_an_existing_pledge() {
         PublicOutcome::Wait
     );
 }
+
+#[test]
+fn external_learning_reservation_never_expands_physical_gameplay_slots() {
+    let world = Simulation::valley_demo().unwrap();
+    let mut scheduler = Scheduler::new();
+    for r in world.residents().iter().take(4) {
+        scheduler
+            .configure(config(AgentId::Resident(r.id), "fixture", 8))
+            .unwrap();
+    }
+    let requests = scheduler.poll_with_reserved_workers(&world, 0, 1);
+    assert_eq!(requests.len(), 3);
+    assert!(scheduler
+        .poll_with_reserved_workers(&world, 1, 1)
+        .is_empty());
+    assert_eq!(scheduler.total_attempts(), 3);
+}

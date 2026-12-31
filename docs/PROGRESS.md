@@ -417,3 +417,12 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 僅當季收成村有自動模型請求，每季自動最多一次（重試規則仍在）；阻擋生命週期出生事件造成同季重複請求及非收成村操作。真人仍可手動重問；等待不新增或撤銷原糧約。議會有原生時限，1× 一季約 6 秒／8× 約 0.75 秒；過期不等待模型且不能套用至下一季。監控台清楚區分排入、已登記未結算與執行；手札既有紀錄才是結果，不明選項不再誤顯保留。
 - TDD：核心預估及非收成村防護、排程差異、同季等待和生命週期重複請求均先失敗後通過。全 workspace 211/0/7 ignored、fmt/clippy -D warnings、Mac native build rc0。六種糧況 × 三種政策驗證原生預估與結算一致、糧食守恆；模擬兩輪真正不同決策（第一季分享、第二季保留）、第三季離線，確認兩筆糧約登記而非先前因出生觸發的第三筆重複紀錄。Godot 4.4.1 隔離雙谷、手札、六步世界配置、llama.cpp 相容、文明分支與模型目錄嚮導均通過，皆使用 test-owned localhost 合成回應，非真實模型推論。同一最終隔離候選主場景 rc0、30 個成功標記，無 Script/Parse Error。
 - 初次完整 workspace 的舊 transcript 提示安全字樣斷言失敗，補回 game decision component/non-assistant 後通過，未改舊驗收。最終獨立審查包含等待語意、無效模型請求及原生計算。不推送、無遠端 CI／Origin、未操作既有運行遊戲或使用者存檔；真實模型在新提示下的決策分布、存活率及延遲尚未實測。
+
+### P07-T32-R01 — 雙谷模型自我適配、隔離驗證與學習保存
+
+- 第一版只支援雙谷且預設關閉；需真人先授權自架無金鑰 llama.cpp 不限次數連線，再各村明確啟用。模型維護有限策略列舉＋經驗證機制與有效已結算糧約 round，不含任意新 prompt 文字、系統能力、規則或金鑰。獨立學習額度初始 12、真人可調 12/24/48；反思 1 + 配對 4 上限，正常遊戲優先，最多 1 個學習 worker 與既有 4 槽共帳，取消時等物理請求收尾才釋放。未提案、等待、離線/錯誤不偽列已學習；retry 不錯配原 observation 與新快照。額度、連續錯誤、無更佳候選、版本上限各自停止，均不宣稱穩定。
+- 原生兩季隔離重播以同一份 snapshot/seed/RNG/observation 比較舊版及候選；反思不見盲 holdout。自身安全不退步、train 嚴格改善、holdout 不退步才採用。手札/設定顯示狀態、額度、版本、有效證據、候選採用/保留及 native 指標；觀察者及 MCP 不具啟用權限。
+- 合成 loopback 驗收：四個真實已結算案例後花五次請求，訓練兩村原生存活 12:11→12:12、自村缺糧缺口 10→6、援糧 0→6；盲 holdout 以 keep 保持相同原生結果，v1→v2。永遠分享的另一候選在後期匱乏 holdout 退步而保留 v1；真實匱乏 native 負對照及取消在途後只花 1 次並停止後續請求、retry 防錯配、保留物理槽、真人上調額度不自啟均通過。**synthetic model fixture，不是真實 8B 推論、模型訓練或適配成效保證。**
+- 同一存檔 adopted typed lessons、版本 parent、active、已驗證 native metrics 存在獨立 owner-private SQLite sidecar，原 v16 未改；重啟同身分再啟用才復原 v2、手動 rollback v1、不同模型身分及 digest/schema/mechanics mismatch 不生效。雙 DB 分開提交，驗證主世界 B 成功但 sidecar 未寫時上一世代 A 從另一槽以 digest 精確匹配；初次失敗可重試、malformed/symlink 不覆寫、Unix 0600、完整 SQLite 暫存再 no-overwrite publish。新世界清除，不自動跨世界移植。
+- 本機 Rust 完整工作區 221 passed / 0 failed / 7 ignored，fmt、clippy -D warnings、native bridge build 均 rc0；Godot 4.4.1 唯一隔離 project/custom user dir + 獨立 HOME 的 UI probe（LEARNING_UI_PASS）與實際原生 UI probe（GENESIS_LEARNING_NATIVE_UI_OK）均 rc0，真人 toggle/額度/有限拒絕/觀察者拒絕/世界與一般預算不變；舊雙谷 mock、手札、六步世界、主場景 30 markers rc0 無 Script/Parse Error。標準 runner 已納入兩個新 probe，本次執行完整 Rust workspace 與上述特定 Godot probe、主場景，未把各平台遠端 CI 標為完成。
+- 未碰使用者真實世界、運行中遊戲、正式 native binary、模型或既有存檔；未推送／無遠端 CI 或 Origin。獨立複審後實際驗證。真實模型熟悉程度及長期穩定性待使用者另行實測。
