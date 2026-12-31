@@ -456,3 +456,8 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 近景 7→16 動作，獨立揮砍、受擊、倒地、睡姿、坐姿、撤退跑步、坐下、躺下、起身。原生實際交鋒/死亡履歷單獨有界保留，短暫殘影不可選、不改原生人口或存檔；暫停、重置、裁切與近景配額回歸。
 - RED：同 Tick 刷新空事件導致已知動畫提前消失；GREEN：同 Tick/跨 Tick 保留至到期。Rust workspace 251 passed / 0 failed / 7 ignored；fmt、clippy -D warnings、native bridge build 通過。隔離 Godot 4.4.1 主場景 30 標記＋合成事件 probe＋真正原生交鋒/受擊/休息/死亡 probe exit 0 無 SCRIPT ERROR；兩 probe 納入標準 smoke。
 - 四種族九種新增動作及人類時間分解為實際 Godot OpenGL 渲染圖片，模型與 shader 原始碼逐 byte cmp 相同。獨立唯讀複審 GO。Mac 本機驗證，未推送、未觸發 Windows/Linux CI、未替換正式 binary 或存檔、不呼叫真實外部模型。
+
+
+### P07-T37-R01 — AI 開局批次套用模型
+- 新增模型與範圍選單、套用按鈕，全部六角色／三議會／三代表居民，立即更新開局草稿，仍可逐一修改。使用已存 profile 或離線規則，刷新依 alias 保留；刪除 profile 安全回離線。既有開始世界、模型授權與預算不變。MCP 加入三個安全草稿控制。
+- RED 確認新版欄位缺失；GREEN 互動按鈕實際 viewport 點擊、三範圍及個別覆寫、MCP、重排移除、原始世界狀態/AI 設定/暫停不變；納入標準 smoke。Godot 4.4.1 主場景30標記＋批次 probe＋不限次數 UI probe 全 exit 0，無 SCRIPT ERROR。Python 5/5（MCP 與封裝清單）；Rust workspace 251 passed / 0 failed / 7 ignored、fmt、clippy PASS。獨立唯讀複審 GO。未推送、未跑必要 Windows/Linux CI、不替換現行遊戲或存檔。

@@ -66,3 +66,6 @@ python3 tools/run_client.py --fetch-engine --smoke
 - 原生 bridge motion_history 單元測試：正傷害接觸／死亡獨立窗口、事件雜訊不驅逐、到期及清除、容量上限。
 - `tools/resident_full_motion_probe.gd`：四種族關節資料、休息分類、接觸及倒地事件保留、不可選取殘影、暫停、期限、起身／坐下／躺下及世界重置。
 - `tools/resident_native_motion_probe.gd`：真正原生文明交鋒、受擊、休息、死亡，無外部模型；兩 probe 皆納入 `tools/run_client.py --smoke`。本機 Godot 4.4.1 兩 probe 及主場景 30 標記均 exit 0；完整 Rust workspace 251/0/7，fmt、clippy、bridge build PASS。遠端 CI 尚未執行。
+
+### P07-T37-R01 批次模型開局
+- `tools/chronicle_batch_profile_probe.gd` 實際 Godot 主場景、既有 native profile fixture、viewport 點擊，檢查全部／議會／代表居民、離線選項與個別覆寫、alias 重排與移除、MCP 安全草稿操作、無原生世界和 AI 狀態變更；不呼叫模型。RED 缺欄位，GREEN PASS。標準 smoke 接入，主場景 30 標記及不限次數 UI probe PASS；Python 5/5、Rust 251/0/7、fmt/Clippy PASS；跨平台 CI 尚未觸發。

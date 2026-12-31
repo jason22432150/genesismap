@@ -255,3 +255,7 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - 驗收先寫 headless 純顯示測試（實際 event 形狀、原生存在性、暫停、重置、同 tick攻受、遠景預算）；再實作 shader + layer + native events 轉接。以實際 macOS Godot OpenGL 渲染每種新動作的相位圖片，真實原生戰鬥/休息事件驗證，回歸完整 smoke 與 Rust 測試及 lint。保持本機分支和遊戲不變，完成 Commit 後待使用者決定推送。
 
 - Bridge 獨立的僅展示事件窗口分別保留交鋒 4 Tick、死亡 14 Tick，人口上限乘時間窗為硬上限，與手札事件容量分離；Godot 已見事件保留到到期，世界替換／時間倒退清除，躺姿較大裁切範圍不改點選。兩個回歸 probe 納入標準 headless smoke。
+
+## P07-T37-R01 — 文明紀事批次套用模型（2026-12-31 使用者核准）
+- 六個現有模型欄位前加入「批次套用模型」區：模型（沿用已存 profile 與離線規則）、範圍（全部 6 個／全部議會／全部代表居民），明確按「套用」才改開局草稿；顯示套用數量。保留逐一調整、原生建立世界確認、預算及不限次數授權方式，不啟動推論或修改現有世界。
+- 計畫：①實際 Godot 主場景 probe 先測三種範圍、個別覆寫、重排/移除 profile、安全 MCP 草稿操作、世界狀態不變，確認 RED；②`client/chronicle_panel.gd` 新增兩個選單、一按鈕，使用現有 alias 刷新流程，按 scope 套用既有六個欄位；登錄 MCP 安全控制與文件；③重跑 probe、主場景、MCP inventory 與本機回歸，檢查差異、Commit。不另增文件、不改 core、存檔或現役遊戲。

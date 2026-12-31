@@ -4,6 +4,10 @@ const BudgetDisplay = preload("res://ai_budget_display.gd")
 const Shell = preload("res://hud_shell.gd")
 var app: Control
 var picks: Array[OptionButton] = []
+var batch_profile: OptionButton
+var batch_scope: OptionButton
+var batch_feedback: Label
+enum BatchScope { ALL, COUNCILS, RESIDENTS }
 var aliases: Array[String] = []
 var tabs := {}
 var panes := {}
@@ -96,6 +100,15 @@ func setup(owner: Control) -> void:
 	battle_rows = app._column(panes.battle)
 	battle_story = _text(panes.battle, "", 16)
 	_text(panes.setup, _tr("建立新的三村世界。先在「更多 → AI」新增不同模型連線。每村的議會與一名代表居民可獨立選擇 AI；其餘居民仍會自主生活。", "Create a new three-village world. Add model profiles in More → AI first. Each council and one resident may use independent AI; all others live autonomously."), 16)
+	_text(panes.setup, _tr("批次套用模型", "Apply model in bulk"), 18, Shell.GOLD)
+	_text(panes.setup, _tr("模型", "Model"), 15, Shell.MUTED)
+	batch_profile = app._options(panes.setup, [], "ChronicleBatchProfile")
+	batch_profile.custom_minimum_size.y = 34
+	_text(panes.setup, _tr("套用範圍", "Apply to"), 15, Shell.MUTED)
+	batch_scope = app._options(panes.setup, [_tr("全部 6 個", "All 6 roles"), _tr("全部議會", "All councils"), _tr("全部代表居民", "All representative residents")], "ChronicleBatchScope")
+	batch_scope.custom_minimum_size.y = 34
+	panes.setup.add_child(app._button(_tr("套用模型", "Apply model"), _apply_batch, "ChronicleBatchApply"))
+	batch_feedback = _text(panes.setup, _tr("只修改下方開局選項，不會立即啟動 AI。", "Only changes the setup choices below; does not start AI."), 14, Shell.MUTED)
 	for i in range(3):
 		_text(panes.setup, _village(i + 1), 18, Shell.GOLD)
 		for role in [_tr("議會","Council"), _tr("代表居民","Resident")]:
@@ -225,6 +238,19 @@ func complete_start(chosen: Array[String], attempts: int) -> void:
 	show_tab("history")
 	show()
 
+func _apply_batch() -> void:
+	if batch_profile.selected < 0 or batch_profile.selected >= aliases.size():
+		return
+	var scope := batch_scope.selected
+	if scope not in [BatchScope.ALL, BatchScope.COUNCILS, BatchScope.RESIDENTS]:
+		return
+	var applied := 0
+	for i in range(picks.size()):
+		if scope == BatchScope.ALL or (scope == BatchScope.COUNCILS and i % 2 == 0) or (scope == BatchScope.RESIDENTS and i % 2 == 1):
+			picks[i].select(batch_profile.selected)
+			applied += 1
+	batch_feedback.text = _tr("已套用至 %d 個角色；仍可個別修改。", "Applied to %d roles; individual choices remain editable.") % applied
+
 func refresh_profiles(ai: Dictionary) -> void:
 	var next: Array[String] = ["local"]
 	var names := {"local": _tr("離線規則","Offline")}
@@ -232,7 +258,9 @@ func refresh_profiles(ai: Dictionary) -> void:
 		var alias := str(p.get("id",""))
 		next.append(alias)
 		names[alias] = "%s · %s" % [alias, str(p.get("model",""))] + (" · " + BudgetDisplay.unlimited_label(app) if p.get("unlimited", false) else "")
-	for pick in picks:
+	var selectors: Array[OptionButton] = picks.duplicate()
+	selectors.append(batch_profile)
+	for pick in selectors:
 		var before := aliases[pick.selected] if pick.selected >= 0 and pick.selected < aliases.size() else "local"
 		if aliases != next or _profiles != names or pick.item_count != next.size():
 			pick.clear()
