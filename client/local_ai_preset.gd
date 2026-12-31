@@ -81,3 +81,65 @@ static func hint(app: Control, preset: Dictionary) -> String:
 		"loaded": return app._tr("初始草稿來自專案根 .env；請確認並儲存。Tailscale 仍須明確勾選許可；不會自動連線或啟用不限次數。", "Initial draft from project .env; review and save. Tailscale still requires explicit consent; no automatic connection or unlimited attempts.")
 		"invalid": return app._tr("專案 .env 設定不合規則，已忽略。請核對 .env.example 或手動填寫。", "Invalid project .env ignored. Check .env.example or enter manually.")
 		_: return ""
+
+# Explicitly remembered, credential-free local profiles. No agent assignment,
+# unlimited grant, secrets, saved world, provider request or external path.
+const REMEMBERED_MAX_BYTES := 16384
+const REMEMBERED_MAX_PROFILES := 8
+const REMEMBERED_FIELDS := ["id", "endpoint", "model", "tailnet", "llama"]
+
+static func valid_remembered(row: Variant) -> bool:
+	if not row is Dictionary or row.size() != REMEMBERED_FIELDS.size(): return false
+	for field in REMEMBERED_FIELDS:
+		if not row.has(field): return false
+	if not row.id is String or not row.endpoint is String or not row.model is String or not row.tailnet is bool or not row.llama is bool: return false
+	if not _matches("^[A-Za-z0-9_-]{1,32}$", row.id) or row.id.to_lower() == "local": return false
+	if not _matches("^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$", row.model): return false
+	if not row.endpoint.ends_with("/v1/chat/completions") or _matches("[\\s\\x00-\\x1f\\x7f]", row.endpoint): return false
+	if row.tailnet:
+		return row.endpoint.begins_with("http://") and _valid_tailnet_draft(row.endpoint)
+	return parse("GENESIS_AI_PROFILE=%s\nGENESIS_AI_BASE_URL=%s\nGENESIS_AI_MODEL=%s\nGENESIS_AI_LLAMA_CPP=%s" % [row.id, row.endpoint, row.model, str(row.llama)]).status == "loaded"
+
+static func read_remembered(path: String) -> Dictionary:
+	var invalid := {"status":"invalid","profiles":[]}
+	if not FileAccess.file_exists(path): return {"status":"missing","profiles":[]}
+	var dir := DirAccess.open(path.get_base_dir())
+	if dir == null or dir.is_link(path.get_file()): return invalid
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() > REMEMBERED_MAX_BYTES: return invalid
+	var parser := JSON.new()
+	var error := parser.parse(file.get_as_text())
+	file.close()
+	if error != OK: return invalid
+	var value: Variant = parser.data
+	if not value is Dictionary or value.size() != 2 or value.get("version") != 1 or not value.get("profiles") is Array: return invalid
+	if value.profiles.size() > REMEMBERED_MAX_PROFILES: return invalid
+	var ids := {}
+	for row: Variant in value.profiles:
+		if not valid_remembered(row) or ids.has(row.id): return invalid
+		ids[row.id] = true
+	return {"status":"loaded","profiles":value.profiles}
+
+static func update_remembered(path: String, id: String, row: Dictionary = {}) -> bool:
+	var state := read_remembered(path)
+	if state.status == "invalid": return false
+	var profiles: Array = state.profiles.filter(func(value): return value.id != id)
+	if row.is_empty() and profiles.size() == state.profiles.size(): return false
+	if not row.is_empty():
+		if not valid_remembered(row) or row.id != id or profiles.size() >= REMEMBERED_MAX_PROFILES: return false
+		profiles.append(row)
+	var dir := DirAccess.open(path.get_base_dir())
+	if dir == null or dir.is_link(path.get_file()): return false
+	var temp := path + ".%s-%s.tmp" % [OS.get_process_id(), Time.get_ticks_usec()]
+	var file := FileAccess.open(temp, FileAccess.WRITE)
+	if file == null: return false
+	file.store_string(JSON.stringify({"version":1,"profiles":profiles}))
+	file.flush()
+	var success := file.get_error() == OK
+	file.close()
+	if success and not dir.is_link(path.get_file()):
+		success = DirAccess.rename_absolute(ProjectSettings.globalize_path(temp), ProjectSettings.globalize_path(path)) == OK
+	else:
+		success = false
+	if not success: DirAccess.remove_absolute(ProjectSettings.globalize_path(temp))
+	return success

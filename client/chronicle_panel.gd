@@ -7,6 +7,7 @@ var picks: Array[OptionButton] = []
 var batch_profile: OptionButton
 var batch_scope: OptionButton
 var batch_feedback: Label
+var batch_profile_hint: Label
 enum BatchScope { ALL, COUNCILS, RESIDENTS }
 var aliases: Array[String] = []
 var tabs := {}
@@ -108,6 +109,7 @@ func setup(owner: Control) -> void:
 	_text(panes.setup, _tr("模型", "Model"), 15, Shell.MUTED)
 	batch_profile = app._options(panes.setup, [], "ChronicleBatchProfile")
 	batch_profile.custom_minimum_size.y = 34
+	batch_profile_hint = _text(panes.setup, "", 14, Shell.MUTED)
 	_text(panes.setup, _tr("套用範圍", "Apply to"), 15, Shell.MUTED)
 	batch_scope = app._options(panes.setup, [_tr("全部 6 個", "All 6 roles"), _tr("全部議會", "All councils"), _tr("全部代表居民", "All representative residents")], "ChronicleBatchScope")
 	batch_scope.custom_minimum_size.y = 34
@@ -273,6 +275,11 @@ func refresh_profiles(ai: Dictionary) -> void:
 			pick.select(maxi(0,next.find(before)))
 	aliases = next
 	_profiles = names
+	var guidance: String = app.remembered_ai_load_note
+	if guidance.is_empty() and next.size() == 1:
+		guidance = _tr("尚無可指派模型。到「更多 → AI」儲存並記住無金鑰連線，重開後仍可選。", "No assignable model. Go to More → AI and save and remember a keyless connection for future launches.")
+	batch_profile_hint.text = guidance
+	batch_profile_hint.visible = not guidance.is_empty()
 
 func refresh_sim(view: Dictionary, ai: Dictionary) -> void:
 	_view = view

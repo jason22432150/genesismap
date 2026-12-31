@@ -21,7 +21,7 @@
 1. 選情境：雙谷糧約（兩村、兩位議會代理）或文明紀事（三村、六位議會與人物代理）。
 2. 選地圖：開闊平原、河谷、林地丘陵是真實原生地形；每次開啟嚮導提供新隨機種子，可重新抽選或手填。尺寸可用情境原始大小（64×48 或 80×64）、128×96、256×192。相同設定與種子可重現初始世界，外部模型後續決策未必相同。選「原始示範」則保留以前固定種子、尺寸與角色。
 3. 選種族與人口：各村可為人類、精靈、矮人、獸人，種族實際影響居民生命週期與消耗；雙谷每村 4–12 人（預設8）、文明紀事 6–24 人（預設12）。人口較多可能加重糧食壓力，兩個情境的模型代理數量仍是2／6。「原始示範」使用固定人口及種族。
-4. AI 連線：已有模型可跳過。新增時填服務位址（例如 `http://127.0.0.1:8080`），自動補全 Chat Completions 端點。按「測試 API／讀取模型清單」才送出清單請求（無推論）；失敗可手填模型。明確儲存的連線僅限本次工作階段。
+4. AI 連線：已有模型可跳過。新增時填服務位址（例如 `http://127.0.0.1:8080`），自動補全 Chat Completions 端點。按「測試 API／讀取模型清單」才送出清單請求（無推論）；失敗可手填模型。按「儲存此連線」僅限本次工作階段；無金鑰的本機或 Tailscale 連線也能選「儲存並記住無金鑰連線」，下次進入上帝模式時自動重新載入。
 5. 分配模型：每位參與者選已儲存的模型或「離線規則」。選單立即反映連線變動，不需推進遊戲時間。文明紀事可設定每位代理的外部請求次數。
 6. 核對種子、尺寸、種族、總人口、代理、決策與請求上限，再按「開始觀察」才替換目前未儲存的世界。建立失敗時原世界不變。不覆寫任何存檔；兩種情境均沿用既有「暫停自動存檔」規則，內容需手動儲存。
 
@@ -41,6 +41,10 @@ GENESIS_AI_LLAMA_CPP=true
 重新開啟遊戲，「開始 AI 世界」第 4 步與進階 AI 設定會預填並標記 `.env` 來源。支援 `127.0.0.1`、`localhost`、`[::1]` 的本機無金鑰連線；macOS 也允許預填精確 Tailscale IPv4:port 草稿，仍須親自勾選許可，且原生驗證路由。遠端 HTTPS 走既有手動設定。請核對模型後按「儲存此連線」；未保存不建立連線，未主動測試不讀取模型清單，不自行推論、建立 SSH 或開始世界。雙谷新分配可預選剛確認的同一連線，仍可自由更改並按最後「開始觀察」。不限次數仍須真人每次確認，不能從 `.env` 開啟。`API Key`、Token 等禁止加入；須用系統安全憑證儲存。未知、重複、展開、URL 夾帶憑證等不合法內容會整份忽略，回到手動填寫。
 
 `.env` 是 Git 忽略的本機檔案，不能提交；只有不含個人資料的 `.env.example` 進入版本控制。源碼版只從自身專案根讀取，不搜尋執行目錄；正式預覽包不包含、不讀此檔。既有存檔與已運行的世界不受影響。
+
+### 記住已確認的本機模型連線（P07-T39）
+
+首次須親自核對模型、連線位址與 Tailscale 授權，按「儲存並記住無金鑰連線」。此按鈕與一般僅本次有效的儲存操作分開；記住設定只含 ID、端點、模型、相容模式及明確 Tailscale 許可，保存在本機應用程式偏好檔，不進遊戲存檔或 Git。下次開啟 AI 嚮導或手動進入上帝模式時，使用原生驗證流程重新建立有限額度的連線；不自動連模型、讀取清單或指派任何角色。Tailscale 路由無效時不載入，可恢復路由後重新進入上帝模式。不限次數須每次真人確認，API Key／遠端需金鑰的連線仍維持本次工作階段，系統憑證規則不變。在進階設定輸入 ID 並按「忘記此連線 ID（下次不載入）」只移除記憶，不改目前世界或正在使用的連線。非法或過大的設定檔整份拒絕，不覆寫原檔；MCP 無法操作記住／忘記。
 
 ### 在完全離線或自訂模型間切換
 
@@ -130,7 +134,7 @@ GenesisMap 預設離線、使用本機規則。在 Windows／macOS 預覽，若�
 
 1. 上方切「上帝模式」，開啟左側「更多 → AI」。
 2. 在模型連線填別名（例如 `llama-tailnet`）、完整網址（例如 `http://100.100.1.2:8080/v1/chat/completions`，替換成你在 Tailscale 看到的實際位址與連接埠）、模型 ID。
-3. 勾「允許 Tailscale HTTP（此連線）」。遊戲會停用「此連線需要 API Key」和金鑰欄。按「儲存連線（僅本次工作階段）」，再依 [AI 操作](#p05-ai) 指派部落或重要人物並讓時間前進。儲存設定不等於模型已成功回覆；請看 AI 提案的實際狀態。
+3. 勾「允許 Tailscale HTTP（此連線）」。遊戲會停用「此連線需要 API Key」和金鑰欄。按「儲存連線（僅本次工作階段）」或「儲存並記住無金鑰連線」，再依 [AI 操作](#p05-ai) 指派部落或重要人物並讓時間前進。儲存設定不等於模型已成功回覆；請看 AI 提案的實際狀態。
 4. 連線與此同意只保留在本次執行。重新啟動要重新設定；在表單變更網址等資料時也要重新確認。
 
 嚮導可直接填寫精確的 Tailscale IPv4:port（例如 `100.100.1.2:8080`），程式自動補完端點；其他裸 IP 不會自動轉成 HTTP。
@@ -139,7 +143,7 @@ GenesisMap 預設離線、使用本機規則。在 Windows／macOS 預覽，若�
 
 Windows／macOS 必須實際選到已啟用的 Tailscale 通道；僅符合 `100.64.0.0/10` 的 IP 並不足以允許連線。程式儲存設定時只查本機路由，不傳資料。真的要送出模型請求時，會再次確認系統選出的路由、已啟用且符合官方 Tailscale Tunnel 身分的介面、來源 IPv4 和具體的節點網段路由（不接受 exit node 單純提供的預設路由）。之後將一條 TCP 連線綁定到該介面與來源位址，連上後再次核對來源、目的及目前路由，全部符合才送模型請求。沒有代理、重新導向、API Key 或驗證標頭，也沒有平行嘗試其他網路。模型只看到既有的結構化遊戲觀察；它的提案仍需通過原生白名單和遊戲規則。
 
-macOS 僅支援已驗證的官方 Standalone 系統延伸功能：系統啟用狀態、Apple 程式碼簽章與 Team ID、原生連線 service 和介面、來源 IPv4、精確目的路由皆須一致；TCP 使用 IP_BOUND_IF 和來源位址綁定，連線後再次查核。App Store 或自訂 Tailscale 模式尚未驗證，拒絕而非降級。
+macOS 僅支援已驗證的官方 Standalone 系統延伸功能：系統啟用狀態、Apple 程式碼簽章與 Team ID、原生連線 service 和介面、來源 IPv4、精確目的主機路由或與已驗證服務前綴／遮罩完全一致的直連 CLONING + STATIC 網段路由皆須一致（不接受預設路由或閘道）；TCP 使用 IP_BOUND_IF 和來源位址綁定，連線後再次查核。App Store 或自訂 Tailscale 模式尚未驗證，拒絕而非降級。
 
 - 顯示無法驗證 Tailscale 通道：檢查 Tailscale 已連線、IP 正確、路由確實經過 Tailscale；不要改用其他 HTTP 主機。使用者空間代理模式或無法驗證成官方 Tailscale 介面的自訂安裝亦會拒絕。
 - 已有有效路由但逾時：檢查模型伺服器正在運作、連接埠正確、Tailnet 權限與主機防火牆。本機的路由檢查不證明伺服器接受連線或模型 ID 正確。
@@ -246,9 +250,9 @@ env = { GENESIS_MCP_PAIR = "<本次配對碼>" }
 
 `Seed`, `AIModel`, `AIProfileID`, `AIEndpoint`
 
-### PROTECTED (56)
+### PROTECTED (59)
 
-`ValleyJournalRow0`, `ValleyJournalRow1`, `ValleyJournalRow2`, `ValleyJournalRow3`, `ValleyJournalRow4`, `ValleyJournalRow5`, `ValleyJournalRow6`, `ValleyJournalRow7`, `ValleyJournalRow8`, `ValleyJournalRow9`, `ValleyJournalRow10`, `ValleyJournalRow11`, `AIUnlimitedLocal`, `WizardUnlimitedLocal`, `AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`, `StartAIWorld`, `WizardCancel`, `WizardBack`, `WizardNext`, `WizardFinish`, `WizardScenario`, `WizardMapPreset`, `WizardMapSize`, `WizardMapSeed`, `WizardMapReroll`, `WizardVillageSpecies0`, `WizardVillageSpecies1`, `WizardVillageSpecies2`, `WizardVillagePopulation0`, `WizardVillagePopulation1`, `WizardVillagePopulation2`, `WizardAlias`, `WizardAddress`, `WizardRequiresKey`, `WizardTailnet`, `WizardLlama`, `WizardKey`, `WizardProbe`, `WizardCatalog`, `WizardModel`, `WizardSaveProfile`, `WizardRole0`, `WizardRole1`, `WizardRole2`, `WizardRole3`, `WizardRole4`, `WizardRole5`, `WizardBudget`, `SettingsStartWizard`, `SettingsCancelAction`, `SettingsConfirmAction`
+`AIProfileRemember`, `AIProfileForget`, `WizardRememberProfile`, `ValleyJournalRow0`, `ValleyJournalRow1`, `ValleyJournalRow2`, `ValleyJournalRow3`, `ValleyJournalRow4`, `ValleyJournalRow5`, `ValleyJournalRow6`, `ValleyJournalRow7`, `ValleyJournalRow8`, `ValleyJournalRow9`, `ValleyJournalRow10`, `ValleyJournalRow11`, `AIUnlimitedLocal`, `WizardUnlimitedLocal`, `AICredential`, `AIKeySave`, `AIKeyRemove`, `AITailnetHttp`, `DebugMcpToggle`, `DebugMcpPair`, `StartAIWorld`, `WizardCancel`, `WizardBack`, `WizardNext`, `WizardFinish`, `WizardScenario`, `WizardMapPreset`, `WizardMapSize`, `WizardMapSeed`, `WizardMapReroll`, `WizardVillageSpecies0`, `WizardVillageSpecies1`, `WizardVillageSpecies2`, `WizardVillagePopulation0`, `WizardVillagePopulation1`, `WizardVillagePopulation2`, `WizardAlias`, `WizardAddress`, `WizardRequiresKey`, `WizardTailnet`, `WizardLlama`, `WizardKey`, `WizardProbe`, `WizardCatalog`, `WizardModel`, `WizardSaveProfile`, `WizardRole0`, `WizardRole1`, `WizardRole2`, `WizardRole3`, `WizardRole4`, `WizardRole5`, `WizardBudget`, `SettingsStartWizard`, `SettingsCancelAction`, `SettingsConfirmAction`
 
 `ControlWindowToggle`／`ControlWindowDock` 與三個 `ControlWindowControls`／`ControlWindowJournal`／`ControlWindowChronicle` 安全導覽只操作本程式內既有 UI；不支援獨立原生窗時不允許開啟；副窗被主窗設定或人工確認封鎖時不能以 MCP 繞過。MCP 截圖仍只擷取主遊戲 viewport。`HudCollapse`／`HudExpand` 與 `ValleyJournalMapToggle` 僅切換介面、不前進遊戲或呼叫模型。分隔線由人員拖曳；MCP 不合成任意滑鼠輸入。上述嚮導、設定中心及手札明細位置皆為人員限定；手札明細位置會隨最新紀錄或篩選變動，僅供人工操作。
 

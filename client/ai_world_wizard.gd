@@ -429,6 +429,8 @@ func _build_connections() -> void:
 	save_button = app._button(_tr("儲存此連線（本次工作階段）", "Save connection for this session"), _save)
 	save_button.name = "WizardSaveProfile"
 	page.add_child(save_button)
+	page.add_child(app._button(_tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save(true), "WizardRememberProfile"))
+	_hint(page, _tr("記住後重開仍可選；不限次數須每次確認。", "Remembered connections return after restart; unlimited attempts require fresh consent."))
 	feedback = _hint(page, "")
 	for field: LineEdit in [alias, address]:
 		field.text_changed.connect(func(_text: String):
@@ -621,13 +623,17 @@ func _process(_delta: float) -> void:
 	else:
 		feedback.text = _probe_error(str(data.get("error", "")), int(data.get("status", 0)))
 
-func _save() -> void:
+func _save(remember := false) -> void:
 	if not _allowed() or _busy: return
 	var id := alias.text.strip_edges()
 	var endpoint: String = app.world.wizard_chat_endpoint(address.text)
 	var model_name := model.text.strip_edges()
 	if endpoint.is_empty() or model_name.is_empty() or id.is_empty():
 		feedback.text = _tr("請先填妥名稱、位址與模型。", "Enter alias, service address and model first.")
+		return
+	var remembered := {"id":id, "endpoint":endpoint, "model":model_name, "tailnet":tailnet.button_pressed, "llama":llama.button_pressed}
+	if remember and (requires_key.button_pressed or not LocalAIPreset.valid_remembered(remembered)):
+		feedback.text = _tr("只能記住格式有效的本機或 Tailscale 無金鑰連線。", "Only valid keyless loopback or Tailscale connections can be remembered.")
 		return
 	var existing: Array = app._read_ai_status().get("profiles", [])
 	var retry_key := _key_needed and id == _created_id and endpoint == _created_endpoint and model_name == _created_model and requires_key.button_pressed and not tailnet.button_pressed
@@ -672,6 +678,8 @@ func _save() -> void:
 	if unlimited_local.button_pressed:
 		feedback.text += " · " + BudgetDisplay.unlimited_label(app)
 		_reset_unlimited()
+	if remember:
+		feedback.text += " · " + (_tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if app.remember_ai_profile(remembered) else _tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
 
 func _role_names() -> Array[String]:
 	if scenario == 0:

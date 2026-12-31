@@ -196,7 +196,7 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 ## P07-T29-R01 — macOS 原生 Tailscale 直連（已核准）
 
 - 直接填寫精確 Tailscale IPv4:port，不經 SSH；僅允許原生可證明的官方 Standalone 通道，不擴張通用 HTTP。Windows 原路徑與 Linux 拒絕維持不變。
-- 以 macOS SystemConfiguration 確認已連線服務、utun、來源與節點網段路由，以 Apple Security 檢查啟用中的官方延伸功能簽章與 Team 身分，精確目的路由與原生 IP_BOUND_IF 加來源綁定，TCP 連後重驗。不符則拒絕、無代理／DNS／重新導向／HTTP 認證標頭。
+- 以 macOS SystemConfiguration 確認已連線服務、utun、來源與節點網段路由，以 Apple Security 檢查啟用中的官方延伸功能簽章與 Team 身分，精確目的主機路由或已驗證官方服務的同前綴／遮罩直連 CLONING + STATIC 網段路由（無 gateway/default），原生 IP_BOUND_IF 加來源綁定，TCP 連後重驗。不符則拒絕、無代理／DNS／重新導向／HTTP 認證標頭。
 - 本機 .env 僅提供無金鑰草稿，明確許可與不限次數仍為真人操作。裸 IPv4:port 僅接受 canonical CGNAT 位址；未驗證模式不得降級。實機驗證僅 GET 模型清單，不呼叫推論。
 - 系統查詢子程序與 TCP 連線使用截止時間；同步 Apple SystemConfiguration／Security 原生呼叫不能逐項強制中斷，因此不可保證硬性總逾時。
 

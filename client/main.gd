@@ -88,6 +88,8 @@ var debug_mcp
 var debug_world_generation := 0
 var world: Object
 var local_ai_preset: Dictionary = {} # Non-secret source draft; injectable only by native isolated probes.
+var remembered_ai_profiles_override := "" # Isolated tests only.
+var remembered_ai_load_note := ""
 var tutorial_panel: TutorialPanel
 var tutorial_active := false
 var _practice_previous := {}
@@ -1608,6 +1610,8 @@ func _set_mode(next: int) -> void:
 		mode_select.select(mode)
 		return
 	mode = next
+	if mode == Mode.GOD and not tutorial_active:
+		_restore_remembered_ai_profiles()
 	if mode != Mode.GOD and is_instance_valid(ai_world_wizard) and ai_world_wizard.visible:
 		ai_world_wizard.close()
 	mode_select.select(mode)
@@ -2085,6 +2089,41 @@ func _resident_readout(person: Dictionary, include_ai := true) -> String:
 
 func _resident_ai_text(id: int) -> String:
 	return ResidentAIStatus.text(_resident_ai_details.get(id, {}), chinese)
+
+func _remembered_ai_path() -> String:
+	if not remembered_ai_profiles_override.is_empty(): return remembered_ai_profiles_override
+	# Isolated smoke/probe runs must never read or modify real preferences.
+	if DisplayServer.get_name() == "headless" or "--script" in OS.get_cmdline_args(): return ""
+	return "user://ai-local-profiles-v1.json"
+
+func remember_ai_profile(row: Dictionary) -> bool:
+	var path := _remembered_ai_path()
+	return mode == Mode.GOD and not tutorial_active and not path.is_empty() and LocalAIPreset.update_remembered(path, row.id, row)
+
+func forget_ai_profile(id: String) -> bool:
+	var path := _remembered_ai_path()
+	return mode == Mode.GOD and not tutorial_active and not path.is_empty() and not id.is_empty() and LocalAIPreset.update_remembered(path, id)
+
+func _restore_remembered_ai_profiles() -> void:
+	var path := _remembered_ai_path()
+	if path.is_empty(): return
+	var saved := LocalAIPreset.read_remembered(path)
+	remembered_ai_load_note = ""
+	if saved.status == "invalid":
+		remembered_ai_load_note = _tr("已記住的連線檔案無效，未載入。", "Remembered profile file is invalid; not loaded.")
+		return
+	var existing := {}
+	for profile in _read_ai_status().get("profiles", []):
+		existing[profile.id] = true
+	var failed := 0
+	for row: Dictionary in saved.profiles:
+		if existing.has(row.id): continue
+		# Native validation rechecks transport and route. No inference, no key,
+		# no unlimited grant, no changes to an existing session profile.
+		var error: String = world.set_ai_profile_with_options(row.id, row.endpoint, row.model, false, row.tailnet, row.llama)
+		if not error.is_empty(): failed += 1
+	if failed > 0:
+		remembered_ai_load_note = _tr("%d 個已記住的連線未載入；請確認 Tailscale 路由後重新進入上帝模式。", "%d remembered connections could not load; check the Tailscale route and re-enter God mode.") % failed
 
 func _read_ai_status() -> Dictionary:
 	var raw: Variant = JSON.parse_string(world.ai_status_json())

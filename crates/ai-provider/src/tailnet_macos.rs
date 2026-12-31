@@ -159,7 +159,13 @@ fn system_output(program: &str, args: &[&str], deadline: Instant) -> Result<Stri
     String::from_utf8(out).map_err(|_| Unverified)
 }
 
-fn direct_route(output: &str, destination: Ipv4Addr, interface: &str) -> bool {
+fn direct_route(
+    output: &str,
+    destination: Ipv4Addr,
+    interface: &str,
+    service_prefix: Ipv4Addr,
+    service_prefix_len: u8,
+) -> bool {
     let exactly = |key: &str, expected: &str| {
         let mut vals = output.lines().filter_map(|line| {
             line.split_once(':')
@@ -170,7 +176,6 @@ fn direct_route(output: &str, destination: Ipv4Addr, interface: &str) -> bool {
     };
     let expected = destination.to_string();
     if !exactly("route to", &expected)
-        || !exactly("destination", &expected)
         || !exactly("interface", interface)
         || output.lines().any(|l| {
             l.split_once(':')
@@ -194,15 +199,41 @@ fn direct_route(output: &str, destination: Ipv4Addr, interface: &str) -> bool {
         return false;
     }
     let flags: Vec<_> = flags_value.split(',').collect();
-    flags.contains(&"UP")
-        && flags.contains(&"HOST")
-        && flags.contains(&"IFSCOPE")
-        && !flags.iter().any(|f| {
+    if !flags.contains(&"UP")
+        || flags.iter().any(|f| {
             matches!(
                 *f,
                 "GATEWAY" | "REJECT" | "BLACKHOLE" | "LOCAL" | "BROADCAST" | "MULTICAST"
             )
         })
+    {
+        return false;
+    }
+    if exactly("destination", &expected) && flags.contains(&"HOST") && flags.contains(&"IFSCOPE") {
+        return true;
+    }
+    // A fresh official Tailscale session may expose its on-link cloning
+    // network route before macOS creates a scoped per-peer host route.
+    // Only accept the exact prefix/mask from the already verified signed
+    // service, never a default, arbitrary network, gateway or other interface.
+    // Socket connection still binds IP_BOUND_IF and verifies the route again.
+    if !(10..32).contains(&service_prefix_len)
+        || !contains(destination)
+        || !contains(service_prefix)
+        || !flags.contains(&"CLONING")
+        || !flags.contains(&"STATIC")
+        || flags
+            .iter()
+            .any(|f| !matches!(*f, "UP" | "DONE" | "CLONING" | "STATIC" | "IFSCOPE"))
+    {
+        return false;
+    }
+    let mask = u32::MAX << (32 - service_prefix_len);
+    let prefix = u32::from(service_prefix);
+    prefix & mask == prefix
+        && u32::from(destination) & mask == prefix
+        && exactly("destination", &service_prefix.to_string())
+        && exactly("mask", &Ipv4Addr::from(mask).to_string())
 }
 
 fn root_directory(path: &Path) -> bool {
@@ -459,7 +490,14 @@ pub(super) fn verified_route(
     let index = interface_index(&service)?;
     let destination_text = destination.to_string();
     let actual = system_output("/sbin/route", &["-n", "get", &destination_text], deadline)?;
-    if !direct_route(&actual, destination, &service.interface) || Instant::now() >= deadline {
+    if !direct_route(
+        &actual,
+        destination,
+        &service.interface,
+        service.prefix,
+        service.prefix_len,
+    ) || Instant::now() >= deadline
+    {
         return Err(Unverified);
     }
     Ok(VerifiedRoute {
@@ -563,7 +601,7 @@ mod tests {
     fn best_route_requires_exact_on_link_peer_and_interface() {
         let dest = "100.66.10.4".parse().unwrap();
         let good = "route to: 100.66.10.4\ndestination: 100.66.10.4\ninterface: utun5\nflags: <UP,HOST,DONE,IFSCOPE>\n";
-        assert!(direct_route(good, dest, "utun5"));
+        assert!(direct_route(good, dest, "utun5", dest, 32));
         for bad in [
             good.replace("utun5", "en0"),
             good.replace("HOST", "GATEWAY"),
@@ -571,7 +609,39 @@ mod tests {
             format!("{good}gateway: 192.168.0.1\n"),
             format!("{good}interface: utun5\n"),
         ] {
-            assert!(!direct_route(&bad, dest, "utun5"));
+            assert!(!direct_route(&bad, dest, "utun5", dest, 32));
+        }
+    }
+    #[test]
+    fn direct_aggregate_route_matches_the_official_service_prefix() {
+        let dest = "100.66.10.4".parse().unwrap();
+        let good = "route to: 100.66.10.4\ndestination: 100.64.0.0\nmask: 255.192.0.0\ninterface: utun5\nflags: <UP,DONE,CLONING,STATIC>\n";
+        // The official VPN's /10 on-link cloning route can exist before its
+        // per-peer host route is materialized by the kernel.
+        let prefix = "100.64.0.0".parse().unwrap();
+        assert!(direct_route(good, dest, "utun5", prefix, 10));
+        assert!(!direct_route(good, dest, "utun5", dest, 32));
+        assert!(!direct_route(good, dest, "utun5", prefix, 11));
+        assert!(!direct_route(
+            good,
+            dest,
+            "utun5",
+            "100.80.0.0".parse().unwrap(),
+            12
+        ));
+        for bad in [
+            good.replace("utun5", "en0"),
+            good.replace("destination: 100.64.0.0", "destination: default"),
+            good.replace("mask: 255.192.0.0", "mask: 0.0.0.0"),
+            good.replace("mask: 255.192.0.0", "mask: 255.224.0.0"),
+            good.replace("STATIC", "GATEWAY"),
+            good.replace("CLONING", "HOST"),
+            good.replace("UP,DONE", "UP,BLACKHOLE"),
+            format!("{good}gateway: 100.100.100.100\n"),
+            format!("{good}mask: 255.192.0.0\n"),
+            good.replace("route to: 100.66.10.4", "route to: 100.66.10.5"),
+        ] {
+            assert!(!direct_route(&bad, dest, "utun5", prefix, 10), "{bad}");
         }
     }
     // Explicit opt-in integration test. Only GET /v1/models; never infer, assign

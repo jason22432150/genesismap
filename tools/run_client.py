@@ -18,7 +18,7 @@ from valley_probe import exercise_valley
 from chronicle_probe import exercise_chronicle
 from battle_probe import exercise_battle
 from wizard_probe import exercise_wizard
-from local_ai_preset_probe import exercise_preset
+from local_ai_preset_probe import exercise_preset, exercise_remembered
 from transcript_window_probe import exercise_transcript
 from resident_ai_activity_probe import run_resident_ai_activity_probe
 
@@ -273,6 +273,7 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "natural_terrain_probe.gd")], "GENESIS_NATURAL_TERRAIN_UI_OK")
         exercise_wizard(engine, CLIENT)
         exercise_preset(engine, CLIENT, tmp)
+        exercise_remembered(engine, CLIENT, tmp)
         exercise_transcript(engine, CLIENT, tmp)
         run_resident_ai_activity_probe(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",

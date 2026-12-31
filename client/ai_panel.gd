@@ -132,6 +132,11 @@ func setup(owner_app: Control) -> void:
 	for field: LineEdit in [profile_id, endpoint, model]:
 		field.text_changed.connect(_profile_draft_changed)
 	settings_box.add_child(app._button(app._tr("儲存連線（僅本次工作階段）", "Save profile for this session"), _save_profile, "AIProfileSave"))
+	settings_box.add_child(app._button(app._tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save_profile(true), "AIProfileRemember"))
+	settings_box.add_child(app._button(app._tr("忘記此連線 ID（下次不載入）", "Forget this connection ID for next launch"), _forget_profile, "AIProfileForget"))
+	var remember_note: Label = app._label(app._tr("記住後重開遊戲，進入上帝模式即可選擇；不限次數仍須每次確認。", "Remembered connections return in God mode after restart; unlimited attempts still require fresh consent."), 12, app.MUTED)
+	remember_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	settings_box.add_child(remember_note)
 	profile_feedback = app._label("", 13, app.MUTED)
 	profile_feedback.name = "AIProfileFeedback"
 	profile_feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -696,12 +701,23 @@ func _profile_note(value: String) -> void:
 	profile_feedback.text = value
 	feedback.text = value
 
-func _save_profile() -> void:
+func _forget_profile() -> void:
+	if not _is_god(): return
+	if app.forget_ai_profile(profile_id.text.strip_edges()):
+		_profile_note(app._tr("已忘記此 ID；目前工作階段的連線不變。", "Forgot this ID; the current session connection remains unchanged."))
+	else:
+		_profile_note(app._tr("未能忘記連線，請確認連線 ID 或設定檔狀態。", "Could not forget the connection; check the ID or preference file."))
+
+func _save_profile(remember := false) -> void:
 	if not _is_god():
 		return
 	var fields := _draft_identity()
 	var tailnet := tailnet_http.button_pressed
 	var llama := llama_cpp_compatibility.button_pressed
+	var remembered := {"id":fields[0], "endpoint":fields[1], "model":fields[2], "tailnet":tailnet, "llama":llama}
+	if remember and (requires_key.button_pressed or not LocalAIPreset.valid_remembered(remembered)):
+		_profile_note(app._tr("只能記住格式有效的本機或 Tailscale 無金鑰連線。", "Only valid keyless loopback or Tailscale connections can be remembered."))
+		return
 	if tailnet and fields != _tailnet_draft_identity:
 		_reset_tailnet_draft()
 		_reset_llama_cpp_draft()
@@ -748,6 +764,8 @@ func _save_profile() -> void:
 		if unlimited:
 			translated += " · " + BudgetDisplay.unlimited_label(app)
 			_reset_unlimited()
+		if remember:
+			translated += " · " + (app._tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if app.remember_ai_profile(remembered) else app._tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
 	elif translated.is_empty() and unlimited:
 		translated = BudgetDisplay.consent(app)
 	elif translated.is_empty():

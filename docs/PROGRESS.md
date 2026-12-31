@@ -469,3 +469,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - Godot 四原創低多邊形模型、腿/尾動作、平滑移動、血條與數字、2D 陸水標記、陸生揮砍與水生採集、原生魚肉收益標籤、水波、文明紀事野生動物頁。512個體、96詳細、64血條、16數值文字、12收益、16水波；暫停/同 Tick 重繪、世界替換和載入不重播舊事件。OpenGL 首輪全黑現象已改以明確 UV/UV2 傳色，實際畫面正常；獨立 UI 複審兩項阻斷修正後 GO。
 - TDD：原生 v20、陸水生境、真實居民狩獵/捕魚、未死亡0糧、死亡單次轉移、重播/遷移/非法狀態拒絕、地形變更與普通採集防繞過，本地 AI 觀察及 freshness；Rust workspace 261 passed /0 failed/7 既有 ignored，fmt、clippy -D warnings、bridge build PASS。Godot 4.4.1 最終主場景30標記、兩個動物 probe 通過；自然地形及既有居民 native motion probe 通過；Python MCP/封裝5/5，獨立原生/UI複審。實際原生無模型世界畫面：河魚4→1 HP、餓居民岸邊獲得4魚；野豬12→9 HP，受傷不產糧，死亡一次顯示肉類+10；四模型studio實際渲染非概念圖。
 - 未推送、未觸發 Windows/Linux CI、未打包或替換處於使用者環境的原生 binary 或真實存檔，未向真實模型呼叫。
+
+
+### P07-T39-R01 — 模型連線跨重啟記憶與 Mac Tailscale 路由相容性
+- 使用者回報文明紀事批次選單僅出現離線規則；實查 .env 只是草稿，已確認連線原本只在程序記憶。核准修正：進階 AI 與開局嚮導加入人工「儲存並記住無金鑰連線」，保存最多 8 筆非秘密白名單 ID／端點／模型／相容模式／Tailscale 明確許可。16 KiB 限制、非法／symlink 檔拒絕、同目錄暫存檔原子替換、忘記指定 ID 不影響當前世界；既有僅本次有效按鈕保留。下次進入上帝模式重新經 native 驗證，批次／個別／嚮導模型可選；既有 session alias 不覆蓋。不自動指派、讀清單、推論或保存不限次數/API Key；MCP 三個新增控制皆 human_only。
+- Mac 實查官方 Standalone VPN 已連線，當時核心回報 direct 100.64.0.0/10 CLONING+STATIC，而舊 native 僅接受 HOST+IFSCOPE，故單純保存仍會失敗。TDD 原生聚合路由測試 RED→GREEN；僅接受已驗證官方 service 精確相同的前綴、連續遮罩、目的與介面，禁止 gateway/default、錯誤來源／不符前綴／危險或未知 flags，仍保留官方簽章、路由查核、IP_BOUND_IF、來源綁定、連後重驗，無一般 HTTP fallback。實際 Mac native route 還原合成 profile 成功、零模型請求；原生安全 GET 清單取得 13 模型（0.70 秒），未發送推論、憑證或世界資料。
+- 本機 Rust workspace 262 pass／0 fail／7 既有 ignored，fmt、Clippy -D warnings、bridge build PASS；獨立唯讀安全複審 GO。Godot 完整 UI/整合套件（最終 GDScript，路由修正前 bridge）83 成功標記、exit 0；使用最終原生 bridge 的主場景30標記、兩程序記憶與 .env 原回歸、合成 localhost 零 GET/POST 均 exit 0 無 SCRIPT ERROR。Python MCP/封裝5/5；設定檔不入包。未修改使用者真實 .env、偏好、存檔、正在運行的 binary；首次使用須親自按記住，重啟仍需確認不限次數。未推送，必要 Windows/Linux CI 待授權；未打包或正式發布。

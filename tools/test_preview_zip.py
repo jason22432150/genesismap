@@ -22,7 +22,7 @@ class PreviewArchiveTests(unittest.TestCase):
                 "materials/motion.gdshader": b"shader_type spatial;\n",
                 "materials/motion.gdshader.uid": b"uid://test-motion\n",
             }
-            non_runtime = {"display-preferences.cfg": b"display", "world.sqlite3": b"private", ".env": b"synthetic-private", ".env.example": b"synthetic-example"}
+            non_runtime = {"display-preferences.cfg": b"display", "world.sqlite3": b"private", ".env": b"synthetic-private", ".env.example": b"synthetic-example", "ai-local-profiles-v1.json": b"synthetic-private"}
             for name, data in (runtime | non_runtime).items():
                 (source / name).write_bytes(data)
             files = "\n".join(f"client/{path}" for path in runtime | non_runtime)
@@ -71,6 +71,7 @@ class PreviewArchiveTests(unittest.TestCase):
         # executable MCP control. Future legitimate additions are permitted.
         required_human = {
             "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
+            "AIProfileRemember", "AIProfileForget", "WizardRememberProfile",
             "DebugMcpToggle", "DebugMcpPair", "AIUnlimitedLocal", "WizardUnlimitedLocal",
             "StartAIWorld", "WizardCancel", "WizardBack", "WizardNext", "WizardFinish",
             "WizardScenario", "WizardMapPreset", "WizardMapSize", "WizardMapSeed", "WizardMapReroll",

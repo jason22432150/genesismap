@@ -74,3 +74,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 - Rust 原生 wildlife fixture：陸水通行、受傷零糧逃離、捕魚/狩獵一次性收益、v20 持久重播、v19 餘量、地形清除、拒絕偽造與重複、容量及普通採集防繞過。Scheduler: 附近9格正值、遠方不洩漏、停用省略、白名單與經濟 freshness 保留。workspace 261/0/7；fmt、Clippy、bridge build 通過。
 - `tools/wildlife_visual_probe.gd`：四模型 RGB/關節/HP、512/96/64 budgets、移動與暫停、事件與歷史載入 floor、scope UI/手札、移除/重置。初次真實 OpenGL 全黑已增 pigment RED→GREEN；獨立複審暫停 redraw 及舊事件重播修正後 GO。
 - `tools/wildlife_native_probe.gd`：從隔離自然世界實際找到陸生與河魚、真實移動、原生居民自然飢餓後岸邊魚 hit/harvest 與陸生 hit/harvest（無人為傷害、不注入飢餓、不連外部模型），真實 Godot 主場景圖與收穫一致。兩 probe 納入標準 smoke。最終本機主場景30+兩 probe，原生自然地形與既有居民動作回歸 PASS，無 Script Error；Python 5/5。跨平台 CI 未觸發。
+
+
+### P07-T39-R01 模型連線記憶與原生路由
+- 標準 smoke 新增兩個獨立 Godot 程序：進階與嚮導各保存合成無金鑰 profile；重新啟動僅進入上帝模式後載入，批次六個角色及嚮導可選；忘記僅指定 ID，拒絕非法欄位與 URL，MCP 人工限定；合成 HTTP fixture 確認零請求。
+- Mac native /10 直連路由 RED→GREEN：與 signed service 前綴遮罩完全一致才接受；拒絕 gateway/default、錯誤介面/遮罩、重複欄位、假 host、黑洞。保留 HOST + IFSCOPE 路徑及 TCP 綁定。
+- 另行進行授權 Mac live read-only catalog 驗證與隔離 route-only restore；實際清單取得 13 模型，未推論。真實玩家存檔不參與測試；跨平台 CI 尚未觸發。

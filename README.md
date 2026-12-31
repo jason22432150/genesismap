@@ -55,7 +55,7 @@ Windows 的 Python 啟動器可將 `python3` 換成 `py -3`。首次建置會下
 上方「開始 AI 世界」使用六步嚮導：情境、地圖、種族與人口、AI 連線、模型分配、確認開始。可選原始固定示範或有新隨機種子的平原／河谷／林地丘陵；地圖尺寸及各村起始居民可自訂。詳見 [AI 世界開局嚮導](docs/AI-GUIDE.md#快速開始)。
 
 - [雙谷糧約與文明編年史](docs/PLAYER-GUIDE.md)：讓不同 AI 或離線規則自主生活、合作或競爭。
-- [外部模型與 llama.cpp 設定](docs/AI-GUIDE.md#p05-ai)：預設離線，只有明確指派外部模型才送出請求。
+- [外部模型與 llama.cpp 設定](docs/AI-GUIDE.md#p05-ai)：預設離線；可記住已確認的本機無金鑰連線，只有明確指派外部模型才送出請求。
 - [本機 AI 查修 MCP（Windows／Linux）](docs/AI-GUIDE.md#debug-mcp)：預設關閉、不讀取 API Key；由玩家啟用並配對。
 
 ## 文件索引
