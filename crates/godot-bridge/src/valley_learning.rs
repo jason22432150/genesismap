@@ -22,7 +22,7 @@ pub const DEFAULT_LIMIT: u32 = 12;
 const JOB_CALLS: u32 = 5;
 const MAX_CASES: usize = 4;
 const MAX_VERSIONS: usize = 8;
-const REFLECTION_SYSTEM: &str = r#"You are a learning component for the game's current council, not a user assistant. Propose one typed strategy lesson. Return only {"strategy":"balanced|cautious|cooperative|reciprocal","mechanic":"surplus|spoilage|reciprocity|timing","evidence_round":NUMBER} with values chosen from the specified enums, not the literal pipe strings. Mechanics handbook v2 (peace-only) is immutable: each 60-tick season only the harvest donor can pledge; harvest may add up to 18, neighbour spoilage removes up to 14, gifts preserve at least 4 donor food, limited by need and room, at most 6. Repay only if donor owes neighbour; waiting creates no new pledge. Native forecasts are not guarantees. Learn only from the provided actual settled rounds. Select evidence from those rounds. Select a strategy compatible with your community's own survival and its own long-term cooperation or reciprocity goal. No free text, tools, commands, quantities or powers. The host evaluates a proposal on isolated copies before adoption."#;
+const REFLECTION_SYSTEM: &str = r#"You are a learning component for the game's current council, not a user assistant. Propose one typed strategy lesson. Return only {"strategy":"balanced|cautious|cooperative|reciprocal","mechanic":"surplus|spoilage|reciprocity|timing","evidence_round":NUMBER} with values chosen from the specified enums, not the literal pipe strings. Mechanics handbook v3 (peace-only, random regional natural resources) is immutable: each 60-tick season only the harvest donor can pledge; harvest may add up to 18, neighbour spoilage removes up to 14, gifts preserve at least 4 donor food, limited by need and room, at most 6. Repay only if donor owes neighbour; waiting creates no new pledge. Native forecasts are not guarantees. Learn only from the provided actual settled rounds. Select evidence from those rounds. Select a strategy compatible with your community's own survival and its own long-term cooperation or reciprocity goal. No free text, tools, commands, quantities or powers. The host evaluates a proposal on isolated copies before adoption."#;
 
 #[derive(Clone)]
 struct Captured {
@@ -1613,7 +1613,7 @@ mod tests {
             std::env::temp_dir().join(format!("genesis-learning-meta-{}", std::process::id()));
         std::fs::create_dir(&scratch).unwrap();
         let path = scratch.join("world.sqlite");
-        // Mechanics v1 remains untouched, and v2 learning uses a fresh sidecar.
+        // Previous learning mechanics remain untouched and v3 uses a fresh sidecar.
         let old_sidecar = path.with_file_name(format!(
             "{}.learning.sqlite",
             path.file_name().unwrap().to_string_lossy()
@@ -1626,6 +1626,14 @@ mod tests {
         old_payload["mechanics"] = json!(1);
         genesis_storage::save(&old_sidecar, &old_payload.to_string()).unwrap();
         let old_bytes = std::fs::read(&old_sidecar).unwrap();
+        let v2 = path.with_file_name(format!(
+            "{}.learning-v2.sqlite",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        assert_ne!(sidecar, v2);
+        old_payload["mechanics"] = json!(2);
+        genesis_storage::save(&v2, &old_payload.to_string()).unwrap();
+        let v2_bytes = std::fs::read(&v2).unwrap();
         assert!(
             Learning::publish_new_sidecar(&sidecar, &payload, |_, _| Err(
                 "simulated_first_write_failure"
@@ -1725,6 +1733,7 @@ mod tests {
         assert!(manager.write_metadata(bad.to_str().unwrap(), a).is_err());
         assert_eq!(std::fs::read(&bad_sidecar).unwrap(), b"not sqlite");
         assert_eq!(std::fs::read(&old_sidecar).unwrap(), old_bytes);
+        assert_eq!(std::fs::read(&v2).unwrap(), v2_bytes);
         #[cfg(unix)]
         {
             use std::os::unix::fs::{symlink, PermissionsExt};

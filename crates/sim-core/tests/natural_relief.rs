@@ -51,7 +51,7 @@ fn naturally_generated_world_roundtrips_edits_and_rejects_legacy_schema_claims()
     let mut new = Simulation::with_dimensions(42, 512, 512).unwrap();
     assert_eq!(new.terrain_generation(), TerrainGeneration::NaturalReliefV3);
     let fresh = new.snapshot();
-    assert_eq!(fresh.version, 18);
+    assert_eq!(fresh.version, SNAPSHOT_VERSION);
     assert!(fresh.edits.is_empty());
     let expected = fingerprint(&new);
     assert_eq!(
@@ -105,7 +105,7 @@ fn naturally_generated_world_roundtrips_edits_and_rejects_legacy_schema_claims()
     assert!(Simulation::restore(forged.clone()).is_err());
     assert!(serde_json::from_slice::<Snapshot>(&serde_json::to_vec(&forged).unwrap()).is_err());
     let mut forged = original;
-    forged.version = 19;
+    forged.version = SNAPSHOT_VERSION + 1;
     assert!(Simulation::restore(forged).is_err());
 }
 #[test]

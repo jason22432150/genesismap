@@ -438,7 +438,7 @@ fn v14_warehouse_keeps_two_tiles_when_resaved_and_new_warehouse_uses_four() {
         }
     }
     let snap = restored.snapshot();
-    assert_eq!(snap.version, 18);
+    assert_eq!(snap.version, genesis_core::SNAPSHOT_VERSION);
     save(&path, &serde_json::to_string(&snap).unwrap()).unwrap();
     assert_eq!(load(&path, Slot::Previous).unwrap(), old);
     assert_eq!(open_sim(&path, Slot::Current).unwrap().snapshot(), snap);

@@ -54,3 +54,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 - Mac locked offline Rust workspace 239/0/7 ignored；fmt、clippy -D warnings、native bridge build rc0。原生 eligibility/三村候選綁定、零糧登記、外部設定抑制新離線爭端、實際 game contact、expiry/無優勢/截斷證據、庫容/餘量/缺糧解除/停用、存讀去重、v17 既有雙谷和文明兼容、forged counters、刪冷卻及重複結果均驗證。保留原 battle/civilization/valley/learning suite。
 - Loopback fixture 驗證真正 runtime strict JSON schema、native receipt、實際 contact evidence [7,6]、合成快轉到期末、原生守恆 [0,25] → [4,21]。Test-only 可選 `GENESIS_DISPUTE_FIXTURE_DIR` 保存兩份新 synthetic SQLite，供 Godot probe 使用，原生標準測試不寫此 fixture。不是實際外部模型、真實長時間遊玩或真實戰爭模擬。
 - Godot 4.4.1 獨立 project/HOME `GENESIS_CIV_DISPUTE_UI_OK`（native pending/settled fixture，加中英方向與所有村可用性）已接入標準 runner。Exact build 既有 `GENESIS_CHRONICLE_REAL_MODELS_OK`、`GENESIS_BATTLE_REAL_MODELS_OK`、`GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK`、`GENESIS_VALLEY_CRISIS_UI_OK`、`GENESIS_LEARNING_NATIVE_UI_OK`、主場景30 markers / GENESIS_SMOKE_OK 全部 rc0。REAL_MODELS 是既有 QA marker，全部是 test-owned localhost synthetic responses。無 Script Error。未執行跨平台 GitHub CI 或 Origin；沒有正式發布或實際模型長期選擇驗證。
+
+
+### P07-T35-R01 — 區域自然資源驗收
+- `cargo test --workspace --locked`：249 passed／0 failed／7 ignored（既有忽略；不算成功測試）。`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --locked -p genesis-bridge` 通過。
+- native Rust：立即消失、種子與氣候一致、有限區域槽位、重複採集、石材山區、遮蔽及舊 v9/v18 的 v19 遷移真實測試，學習 v3 與舊 sidecar 不互用。
+- Godot：隔離 `target/ecology-random-ui-20261231` 使用獨立 user dir 確認 3D 採盡消失、原先採得 24 木材、保存重開沒有舊樹、從另一個合法格取得新來源。舊固定生長測試保留為 legacy fixture。最終最新原生 bridge 實跑 `GENESIS_SMOKE_OK` 共 30 個成功標記、`GENESIS_NATURAL_TERRAIN_UI_OK`，兩程序 exit 0，無 Script Error。Windows/Linux 必要 CI 尚未觸發。

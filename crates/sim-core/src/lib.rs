@@ -44,15 +44,16 @@ pub use tribe::{Tribe, DEFAULT_TRIBE_SIZE, MAX_TRIBES, MAX_TRIBE_SIZE};
 use hecs::World;
 pub use map::{
     Deposit, EcologyChange, EcologyKind, EcologySnapshot, EcologyStage, EcologyView, EditArea,
-    EditError, EditOperation, EditOutcome, MapEdit, Rect, Resource, Terrain, TerrainGeneration,
-    Tile, TileEdit, CHUNK_SIDE, DEFAULT_SIDE, MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT,
-    MAX_ECOLOGY_SITES, MAX_EDIT_TILES, MAX_ELEVATION, MAX_MAP_SIDE, MAX_OVERRIDES, MIN_ELEVATION,
+    EditError, EditOperation, EditOutcome, MapEdit, RandomSite, Rect, Resource, Terrain,
+    TerrainGeneration, Tile, TileEdit, CHUNK_SIDE, DEFAULT_SIDE, MAX_BRUSH_RADIUS,
+    MAX_DEPOSIT_AMOUNT, MAX_ECOLOGY_SITES, MAX_EDIT_TILES, MAX_ELEVATION, MAX_MAP_SIDE,
+    MAX_OVERRIDES, MIN_ELEVATION,
 };
 use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 18;
+pub const SNAPSHOT_VERSION: u32 = 19;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -397,7 +398,12 @@ impl TryFrom<SnapshotWire> for Snapshot {
         };
         let ecology = match (wire.version, wire.ecology) {
             (1..=8, None) => EcologySnapshot::default(),
-            (9..=SNAPSHOT_VERSION, Some(ecology)) => ecology,
+            (9..=18, Some(ecology)) if ecology.random.is_none() => ecology,
+            (19..=SNAPSHOT_VERSION, Some(ecology))
+                if ecology.enabled_since.is_some() == ecology.random.is_some() =>
+            {
+                ecology
+            }
             _ => return Err("ecology state does not match snapshot schema"),
         };
         Ok(Self {
@@ -1423,7 +1429,18 @@ impl Simulation {
             return Err("disabled ecology contains autonomous settlement state".into());
         }
         tribe::validate_all(&tribes, &map, snapshot.version)?;
+        if snapshot.version < 19 && snapshot.ecology.random.is_some() {
+            return Err("legacy snapshot contains random ecology".into());
+        }
+        if snapshot.version >= 19
+            && snapshot.ecology.enabled_since.is_some() != snapshot.ecology.random.is_some()
+        {
+            return Err("random ecology marker does not match activation".into());
+        }
         map.restore_ecology(snapshot.ecology, snapshot.tick)?;
+        if snapshot.version < 19 {
+            map.migrate_random_ecology();
+        }
         for tribe in &tribes {
             map.occupy_ecology_at(tribe.x, tribe.y);
             for &placement in &tribe.economy.placed {

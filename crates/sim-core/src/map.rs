@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use ecology::Ecology;
 pub use ecology::{
-    EcologyChange, EcologyKind, EcologySnapshot, EcologyStage, EcologyView, MAX_ECOLOGY_SITES,
+    EcologyChange, EcologyKind, EcologySnapshot, EcologyStage, EcologyView, RandomSite,
+    MAX_ECOLOGY_SITES,
 };
 pub use editing::{EditArea, EditError, EditOperation, EditOutcome, MapEdit, Rect};
 use generation::Generator;
@@ -174,7 +175,19 @@ impl Map {
     }
 
     pub(crate) fn advance_ecology(&mut self, tick: u64) {
-        self.ecology.advance(tick);
+        let edits = &self.edits;
+        let generator = &self.generator;
+        self.ecology
+            .advance(tick, self.seed, self.width, self.height, |x, y| {
+                edits
+                    .get(&(x, y))
+                    .copied()
+                    .unwrap_or_else(|| generator.tile(x, y))
+            });
+    }
+
+    pub(crate) fn migrate_random_ecology(&mut self) {
+        self.ecology.migrate_random(self.seed);
     }
 
     pub(crate) fn occupy_ecology_at(&mut self, x: u32, y: u32) {
@@ -370,6 +383,7 @@ mod ecology_fixtures {
         )
         .unwrap();
         assert!(map.enable_ecology());
+        map.ecology.use_legacy_for_fixture();
         map
     }
 
@@ -382,6 +396,208 @@ mod ecology_fixtures {
                     .map(|view| (x, y, view))
             })
             .expect("natural fixture contains each supplied habitat")
+    }
+
+    #[test]
+    fn exhausted_natural_source_disappears_and_reappears_elsewhere_without_timer() {
+        let mut map = full_map();
+        map.migrate_random_ecology();
+        let (x, y, view) = find(&map, EcologyKind::Fruit);
+        let region = (x / 8, y / 8);
+        assert_eq!(
+            map.take_resource(x, y, Resource::Food, u16::MAX),
+            view.capacity
+        );
+        assert!(
+            map.ecology_at(x, y).is_none(),
+            "depleted nature must disappear immediately, never show cooldown"
+        );
+        let mut found = None;
+        for tick in 1..=4000 {
+            map.advance_ecology(tick);
+            for yy in region.1 * 8..((region.1 + 1) * 8).min(map.height) {
+                for xx in region.0 * 8..((region.0 + 1) * 8).min(map.width) {
+                    if map
+                        .ecology_at(xx, yy)
+                        .is_some_and(|v| v.kind == EcologyKind::Fruit && v.available > 0)
+                    {
+                        found = Some((xx, yy));
+                    }
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        assert_ne!(
+            found.expect("seeded lottery eventually replenishes this open habitat"),
+            (x, y)
+        );
+    }
+
+    #[test]
+    fn repeatedly_harvested_wildlife_has_only_one_regional_slot() {
+        let mut map = full_map();
+        map.migrate_random_ecology();
+        let (x, y, _) = find(&map, EcologyKind::Wildlife);
+        let region = (x / 8, y / 8);
+        let mut last = (x, y);
+        let mut now = 0;
+        for _ in 0..3 {
+            assert_eq!(
+                map.take_resource(last.0, last.1, Resource::Food, u16::MAX),
+                EcologyKind::Wildlife.capacity()
+            );
+            assert!(map.ecology_at(last.0, last.1).is_none());
+            let mut next = None;
+            for tick in now + 1..=now + 4000 {
+                map.advance_ecology(tick);
+                let entries: Vec<_> = (region.1 * 8..((region.1 + 1) * 8).min(map.height))
+                    .flat_map(|y| {
+                        (region.0 * 8..((region.0 + 1) * 8).min(map.width)).map(move |x| (x, y))
+                    })
+                    .filter_map(|p| map.ecology_at(p.0, p.1).map(|v| (p, v)))
+                    .collect();
+                assert!(entries.len() <= 2);
+                if let Some((p, _)) = entries
+                    .iter()
+                    .find(|(_, v)| v.kind == EcologyKind::Wildlife && v.available > 0)
+                {
+                    next = Some(*p);
+                    now = tick;
+                    break;
+                }
+            }
+            let p = next.expect("wildlife returns");
+            assert_ne!(p, last);
+            last = p;
+        }
+        assert_eq!(map.ecology_snapshot().random.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn random_vacancy_and_relocation_replay_exactly() {
+        let mut left = full_map();
+        left.migrate_random_ecology();
+        let (x, y, v) = find(&left, EcologyKind::Fruit);
+        left.take_resource(x, y, Resource::Food, v.capacity);
+        let mut right = full_map();
+        right.restore_ecology(left.ecology_snapshot(), 0).unwrap();
+        assert!(right.ecology_at(x, y).is_none());
+        for tick in 1..=1000 {
+            left.advance_ecology(tick);
+            right.advance_ecology(tick);
+            assert_eq!(left.ecology_snapshot(), right.ecology_snapshot());
+        }
+        let snapshot = left.ecology_snapshot();
+        let site = snapshot.random.as_ref().unwrap()[0];
+        assert!(site.remaining > 0 && (site.x, site.y) != (x, y));
+        assert_eq!((site.x / 8, site.y / 8), (x / 8, y / 8));
+        right.restore_ecology(snapshot.clone(), 1000).unwrap();
+        assert_eq!(
+            left.ecology_at(site.x, site.y),
+            right.ecology_at(site.x, site.y)
+        );
+        let mut malformed = snapshot.clone();
+        malformed.random.as_mut().unwrap().push(site);
+        assert!(right.restore_ecology(malformed, 1000).is_err());
+        let mut malformed = snapshot;
+        malformed.random.as_mut().unwrap()[0].remaining = site.kind.capacity() + 1;
+        assert!(right.restore_ecology(malformed, 1000).is_err());
+    }
+
+    #[test]
+    fn legacy_exhaustion_migrates_without_refilling_and_partial_yield_is_preserved() {
+        let mut map = full_map();
+        let (x, y, v) = find(&map, EcologyKind::Fruit);
+        let (tx, ty, t) = find(&map, EcologyKind::Tree);
+        map.take_resource(tx, ty, Resource::Wood, 2);
+        map.take_resource(x, y, Resource::Food, v.capacity);
+        let old = map.ecology_snapshot();
+        assert!(old.random.is_none());
+        map.restore_ecology(old, 0).unwrap();
+        map.migrate_random_ecology();
+        assert!(map.ecology_at(x, y).is_none());
+        assert_eq!(map.resource_at(tx, ty, Resource::Wood), t.capacity - 2);
+        assert_eq!(map.ecology_snapshot().random.unwrap()[0].remaining, 0);
+    }
+
+    #[test]
+    fn depleted_stone_relocates_only_in_mountain_habitat() {
+        let mut map = full_map();
+        map.migrate_random_ecology();
+        let (x, y, v) = find(&map, EcologyKind::Stone);
+        map.take_resource(x, y, Resource::Stone, v.capacity);
+        for tick in 1..=4000 {
+            map.advance_ecology(tick);
+        }
+        assert_eq!(map.ecology_snapshot().random.unwrap()[0].remaining, 0);
+        map.edit(MapEdit {
+            area: EditArea::Rectangle(Rect {
+                x0: x / 8 * 8,
+                y0: y / 8 * 8,
+                x1: (x / 8 * 8 + 7).min(map.width - 1),
+                y1: (y / 8 * 8 + 7).min(map.height - 1),
+            }),
+            operation: EditOperation::SetTerrain(Terrain::Mountain),
+        })
+        .unwrap();
+        let mut new = None;
+        for tick in 4001..=30000 {
+            map.advance_ecology(tick);
+            let site = map.ecology_snapshot().random.unwrap()[0];
+            if site.remaining > 0 {
+                new = Some(site);
+                break;
+            }
+        }
+        let site = new.expect("rare mountain minerals can appear");
+        assert_ne!((site.x, site.y), (x, y));
+        assert_eq!(map.tile(site.x, site.y).unwrap().terrain, Terrain::Mountain);
+    }
+
+    #[test]
+    fn random_spawn_cannot_replace_occupied_or_authored_cells() {
+        let mut map = full_map();
+        map.migrate_random_ecology();
+        let (x, y, v) = find(&map, EcologyKind::Fruit);
+        map.take_resource(x, y, Resource::Food, v.capacity);
+        let (left, top) = (x / 8 * 8, y / 8 * 8);
+        let mut authored = None;
+        for yy in top..(top + 8).min(map.height) {
+            for xx in left..(left + 8).min(map.width) {
+                if (xx, yy) == (x, y) {
+                    continue;
+                }
+                if authored.is_none() && map.ecology_at(xx, yy).is_none() {
+                    map.edit_checked(
+                        MapEdit {
+                            area: EditArea::Brush {
+                                x: xx,
+                                y: yy,
+                                radius: 0,
+                            },
+                            operation: EditOperation::SetDeposit(Some(Deposit {
+                                resource: Resource::Wood,
+                                amount: 3,
+                            })),
+                        },
+                        |_, _, _| Ok(()),
+                    )
+                    .unwrap();
+                    authored = Some((xx, yy));
+                } else {
+                    map.occupy_ecology_at(xx, yy);
+                }
+            }
+        }
+        for tick in 1..=2000 {
+            map.advance_ecology(tick);
+        }
+        assert_eq!(map.ecology_snapshot().random.unwrap()[0].remaining, 0);
+        let (ax, ay) = authored.unwrap();
+        assert_eq!(map.resource_at(ax, ay, Resource::Wood), 3);
+        assert!(map.ecology_at(ax, ay).is_none());
     }
 
     #[test]

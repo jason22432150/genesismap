@@ -239,7 +239,7 @@ fn assert_invalid(snapshot: Snapshot, diagnostic: &str) {
 
 #[test]
 fn authentic_v9_is_not_written_by_loading_and_cannot_claim_new_actions() {
-    assert_eq!(SNAPSHOT_VERSION, 18);
+    assert_eq!(SNAPSHOT_VERSION, 19);
     let bytes = PREVIEW_V9.trim_end();
     let mut expected: Snapshot = serde_json::from_str(bytes).unwrap();
     assert_eq!(expected.version, 9);
@@ -296,6 +296,26 @@ fn authentic_v9_is_not_written_by_loading_and_cannot_claim_new_actions() {
     assert_eq!(load(&path, Slot::Current).unwrap(), bytes);
 
     expected.version = SNAPSHOT_VERSION;
+    // Authentic v9 fixture has three partly harvested sites and two depleted
+    // ones. Preserve every other bit of world data; depleted natural sites
+    // become exact vacant v19 slots, not instantly filled resources.
+    expected.ecology.changes.retain(|r| r.remaining > 0);
+    expected.ecology.random = Some(vec![
+        genesis_core::RandomSite {
+            x: 50,
+            y: 15,
+            kind: genesis_core::EcologyKind::Tree,
+            remaining: 0,
+        },
+        genesis_core::RandomSite {
+            x: 49,
+            y: 20,
+            kind: genesis_core::EcologyKind::Wildlife,
+            remaining: 0,
+        },
+    ]);
+    assert!(actual.ecology_at(50, 15).is_none());
+    assert!(actual.ecology_at(49, 20).is_none());
     assert_eq!(actual.snapshot(), expected);
     save(&path, &serde_json::to_string(&actual.snapshot()).unwrap()).unwrap();
     assert_eq!(load(&path, Slot::Previous).unwrap(), bytes);

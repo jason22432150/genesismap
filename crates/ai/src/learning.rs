@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_LESSON_BYTES: usize = 512;
 pub const MAX_REPLAY_BYTES: usize = 1_048_576;
-pub const MECHANICS_VERSION: u32 = 2;
+pub const MECHANICS_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,6 +90,9 @@ pub fn replay(
         return Err("invalid_case");
     }
     let snapshot: Snapshot = serde_json::from_str(snapshot).map_err(|_| "invalid_snapshot")?;
+    if snapshot.version != genesis_core::SNAPSHOT_VERSION {
+        return Err("incompatible_mechanics");
+    }
     if snapshot.pending.iter().any(|c| {
         matches!(
             c,

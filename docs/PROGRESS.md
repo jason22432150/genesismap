@@ -441,3 +441,12 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 原生 TDD 及 actual loopback：模型嚴格 schema → native receipt → native actual contacts [7,6]（最後T24）→隔離合成世界保持真證據、調至期限前一 Tick 並設當下缺糧條件 → T102 實際抽象結算 [0,25]→[4,21]，守恆 4 且重新存讀不重複。不是實際戰場勝負、真模型推論，也未將合成期限快轉當作真實自然100 Tick完整遊玩。Native tests 包含有/無資格與 wrong expected target、拒絕偽造證據、無接觸、平手、劣化證據、容量/餘量/已解除需求、戰鬥停用、真離線與配置外部抑制，新舊存檔。普通文明戰鬥、交易及 T33/T32 回歸仍通過。
 - Godot 兩份隔離 native SQLite 合成 fixture 實際讀檔，手札/戰況中英文清楚顯示發起與對象、模型/離線來源、未結算0糧、真正轉向由對象→發起、金額4糧以及糧庫順序和 4:21；所有村落可用狀態不因另一村 pending 隱藏。實際 native/UI marker GENESIS_CIV_DISPUTE_UI_OK。既有三模型文明、三模型戰況、雙谷、危機 UI、學習 UI 全 rc0，主場景30成功標記 rc0，無 Script Error。
 - 最終 Mac Rust workspace 239 passed / 0 failed / 7 ignored，fmt、clippy -D warnings、native bridge build rc0。舊 exact schema regression RED 是新增已核准列舉後須更新預期，完整白名單仍逐項相等；lint 發現 scheduler payload 膨脹，改為有界 active Box（最多4 physical requests），測試全通過，JSON 不變。未重新打包、未推遠端／Origin／CI，未碰運行中遊戲、正式 binary、玩家存檔或真實模型。
+
+
+### P07-T35-R01 — 無固定冷卻的區域自然資源
+- 使用者採用無固定冷卻、區域生態隨機生成。種子初始資源與原資源每批份數不變；每 8×8 最多一可再生槽與一石材槽；採盡立即移除，空槽依種子、Tick、棲地、天氣與生態季節輪抽，單 Tick 最多 64 個空槽嘗試，石材新點僅山區且極低機率。未必馬上再生，不直接給村莊資源，不覆蓋手動資源或已占用地。
+- v19 原生存檔保存稀疏移位和空槽、舊 v1～v18 可讀；舊已啟用生態耗盡轉空槽、部分採集量／地形／居民記憶不變、原未啟用不自行啟用。真 v9 SQLite fixture 原 bytes 不改，v19 讀回精確世界一致。原生食物記憶實測僅在局部發現新位置，舊目標空了撤銷。
+- 雙谷適配機制 v3 使用獨立 `.learning-v3.sqlite`，實際測試舊 v1、v2 原 bytes 不變；不直接沿用舊生態的安全／效益評分。無真實模型請求。
+- TDD RED：舊採盡仍回傳恢復狀態；GREEN：立即消失、同區隨機新位置。初次 workspace 原自然營地驗收失敗（糧壓過大使原自主發展停止），調整原生概率而非放寬原測試，兩種自然營地原驗收均通過。新回歸涵蓋山區石材、反覆野生動物來源不超區域槽上限、重播、冷卻移轉、佔用與人工資源、氣候權重、Godot 真實 hash 與居民局部發現。Rust workspace 249 passed / 0 failed / 7 ignored；fmt、clippy -D warnings、native bridge build PASS。獨立唯讀審查 GO。
+- 本機分支 `feat/three-pane-observation`；未推送、未跑必要 Windows／Linux CI、未打包或替換正式遊戲 binary，未碰使用者實際存檔。
+- Godot 4.4.1 隔離最終驗收：主場景 30 個成功標記（含 `GENESIS_RENEWABLE_ECOLOGY_UI_OK`）、自然地形 `GENESIS_NATURAL_TERRAIN_UI_OK`，均 exit 0 且無 SCRIPT ERROR；新版實際 3D 採盡消失，SQLite 存讀仍空，另一格出現新樹。

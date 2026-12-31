@@ -269,3 +269,48 @@ fn thousand_residents_and_real_food_at_512_square_are_bounded_and_replay_exactly
         start.elapsed()
     );
 }
+
+#[test]
+fn v18_enabled_migration_and_v19_closed_schema_roundtrip() {
+    let world = Simulation::with_ecology(17, 96, 96).unwrap();
+    let mut old = world.snapshot();
+    old.version = 18;
+    old.ecology.random = None;
+    let (x, y, v) = natural_sources(&world)
+        .into_iter()
+        .find(|(_, _, v)| v.kind == EcologyKind::Fruit && v.available > 0)
+        .unwrap();
+    old.ecology.changes.push(genesis_core::EcologyChange {
+        x,
+        y,
+        remaining: 0,
+        exhausted_at: Some(0),
+    });
+    let legacy = serde_json::to_string(&old).unwrap();
+    let migrated = Simulation::restore(serde_json::from_str(&legacy).unwrap()).unwrap();
+    assert!(migrated.ecology_at(x, y).is_none());
+    let now = migrated.snapshot();
+    assert_eq!(
+        now.ecology.random.as_ref().unwrap(),
+        &vec![genesis_core::RandomSite {
+            x,
+            y,
+            kind: v.kind,
+            remaining: 0
+        }]
+    );
+    assert_eq!(
+        Simulation::restore(serde_json::from_str(&serde_json::to_string(&now).unwrap()).unwrap())
+            .unwrap()
+            .snapshot(),
+        now
+    );
+    let mut forged = now.clone();
+    forged.ecology.random = None;
+    assert!(serde_json::from_str::<Snapshot>(&serde_json::to_string(&forged).unwrap()).is_err());
+    assert!(Simulation::restore(forged).is_err());
+    let mut forged = now;
+    forged.version = 18;
+    assert!(serde_json::from_str::<Snapshot>(&serde_json::to_string(&forged).unwrap()).is_err());
+    assert!(Simulation::restore(forged).is_err());
+}

@@ -1,13 +1,15 @@
-//! Reusable, finite natural sources. All untouched habitat sites are lazily
-//! determined by the seed and coordinate. Only partly harvested sources and
-//! time-limited recoveries occupy per-world memory or appear in a save.
-use super::{mix, Resource, Terrain};
+//! Seeded initial natural resources and sparse regional random regeneration.
+//! Only changed or relocated slots are persisted; the old fixed cooldown
+//! reader exists for legacy save migration.
+use super::{mix, Resource, Terrain, Tile};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SITE_SIDE: u32 = 8;
 type Point = (u32, u32);
-// At most one renewable and one finite stone site per 8×8 square.
+type Slot = (u32, u32, bool);
+const MAX_SPAWN_ATTEMPTS: usize = 64;
+// At most one renewable and one stone slot per 8×8 square.
 pub const MAX_ECOLOGY_SITES: usize = 2 * (super::MAX_MAP_SIDE / SITE_SIDE).pow(2) as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,16 +107,40 @@ pub struct EcologyChange {
     pub exhausted_at: Option<u64>,
 }
 
+/// One relocated (or vacant) regional slot. A vacant slot remembers only the
+/// last coordinate, never a cooldown deadline. The slot index is derived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RandomSite {
+    pub x: u32,
+    pub y: u32,
+    pub kind: EcologyKind,
+    pub remaining: u16,
+}
+impl RandomSite {
+    fn slot(self) -> Slot {
+        slot(self.x, self.y, self.kind)
+    }
+    fn point(self) -> Point {
+        (self.x, self.y)
+    }
+}
+fn slot(x: u32, y: u32, kind: EcologyKind) -> Slot {
+    (x / SITE_SIDE, y / SITE_SIDE, kind == EcologyKind::Stone)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EcologySnapshot {
     pub enabled_since: Option<u64>,
     pub changes: Vec<EcologyChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random: Option<Vec<RandomSite>>,
 }
 
 impl EcologySnapshot {
     pub(crate) fn is_disabled(&self) -> bool {
-        self.enabled_since.is_none() && self.changes.is_empty()
+        self.enabled_since.is_none() && self.changes.is_empty() && self.random.is_none()
     }
 }
 
@@ -123,15 +149,28 @@ pub(super) struct Ecology {
     now: u64,
     enabled_since: Option<u64>,
     changed: BTreeMap<Point, EcologyChange>,
-    // Only actual exhausted sites enter the deadline queue. Initial growth is
-    // a pure coordinate/time function and never scans the map each tick.
+    // Legacy cooldown reader only. Initial growth is a pure coordinate/time
+    // function; current vacancies use the separate bounded lottery.
     due: BTreeSet<(u64, Point)>,
     occupied: BTreeSet<Point>,
+    random: bool,
+    relocated: BTreeMap<Slot, RandomSite>,
+    vacant: BTreeSet<Slot>,
 }
 
+fn region_pattern(seed: u64, rx: u32, ry: u32) -> u64 {
+    mix(seed ^ 0x3c19_ae87_4595_b6cb ^ ((u64::from(rx) << 32) | u64::from(ry)))
+}
+fn original_point(seed: u64, key: Slot) -> Point {
+    let pattern = region_pattern(seed, key.0, key.1);
+    let offset = if key.2 { 4 } else { 0 };
+    (
+        key.0 * SITE_SIDE + ((pattern as u32 & 7) ^ offset),
+        key.1 * SITE_SIDE + (((pattern as u32 >> 3) & 7) ^ offset),
+    )
+}
 fn site(seed: u64, x: u32, y: u32) -> Option<(EcologyKind, u64, bool)> {
-    let key = (u64::from(x / SITE_SIDE) << 32) | u64::from(y / SITE_SIDE);
-    let pattern = mix(seed ^ 0x3c19_ae87_4595_b6cb ^ key);
+    let pattern = region_pattern(seed, x / SITE_SIDE, y / SITE_SIDE);
     let (rx, ry) = (pattern as u32 & 7, pattern as u32 >> 3 & 7);
     if (x % SITE_SIDE, y % SITE_SIDE) == (rx ^ 4, ry ^ 4) {
         return Some((EcologyKind::Stone, 0, !(pattern >> 28).is_multiple_of(5)));
@@ -159,6 +198,7 @@ impl Ecology {
             return false;
         }
         self.enabled_since = Some(self.now);
+        self.random = true;
         true
     }
 
@@ -170,18 +210,142 @@ impl Ecology {
         self.occupied.insert((x, y));
     }
 
-    pub(super) fn advance(&mut self, now: u64) {
+    #[cfg(test)]
+    pub(super) fn use_legacy_for_fixture(&mut self) {
+        self.random = false;
+    }
+
+    /// Convert already-validated legacy exhausted records, not untouched or
+    /// partially harvested sources. Old finite authored deposits are separate.
+    pub(super) fn migrate_random(&mut self, seed: u64) {
+        if !self.enabled() || self.random {
+            return;
+        }
+        self.random = true;
+        let exhausted: Vec<_> = self
+            .changed
+            .values()
+            .filter(|c| c.remaining == 0)
+            .copied()
+            .collect();
+        for c in exhausted {
+            let kind = site(seed, c.x, c.y).expect("validated seeded point").0;
+            self.changed.remove(&(c.x, c.y));
+            self.mark_vacant(RandomSite {
+                x: c.x,
+                y: c.y,
+                kind,
+                remaining: 0,
+            });
+        }
+        self.due.clear();
+    }
+    fn mark_vacant(&mut self, source: RandomSite) {
+        self.vacant.insert(source.slot());
+        self.relocated.insert(source.slot(), source);
+    }
+    pub(super) fn advance(
+        &mut self,
+        now: u64,
+        seed: u64,
+        width: u32,
+        height: u32,
+        tile: impl Fn(u32, u32) -> Tile,
+    ) {
         debug_assert!(now >= self.now);
         self.now = now;
         while self.due.first().is_some_and(|(tick, _)| *tick <= now) {
             let (_, p) = self.due.pop_first().expect("queue prefix checked");
             self.changed.remove(&p);
         }
+        if !self.random || self.vacant.is_empty() {
+            return;
+        }
+        // Bounded work even on maximal maps. A seeded rotating start chooses
+        // at most 64 vacancies without scanning the map or all empty slots.
+        let start = mix(seed ^ now.wrapping_mul(0xd6e8_feb8_6659_fd93));
+        let begin = (
+            (start as u32) % width.div_ceil(SITE_SIDE),
+            ((start >> 32) as u32) % height.div_ceil(SITE_SIDE),
+            false,
+        );
+        let candidates: Vec<_> = self
+            .vacant
+            .range(begin..)
+            .chain(self.vacant.range(..begin))
+            .take(MAX_SPAWN_ATTEMPTS)
+            .copied()
+            .collect();
+        for key in candidates {
+            let old = self.relocated[&key];
+            let random =
+                mix(start ^ (u64::from(key.0) << 32) ^ (u64::from(key.1) << 1) ^ u64::from(key.2));
+            let x = key.0 * SITE_SIDE + (random as u32 & 7);
+            let y = key.1 * SITE_SIDE + ((random as u32 >> 3) & 7);
+            if x >= width || y >= height || (x, y) == old.point() || self.occupied.contains(&(x, y))
+            {
+                continue;
+            }
+            let other_key = (key.0, key.1, !key.2);
+            // Never reuse the other slot, including a hidden or vacant site.
+            if let Some(other) = self.relocated.get(&other_key) {
+                if other.point() == (x, y) {
+                    continue;
+                }
+            } else if site(seed, x, y).is_some_and(|(k, _, _)| slot(x, y, k) == other_key) {
+                continue;
+            }
+            let t = tile(x, y);
+            if t.deposit.is_some()
+                || !old.kind.suitable(t.terrain)
+                || (key.2 && t.terrain != Terrain::Mountain)
+            {
+                continue;
+            }
+            if (random >> 32) % 512 >= spawn_weight(seed, now, x, y, old.kind, t) {
+                continue;
+            }
+            self.relocated.insert(
+                key,
+                RandomSite {
+                    x,
+                    y,
+                    remaining: old.kind.capacity(),
+                    ..old
+                },
+            );
+            self.vacant.remove(&key);
+        }
     }
 
     pub(super) fn read(&self, seed: u64, x: u32, y: u32, terrain: Terrain) -> Option<EcologyView> {
         let since = self.enabled_since?;
+        if self.occupied.contains(&(x, y)) {
+            return None;
+        }
+        if self.random {
+            for stone in [false, true] {
+                if let Some(source) = self
+                    .relocated
+                    .get(&(x / SITE_SIDE, y / SITE_SIDE, stone))
+                    .filter(|r| r.point() == (x, y))
+                {
+                    return (source.remaining > 0 && source.kind.suitable(terrain)).then_some(
+                        EcologyView {
+                            kind: source.kind,
+                            stage: EcologyStage::Available,
+                            available: source.remaining,
+                            capacity: source.kind.capacity(),
+                            ticks_until_change: 0,
+                        },
+                    );
+                }
+            }
+        }
         let (kind, first_growth, common_land) = site(seed, x, y)?;
+        if self.random && self.relocated.contains_key(&slot(x, y, kind)) {
+            return None;
+        }
         if !kind.suitable(terrain)
             || !(common_land || terrain == Terrain::Mountain)
             || self.occupied.contains(&(x, y))
@@ -228,6 +392,24 @@ impl Ecology {
             return 0;
         }
         let remaining = view.available - taken;
+        if self.random {
+            let key = slot(x, y, view.kind);
+            if remaining == 0 || self.relocated.contains_key(&key) {
+                let source = RandomSite {
+                    x,
+                    y,
+                    kind: view.kind,
+                    remaining,
+                };
+                self.changed.remove(&(x, y));
+                if remaining == 0 {
+                    self.mark_vacant(source);
+                } else {
+                    self.relocated.insert(key, source);
+                }
+                return taken;
+            }
+        }
         let exhausted_at = (remaining == 0 && view.kind != EcologyKind::Stone).then_some(self.now);
         if exhausted_at.is_some() {
             if let Some(when) = self.now.checked_add(view.kind.cycle_ticks()) {
@@ -250,6 +432,9 @@ impl Ecology {
         EcologySnapshot {
             enabled_since: self.enabled_since,
             changes: self.changed.values().copied().collect(),
+            random: self
+                .random
+                .then(|| self.relocated.values().copied().collect()),
         }
     }
 
@@ -260,11 +445,16 @@ impl Ecology {
         height: u32,
         now: u64,
     ) -> Result<Self, &'static str> {
-        if snapshot.changes.len() > MAX_ECOLOGY_SITES {
+        if snapshot
+            .changes
+            .len()
+            .saturating_add(snapshot.random.as_ref().map_or(0, Vec::len))
+            > MAX_ECOLOGY_SITES
+        {
             return Err("ecology exceeds natural site limit");
         }
         let Some(since) = snapshot.enabled_since else {
-            if !snapshot.changes.is_empty() {
+            if !snapshot.changes.is_empty() || snapshot.random.is_some() {
                 return Err("disabled ecology contains harvested sources");
             }
             return Ok(Self {
@@ -278,6 +468,7 @@ impl Ecology {
         let mut ecology = Self {
             now,
             enabled_since: Some(since),
+            random: snapshot.random.is_some(),
             ..Self::default()
         };
         let mut previous = None;
@@ -288,6 +479,9 @@ impl Ecology {
             };
             if change.x >= width || change.y >= height || previous.is_some_and(|p0| p0 >= p) {
                 return Err("ecology changes are outside map or not in canonical order");
+            }
+            if ecology.random && change.remaining == 0 {
+                return Err("random ecology cannot contain legacy exhaustion timers");
             }
             match change.exhausted_at {
                 Some(tick)
@@ -308,6 +502,152 @@ impl Ecology {
             ecology.changed.insert(p, change);
             previous = Some(p);
         }
+        if let Some(records) = snapshot.random {
+            let initial_slots: BTreeSet<_> = ecology
+                .changed
+                .keys()
+                .filter_map(|&(x, y)| site(seed, x, y).map(|(k, _, _)| slot(x, y, k)))
+                .collect();
+            let mut last = None;
+            let mut points = BTreeSet::new();
+            for r in records {
+                let key = r.slot();
+                if r.x >= width
+                    || r.y >= height
+                    || r.remaining > r.kind.capacity()
+                    || last.is_some_and(|old| old >= key)
+                    || !points.insert(r.point())
+                {
+                    return Err("invalid random ecology slot");
+                }
+                if initial_slots.contains(&key) {
+                    return Err("random ecology overlaps initial harvested slot");
+                }
+                let original = original_point(seed, key);
+                if original.0 >= width
+                    || original.1 >= height
+                    || !site(seed, original.0, original.1).is_some_and(|(k, first_growth, _)| {
+                        k == r.kind && now - since >= first_growth
+                    })
+                {
+                    return Err("random ecology kind differs from seeded slot");
+                }
+                if r.remaining == 0 {
+                    ecology.vacant.insert(key);
+                }
+                ecology.relocated.insert(key, r);
+                last = Some(key);
+            }
+            for (&key, r) in &ecology.relocated {
+                let other = (key.0, key.1, !key.2);
+                if !ecology.relocated.contains_key(&other)
+                    && site(seed, r.x, r.y).is_some_and(|(k, _, _)| slot(r.x, r.y, k) == other)
+                {
+                    return Err("random ecology overlaps other seeded slot");
+                }
+            }
+        }
         Ok(ecology)
+    }
+}
+
+/// Same 32-bit DJB2/mixer and region/time bucket as the Godot atmosphere.
+fn weather_bucket(seed: u64, tick: u64, x: u32, y: u32) -> u32 {
+    let epoch = (tick / 240).saturating_sub(u64::from(tick % 240 < 12));
+    let key = format!("{}:{}:{}:{}", seed, epoch, x / 32, y / 32);
+    let mut v = key.bytes().fold(5381u32, |h, c| {
+        h.wrapping_mul(33).wrapping_add(u32::from(c))
+    });
+    v = (v ^ (v >> 16)).wrapping_mul(0x45d9f3b);
+    v = (v ^ (v >> 16)).wrapping_mul(0x45d9f3b);
+    (v ^ (v >> 16)) % 100
+}
+fn spawn_weight(seed: u64, tick: u64, x: u32, y: u32, kind: EcologyKind, t: Tile) -> u64 {
+    if kind == EcologyKind::Stone {
+        return 1;
+    }
+    let bucket = weather_bucket(seed, tick, x, y);
+    let snow_climate = t.terrain == Terrain::Snow || t.elevation >= 24;
+    let snow = snow_climate && (44..80).contains(&bucket);
+    let wet = if snow_climate {
+        (80..91).contains(&bucket)
+    } else if t.terrain == Terrain::Desert {
+        (86..94).contains(&bucket)
+    } else if matches!(t.terrain, Terrain::Forest | Terrain::River) {
+        (48..85).contains(&bucket)
+    } else {
+        (61..90).contains(&bucket)
+    };
+    let base = match kind {
+        EcologyKind::Tree => 8,
+        EcologyKind::Fruit => 32,
+        EcologyKind::Wildlife => 24,
+        EcologyKind::Stone => unreachable!(),
+    };
+    // Four eight-day seasons; winter and snow suppress, rain favors vegetation.
+    let season = (tick / 1200 / 8) % 4;
+    let season_weight = match (kind, season) {
+        (EcologyKind::Fruit, 0 | 1) => 3,
+        (_, 3) => 1,
+        _ => 2,
+    };
+    let climate_weight = if snow {
+        1
+    } else if wet && kind != EcologyKind::Wildlife {
+        3
+    } else {
+        2
+    };
+    let habitat_weight = if t.terrain == Terrain::Forest && kind == EcologyKind::Tree {
+        2
+    } else {
+        1
+    };
+    (base * season_weight * climate_weight * habitat_weight / 4).max(1)
+}
+
+#[cfg(test)]
+mod climate_tests {
+    use super::*;
+    #[test]
+    fn climate_and_season_weights_have_real_effects() {
+        let grass = Tile {
+            terrain: Terrain::Grassland,
+            elevation: 0,
+            deposit: None,
+        };
+        let forest = Tile {
+            terrain: Terrain::Forest,
+            ..grass
+        };
+        let clear_seed = (0..200).find(|s| weather_bucket(*s, 0, 0, 0) < 24).unwrap();
+        let wet_seed = (0..200)
+            .find(|s| (61..73).contains(&weather_bucket(*s, 0, 0, 0)))
+            .unwrap();
+        assert!(
+            spawn_weight(clear_seed, 0, 0, 0, EcologyKind::Tree, forest)
+                > spawn_weight(clear_seed, 0, 0, 0, EcologyKind::Tree, grass)
+        );
+        assert!(
+            spawn_weight(wet_seed, 0, 0, 0, EcologyKind::Fruit, grass)
+                > spawn_weight(clear_seed, 0, 0, 0, EcologyKind::Fruit, grass)
+        );
+        let winter = 3 * 8 * 1200;
+        let clear_winter = (0..200)
+            .find(|s| weather_bucket(*s, winter, 0, 0) < 24)
+            .unwrap();
+        assert!(
+            spawn_weight(clear_winter, winter, 0, 0, EcologyKind::Fruit, grass)
+                < spawn_weight(clear_seed, 0, 0, 0, EcologyKind::Fruit, grass)
+        );
+    }
+
+    #[test]
+    fn weather_matches_godot_4_4_1_measured_hash_and_transition() {
+        // Actual Godot String.hash values: 3370157323, 215284015, 4040070558.
+        assert_eq!(weather_bucket(17, 0, 0, 0), 68);
+        assert_eq!(weather_bucket(42, 252, 96, 64), 15);
+        assert_eq!(weather_bucket(u64::MAX, 28 * 240 + 12, 127 * 32, 0), 87);
+        assert_eq!(weather_bucket(17, 240, 0, 0), 68);
     }
 }

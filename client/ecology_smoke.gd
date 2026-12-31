@@ -1,5 +1,5 @@
 extends RefCounted
-## Actual main scene: deterministic new-world ecology, use -> stump -> sapling,
+## Actual main scene: deterministic new-world ecology, harvest -> vacancy -> relocated source,
 ## real built housing and strictly virtual equipment in finite native inventory.
 const UI = preload("res://editor_smoke.gd")
 const View = preload("res://ecology_view.gd")
@@ -17,7 +17,7 @@ static func exercise(app: Control) -> String:
 		return "new-world UI did not create enabled native ecology"
 	var sources := _sources(world)
 	if not sources.has(View.Kind.FRUIT) or not sources.has(View.Kind.WILDLIFE) or not sources.has(View.Kind.STONE):
-		return "seeded ecology did not provide fruit, wildlife and finite stone"
+		return "seeded ecology did not provide fruit, wildlife and stone"
 	var tree: Vector2i = sources.get(View.Kind.TREE, Vector2i(-1, -1))
 	var home := _home(world, tree)
 	if home.x < 0:
@@ -40,27 +40,37 @@ static func exercise(app: Control) -> String:
 	if not world.queue_tribe_harvest(tribe, tree.x, tree.y, 1, 12) or not world.queue_tribe_harvest(tribe, tree.x, tree.y, 1, 12) or world.advance_ticks(1) != 1:
 		return "native tree could not be harvested into real wood stock"
 	app._focus_detail(tree)
-	var stump: PackedInt32Array = world.tile_ecology(tree.x, tree.y)
-	if stump.size() != View.STRIDE or stump[1] != View.Phase.RECOVERING or stump[2] != 0 or layer.source_state(tree).get("kind") != "stump":
-		return "yield did not exhaust into a visible recovering stump: %s" % [stump]
+	if not world.tile_ecology(tree.x, tree.y).is_empty() or not layer.source_state(tree).is_empty():
+		return "exhausted tree must disappear without a cooldown mesh or readout"
 	if int(app.ui_snapshot.tribes[0].economy.stock.wood) != 24:
 		return "wood gathering did not transfer exactly 24 finite portions"
 	await UI._button(app, "Save")
 	await UI._button(app, "Load")
-	if world.tile_ecology(tree.x, tree.y) != stump:
-		return "actual save/reopen lost the tree's exact remaining cooldown"
-	if not _advance(world, stump[4]):
-		return "cannot advance to real sapling phase"
-	app._focus_detail(tree)
-	var growing: PackedInt32Array = world.tile_ecology(tree.x, tree.y)
-	if growing.size() != View.STRIDE or growing[1] != View.Phase.GROWING or growing[2] != 0 or layer.source_state(tree).get("kind") != "sapling":
-		return "stump did not become an actual sapling with no yield"
-	if not _advance(world, growing[4]):
-		return "cannot advance to mature tree"
-	app._focus_detail(tree)
-	var mature: PackedInt32Array = world.tile_ecology(tree.x, tree.y)
-	if mature.size() != View.STRIDE or mature[1] != View.Phase.AVAILABLE or mature[2] <= 0 or mature[2] > mature[3] or layer.source_state(tree).get("kind") != "tree":
-		return "nature did not regain a bounded mature tree: %s" % [mature]
+	if not world.tile_ecology(tree.x, tree.y).is_empty():
+		return "actual save/reopen restored an exhausted tree"
+	var moved := Vector2i(-1, -1)
+	@warning_ignore("integer_division")
+	var region := tree / 8 * 8
+	for _i in 500:
+		if world.advance_ticks(4) != 4:
+			return "could not advance the ecology lottery"
+		for y in range(region.y, mini(region.y + 8, world.map_size().y)):
+			for x in range(region.x, mini(region.x + 8, world.map_size().x)):
+				if Vector2i(x,y) == tree:
+					continue
+				var data: PackedInt32Array = world.tile_ecology(x,y)
+				if data.size() == View.STRIDE and data[0] == View.Kind.TREE and data[1] == View.Phase.AVAILABLE and data[2] > 0 and data[4] == 0:
+					moved = Vector2i(x,y)
+					break
+			if moved.x >= 0:
+				break
+		if moved.x >= 0:
+			break
+	if moved.x < 0:
+		return "seeded natural lottery failed to find a new suitable tree location"
+	app._focus_detail(moved)
+	if layer.source_state(moved).get("kind") != "tree" or not layer.source_state(tree).is_empty():
+		return "native relocation was not reflected in actual 3D objects"
 
 	var failure := await _autonomy(app)
 	await UI._mode(app, 0)

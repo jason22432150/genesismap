@@ -476,6 +476,55 @@ mod tests {
     use crate::{EditArea, EditOperation, MapEdit, Rect, Terrain};
 
     #[test]
+    fn relocated_food_is_discovered_locally_not_injected_into_memory() {
+        let mut map = Map::new(17, 64, 64);
+        map.edit(MapEdit {
+            area: EditArea::Rectangle(Rect {
+                x0: 0,
+                y0: 0,
+                x1: 63,
+                y1: 63,
+            }),
+            operation: EditOperation::SetTerrain(Terrain::Grassland),
+        })
+        .unwrap();
+        map.enable_ecology();
+        let old = (0..64)
+            .flat_map(|y| (0..64).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                map.ecology_at(x, y)
+                    .is_some_and(|v| v.kind == crate::EcologyKind::Fruit && v.available > 0)
+            })
+            .unwrap();
+        let mut knowledge = FoodKnowledge::default();
+        knowledge.adopt_legacy_route(old, 0);
+        assert!(map.take_food(old.0, old.1, u16::MAX) > 0);
+        assert!(!knowledge.target_still_known(&map, old, 0));
+        let mut spawned = None;
+        for tick in 1..=4000 {
+            map.advance_ecology(tick);
+            let record = map.ecology_snapshot().random.unwrap()[0];
+            if record.remaining > 0 {
+                spawned = Some(((record.x, record.y), tick));
+                break;
+            }
+        }
+        let (new, tick) = spawned.expect("regional food returns");
+        assert_ne!(old, new);
+        assert!(!knowledge.observed.iter().any(|o| o.point == new));
+        let neighbor = neighbors(new)
+            .into_iter()
+            .flatten()
+            .find(|&(x, y)| map.passable(x, y))
+            .unwrap();
+        knowledge.survey_step(&map, neighbor, tick);
+        assert!(knowledge
+            .observed
+            .iter()
+            .any(|o| o.point == new && o.available));
+    }
+
+    #[test]
     fn remembered_food_is_not_checked_through_an_obstacle() {
         let mut map = Map::new(42, 8, 5);
         map.edit(MapEdit {
