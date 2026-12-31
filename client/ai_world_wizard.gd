@@ -189,8 +189,8 @@ func setup(owner: Control) -> void:
 		controls.add_child(b)
 	finish.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	next.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	Shell.style_button(finish, "selected")
-	Shell.style_button(next, "selected")
+	Shell.style_button(finish, "primary")
+	Shell.style_button(next, "primary")
 	resized.connect(_resize)
 	_resize()
 	hide()
@@ -308,7 +308,10 @@ func _refresh_map_draft() -> void:
 	map_custom.visible = not original
 	var base := _base_size()
 	map_note.text = _tr("原始示範：%d × %d，種子 %d。保留固定種族、人口和故事背景。", "Original demo: %d × %d, seed %d. Fixed races, populations and story.") % [base.x, base.y, _original_seed()] if original else _tr("每次開啟嚮導預填隨機種子。相同地圖設定和種子可重現世界。", "A fresh seed is generated when opening the wizard. Identical settings and seed reproduce the world.")
-	seed_feedback.text = "" if original or _seed_valid() else _tr("請輸入 0–9223372036854775807 的整數，不可有前導零。", "Use an integer 0–9223372036854775807, without leading zeroes.")
+	var bad_seed:=not original and not _seed_valid()
+	Shell.style_field_error(map_seed,bad_seed)
+	Shell.feedback_color(seed_feedback,"error" if bad_seed else "neutral")
+	seed_feedback.text = "" if not bad_seed else _tr("請輸入 0–9223372036854775807 的整數，不可有前導零。", "Use an integer 0–9223372036854775807, without leading zeroes.")
 	if step == MAP_STEP and is_instance_valid(next): next.disabled = not _valid_map()
 	if is_instance_valid(village_note): _refresh_villages()
 
@@ -411,6 +414,7 @@ func _build_connections() -> void:
 	catalog.item_selected.connect(func(i: int):
 		if i >= 0 and i < catalog.item_count:
 			model.text = catalog.get_item_text(i)
+			Shell.style_field_error(model,false)
 			_reset_unlimited()
 			_refresh_unlimited())
 	model = _field(page, _tr("模型名稱（可手填）", "Model name (manual fallback)"), 160)
@@ -424,10 +428,12 @@ func _build_connections() -> void:
 		_reset_unlimited()
 		_refresh_unlimited())
 	model.text_changed.connect(func(_text: String):
+		Shell.style_field_error(model,false)
 		_reset_unlimited()
 		_refresh_unlimited())
 	save_button = app._button(_tr("儲存此連線（本次工作階段）", "Save connection for this session"), _save)
 	save_button.name = "WizardSaveProfile"
+	Shell.style_button(save_button,"primary")
 	page.add_child(save_button)
 	page.add_child(app._button(_tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save(true), "WizardRememberProfile"))
 	_hint(page, _tr("記住後重開仍可選；不限次數須每次確認。", "Remembered connections return after restart; unlimited attempts require fresh consent."))
@@ -459,6 +465,9 @@ func _clear_key() -> void:
 		key.text = ""
 
 func _changed() -> void:
+	for field: LineEdit in [alias,address,model,key]:
+		if is_instance_valid(field): Shell.style_field_error(field,false)
+	if is_instance_valid(feedback): Shell.feedback_color(feedback)
 	_reset_unlimited()
 	_draft_rev += 1
 	_tested_models.clear()
@@ -573,13 +582,18 @@ func _probe() -> void:
 	if not _allowed() or _busy: return
 	var endpoint: String = app.world.wizard_chat_endpoint(address.text)
 	if endpoint.is_empty():
+		Shell.style_field_error(address,true)
+		Shell.feedback_color(feedback,"error")
 		feedback.text = _probe_error("invalid_profile")
 		return
 	if requires_key.button_pressed and key.text.is_empty():
+		Shell.style_field_error(key,true)
+		Shell.feedback_color(feedback,"error")
 		feedback.text = _probe_error("credential_missing")
 		return
 	var error: String = app.world.begin_ai_model_probe(alias.text.strip_edges(), endpoint, requires_key.button_pressed, tailnet.button_pressed, key.text if requires_key.button_pressed else "")
 	if not error.is_empty():
+		Shell.feedback_color(feedback,"error")
 		feedback.text = _probe_error(error)
 		return
 	_busy = true
@@ -587,6 +601,7 @@ func _probe() -> void:
 	_probe_world = app.world
 	catalog.clear()
 	_tested_models.clear()
+	Shell.feedback_color(feedback,"warning")
 	feedback.text = _tr("正在讀取模型清單…不會傳送推論或遊戲資料。", "Reading catalog… no inference or game data sent.")
 	probe_button.disabled = true
 
@@ -617,10 +632,13 @@ func _process(_delta: float) -> void:
 		if not _tested_models.is_empty():
 			catalog.select(0)
 			model.text = str(_tested_models[0])
+			Shell.style_field_error(model,false)
 			_reset_unlimited()
 			_refresh_unlimited()
+		Shell.feedback_color(feedback,"success")
 		feedback.text = _tr("API／清單測試成功：%d 個模型。尚未送出推論或驗證遊戲決策。", "API/catalog tested: %d models. Inference and decisions are not tested.") % _tested_models.size()
 	else:
+		Shell.feedback_color(feedback,"error")
 		feedback.text = _probe_error(str(data.get("error", "")), int(data.get("status", 0)))
 
 func _save(remember := false) -> void:
@@ -629,10 +647,15 @@ func _save(remember := false) -> void:
 	var endpoint: String = app.world.wizard_chat_endpoint(address.text)
 	var model_name := model.text.strip_edges()
 	if endpoint.is_empty() or model_name.is_empty() or id.is_empty():
+		Shell.style_field_error(address,endpoint.is_empty())
+		Shell.style_field_error(model,model_name.is_empty())
+		Shell.style_field_error(alias,id.is_empty())
+		Shell.feedback_color(feedback,"error")
 		feedback.text = _tr("請先填妥名稱、位址與模型。", "Enter alias, service address and model first.")
 		return
 	var remembered := {"id":id, "endpoint":endpoint, "model":model_name, "tailnet":tailnet.button_pressed, "llama":llama.button_pressed}
 	if remember and (requires_key.button_pressed or not LocalAIPreset.valid_remembered(remembered)):
+		Shell.feedback_color(feedback,"error")
 		feedback.text = _tr("只能記住格式有效的本機或 Tailscale 無金鑰連線。", "Only valid keyless loopback or Tailscale connections can be remembered.")
 		return
 	var existing: Array = app._read_ai_status().get("profiles", [])
@@ -640,18 +663,22 @@ func _save(remember := false) -> void:
 	if not retry_key:
 		for profile: Dictionary in existing:
 			if str(profile.id) == id:
+				Shell.feedback_color(feedback,"error")
 				feedback.text = _tr("名稱已存在，請直接指派既有連線或改用新名稱；不覆寫進階設定。", "Alias already exists. Assign the existing connection or use a new alias; no advanced profiles are overwritten.")
 				return
 		if requires_key.button_pressed and key.text.is_empty():
+			Shell.feedback_color(feedback,"error")
 			feedback.text = _tr("需要 API Key 時請輸入金鑰；已存在的金鑰請從進階設定管理。", "Enter the required API key. Existing credentials can be managed in advanced settings.")
 			return
 		var unlimited := unlimited_local.button_pressed
 		if unlimited and (_unlimited_identity != _unlimited_signature() or not BudgetDisplay.eligible(app.world.wizard_chat_endpoint(address.text), requires_key.button_pressed, tailnet.button_pressed and app.world.ai_tailscale_http_supported(), llama.button_pressed)):
 			_reset_unlimited()
+			Shell.feedback_color(feedback,"warning")
 			feedback.text = BudgetDisplay.consent(app)
 			return
 		var error: String = app.world.set_ai_profile_with_budget_mode(id, endpoint, model_name, requires_key.button_pressed, tailnet.button_pressed, llama.button_pressed, true) if unlimited else app.world.set_ai_profile_with_options(id, endpoint, model_name, requires_key.button_pressed, tailnet.button_pressed, llama.button_pressed)
 		if not error.is_empty():
+			Shell.feedback_color(feedback,"error")
 			feedback.text = _probe_error(error)
 			return
 		_created_id = id
@@ -664,6 +691,7 @@ func _save(remember := false) -> void:
 		var error: String = app.world.set_ai_key(id, secret)
 		secret = ""
 		if not error.is_empty():
+			Shell.feedback_color(feedback,"warning")
 			feedback.text = _tr("連線已設定但金鑰未儲存；請重試或至進階 AI 設定完成。", "Profile configured but key not stored. Retry or complete via advanced AI settings.")
 			return
 		_key_needed = false
@@ -674,12 +702,15 @@ func _save(remember := false) -> void:
 	if preset.get("status") == "loaded" and id == preset.profile and address.text.strip_edges() == preset.base and model_name == preset.model and not requires_key.button_pressed and not tailnet.button_pressed:
 		_preset_roles_id = id
 	var tested := model_name in _tested_models
+	Shell.feedback_color(feedback,"success")
 	feedback.text = _tr("連線已設定；%s；尚未送出推論。", "Connection configured; %s; no inference sent.") % (_tr("API／模型清單已測試", "API/catalog tested") if tested else _tr("API 未測試", "API not tested"))
 	if unlimited_local.button_pressed:
 		feedback.text += " · " + BudgetDisplay.unlimited_label(app)
 		_reset_unlimited()
 	if remember:
-		feedback.text += " · " + (_tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if app.remember_ai_profile(remembered) else _tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
+		var remembered_ok: bool=app.remember_ai_profile(remembered)
+		feedback.text += " · " + (_tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if remembered_ok else _tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
+		if not remembered_ok: Shell.feedback_color(feedback,"warning")
 
 func _role_names() -> Array[String]:
 	if scenario == 0:

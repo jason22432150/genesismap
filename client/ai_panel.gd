@@ -1,6 +1,7 @@
 extends VBoxContainer
 ## Model connections are optional. Only Rust talks to a configured provider.
 ## This panel does not read back credentials or display provider response text.
+const Shell = preload("res://hud_shell.gd")
 const BudgetDisplay = preload("res://ai_budget_display.gd")
 const LocalAIPreset = preload("res://local_ai_preset.gd")
 const MAX_REPORTS := 8
@@ -436,9 +437,14 @@ func _row() -> HBoxContainer:
 	return result
 
 func _field(id: String, label: String, limit: int) -> LineEdit:
+	var caption: Label=app._label(label,14,Shell.SOFT)
+	caption.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	settings_box.add_child(caption)
 	var result := LineEdit.new()
 	result.name = id
-	result.placeholder_text = label
+	result.tooltip_text=label
+	result.placeholder_text={"AIProfileID":"local-model","AIEndpoint":"http://127.0.0.1:8080/v1/chat/completions","AIModel":"model-name"}.get(id,"")
+	result.custom_minimum_size.y=Shell.CONTROL_HEIGHT
 	result.max_length = limit
 	result.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	settings_box.add_child(result)
@@ -457,6 +463,7 @@ func _show_config(show_settings: bool) -> void:
 			profile_status.text = ""
 		if profile_feedback != null:
 			profile_feedback.text = ""
+			Shell.feedback_color(profile_feedback)
 	_refresh_tailnet_controls()
 	llama_cpp_compatibility.disabled = not _is_god()
 	_refresh_unlimited()
@@ -624,6 +631,7 @@ func _profile_draft_changed(_text: String) -> void:
 	_reset_llama_cpp_draft()
 	_clear_credential()
 	profile_feedback.text = ""
+	Shell.feedback_color(profile_feedback)
 	_refresh_tailnet_controls()
 
 func _tailnet_available() -> bool:
@@ -697,16 +705,18 @@ func _llama_cpp_error(code: String) -> String:
 			return app._tr("模型用完輸出額度，未完成指令。", "The model hit its output limit before finishing the instruction.")
 	return ""
 
-func _profile_note(value: String) -> void:
+func _profile_note(value: String, tone := "neutral") -> void:
 	profile_feedback.text = value
 	feedback.text = value
+	Shell.feedback_color(profile_feedback,tone)
+	Shell.feedback_color(feedback,tone)
 
 func _forget_profile() -> void:
 	if not _is_god(): return
 	if app.forget_ai_profile(profile_id.text.strip_edges()):
-		_profile_note(app._tr("已忘記此 ID；目前工作階段的連線不變。", "Forgot this ID; the current session connection remains unchanged."))
+		_profile_note(app._tr("已忘記此 ID；目前工作階段的連線不變。", "Forgot this ID; the current session connection remains unchanged."),"success")
 	else:
-		_profile_note(app._tr("未能忘記連線，請確認連線 ID 或設定檔狀態。", "Could not forget the connection; check the ID or preference file."))
+		_profile_note(app._tr("未能忘記連線，請確認連線 ID 或設定檔狀態。", "Could not forget the connection; check the ID or preference file."),"error")
 
 func _save_profile(remember := false) -> void:
 	if not _is_god():
@@ -716,23 +726,23 @@ func _save_profile(remember := false) -> void:
 	var llama := llama_cpp_compatibility.button_pressed
 	var remembered := {"id":fields[0], "endpoint":fields[1], "model":fields[2], "tailnet":tailnet, "llama":llama}
 	if remember and (requires_key.button_pressed or not LocalAIPreset.valid_remembered(remembered)):
-		_profile_note(app._tr("只能記住格式有效的本機或 Tailscale 無金鑰連線。", "Only valid keyless loopback or Tailscale connections can be remembered."))
+		_profile_note(app._tr("只能記住格式有效的本機或 Tailscale 無金鑰連線。", "Only valid keyless loopback or Tailscale connections can be remembered."),"error")
 		return
 	if tailnet and fields != _tailnet_draft_identity:
 		_reset_tailnet_draft()
 		_reset_llama_cpp_draft()
 		_refresh_tailnet_controls()
-		_profile_note(_tailnet_error("tailnet_opt_in_required"))
+		_profile_note(_tailnet_error("tailnet_opt_in_required"),"warning")
 		return
 	if llama and fields != _llama_cpp_draft_identity:
 		_reset_llama_cpp_draft()
 		_profile_note(app._tr("連線資料已更改；如需相容模式，請重新勾選。",
-			"The profile changed. Select compatibility mode again if needed."))
+			"The profile changed. Select compatibility mode again if needed."),"warning")
 		return
 	var unlimited := unlimited_local.button_pressed
 	if unlimited and (_unlimited_signature() != _unlimited_identity or not BudgetDisplay.eligible(fields[1], requires_key.button_pressed, tailnet and _tailnet_available(), llama)):
 		_reset_unlimited()
-		_profile_note(BudgetDisplay.consent(app))
+		_profile_note(BudgetDisplay.consent(app),"warning")
 		return
 	var error: String
 	if unlimited:
@@ -744,6 +754,7 @@ func _save_profile(remember := false) -> void:
 		error = app.world.set_ai_profile_with_transport(fields[0], fields[1], fields[2],
 			requires_key.button_pressed, tailnet)
 	var translated := _tailnet_error(error)
+	var tone:="success" if error.is_empty() else "error"
 	if error.is_empty():
 		if tailnet:
 			_clear_credential()
@@ -765,43 +776,46 @@ func _save_profile(remember := false) -> void:
 			translated += " · " + BudgetDisplay.unlimited_label(app)
 			_reset_unlimited()
 		if remember:
-			translated += " · " + (app._tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if app.remember_ai_profile(remembered) else app._tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
+			var remembered_ok: bool=app.remember_ai_profile(remembered)
+			translated += " · " + (app._tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if remembered_ok else app._tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
+			if not remembered_ok: tone="warning"
 	elif translated.is_empty() and unlimited:
 		translated = BudgetDisplay.consent(app)
 	elif translated.is_empty():
 		translated = app._tr("Tailscale HTTP 需要字面 IPv4 和完整 /v1/chat/completions 路徑，不能附金鑰。也請檢查連線 ID、模型及數量。",
 			"Tailscale HTTP requires a literal IPv4 address and the full /v1/chat/completions path, with no key. Check the profile ID, model and limit too.") if tailnet else app._tr("無法儲存：請檢查連線 ID、端點、模型與連線數量。", "Could not save. Check the profile ID, URL, model and profile limit.")
-	_profile_note(translated)
+	_profile_note(translated,tone)
 	refresh()
 	app._refresh_ai_profile_choices(app._read_ai_status())
 
 func _store_key() -> void:
 	if _blocks_key():
 		_clear_credential()
-		_profile_note(_tailnet_error("tailnet_keys_forbidden"))
+		_profile_note(_tailnet_error("tailnet_keys_forbidden"),"error")
 		return
 	var entered := credential.text
 	_clear_credential()
 	if not _is_god() or entered.is_empty():
 		return
 	var error: String = app.world.set_ai_key(profile_id.text.strip_edges(), entered)
-	_profile_note(app._tr("金鑰已存入系統憑證。", "Key stored in the system keychain.") if error.is_empty() else app._tr("未儲存金鑰：請先建立連線，並確認系統憑證服務可用。", "Key not stored. Create the profile first and verify the system keychain is available."))
+	_profile_note(app._tr("金鑰已存入系統憑證。", "Key stored in the system keychain.") if error.is_empty() else app._tr("未儲存金鑰：請先建立連線，並確認系統憑證服務可用。", "Key not stored. Create the profile first and verify the system keychain is available."),"success" if error.is_empty() else "error")
 
 func _remove_key() -> void:
 	_clear_credential()
 	if not _is_god():
 		return
 	if _blocks_key():
-		_profile_note(_tailnet_error("tailnet_keys_forbidden"))
+		_profile_note(_tailnet_error("tailnet_keys_forbidden"),"error")
 		return
 	var error: String = app.world.remove_ai_key(profile_id.text.strip_edges())
-	_profile_note(app._tr("已移除系統憑證中的金鑰。", "Key removed from the system keychain.") if error.is_empty() else app._tr("未移除金鑰：請確認連線 ID 與系統憑證服務。", "Key not removed. Check the profile ID and system keychain."))
+	_profile_note(app._tr("已移除系統憑證中的金鑰。", "Key removed from the system keychain.") if error.is_empty() else app._tr("未移除金鑰：請確認連線 ID 與系統憑證服務。", "Key not removed. Check the profile ID and system keychain."),"success" if error.is_empty() else "error")
 
 func _assign() -> void:
 	if not _is_god() or _actor_id() == 0:
 		return
 	var error: String = app.world.configure_ai_agent_fallback(actor_type.selected, _actor_id(), _profile(),
 		int(period.value), int(budget.value), pause_on_failure.button_pressed)
+	Shell.feedback_color(feedback,"success" if error.is_empty() else "error")
 	feedback.text = app._tr("已儲存代理配置。", "Agent assignment saved.") if error.is_empty() else app._tr("未套用：請檢查對象、連線與請求限制。", "Not assigned. Check the agent, profile and request limits.")
 	refresh()
 
@@ -809,6 +823,7 @@ func _trigger() -> void:
 	if not _is_god() or _actor_id() == 0:
 		return
 	var error: String = app.world.trigger_ai_agent(actor_type.selected, _actor_id())
+	Shell.feedback_color(feedback,"warning" if error.is_empty() else "error")
 	feedback.text = app._tr("已要求決策；實際結果將由核心驗證。", "Decision requested; the core will validate the result.") if error.is_empty() else app._tr("未觸發：請先配置代理，並檢查限制或既有要求。", "Not triggered. Assign the agent first, then check the limit or pending request.")
 	refresh()
 

@@ -30,11 +30,7 @@ var retry: Button
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
-	var backdrop := StyleBoxFlat.new()
-	backdrop.bg_color = Color("#162e29")
-	backdrop.border_color = Color("#5caa8c")
-	backdrop.set_border_width_all(1)
-	backdrop.set_corner_radius_all(8)
+	var backdrop := HudShell.panel_style("card")
 	backdrop.content_margin_left = 13
 	backdrop.content_margin_right = 13
 	backdrop.content_margin_top = 7

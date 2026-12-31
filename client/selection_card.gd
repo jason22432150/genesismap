@@ -4,9 +4,9 @@ const HudShell = preload("res://hud_shell.gd")
 signal close_requested
 signal focus_requested
 
-const TEXT := Color("#f1f4e6")
-const SOFT := Color("#c0d0c2")
-const ACCENT := Color("#a8dcb6")
+const TEXT := HudShell.INK
+const SOFT := HudShell.SOFT
+const ACCENT := HudShell.GOLD
 const MIN_WIDTH := 252.0
 
 var focus_button: Button
@@ -53,7 +53,7 @@ func _build() -> void:
 	custom_minimum_size.x = MIN_WIDTH
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	mouse_force_pass_scroll_events = false
-	var shell := _box(Color("#142520"), Color("#577565"), 10, 1)
+	var shell := HudShell.panel_style("card")
 	shell.content_margin_left = 12
 	shell.content_margin_right = 12
 	shell.content_margin_top = 9
@@ -160,25 +160,9 @@ func _button(node_name: String, caption: String, action: Callable, primary := fa
 	button.clip_text = true
 	button.custom_minimum_size.y = 34
 	button.mouse_force_pass_scroll_events = false
-	var fill := Color("#294b39") if primary else Color("#21362e")
-	button.add_theme_stylebox_override("normal", _button_box(fill, Color("#476956")))
-	button.add_theme_stylebox_override("hover", _button_box(fill.lightened(0.12), ACCENT))
-	button.add_theme_stylebox_override("pressed", _button_box(fill.darkened(0.18), ACCENT))
-	button.add_theme_stylebox_override("focus", _button_box(Color.TRANSPARENT, ACCENT))
-	button.add_theme_color_override("font_color", TEXT)
-	button.add_theme_color_override("font_hover_color", Color.WHITE)
-	button.add_theme_color_override("font_pressed_color", Color.WHITE)
+	HudShell.style_button(button,"primary" if primary else HudShell.button_role(node_name))
 	button.pressed.connect(action)
 	return button
-
-
-func _button_box(fill: Color, border: Color) -> StyleBoxFlat:
-	var style := _box(fill, border, 6, 1)
-	style.content_margin_left = 8
-	style.content_margin_right = 8
-	style.content_margin_top = 4
-	style.content_margin_bottom = 4
-	return style
 
 
 func _kind_caption(kind: String) -> String:

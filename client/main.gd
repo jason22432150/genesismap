@@ -72,9 +72,9 @@ const TOOLS := ["Inspect", "Select rectangle", "Paint terrain", "Connected fill"
 const TOOL_ZH := ["檢視地塊", "矩形選取", "塗繪地形", "連通填滿", "提高地勢", "降低地勢", "設定高度", "平滑地勢", "配置資源"]
 const SPECIES := ["Human", "Elf", "Dwarf", "Orc"]
 const SPECIES_ZH := ["人類", "精靈", "矮人", "獸人"]
-const MINT := Color("#d7e9ae")
-const MUTED := Color("#c1cdbf")
-const CREAM := Color("#f5ecd6")
+const MINT := HudShell.GOLD
+const MUTED := HudShell.SOFT
+const CREAM := HudShell.INK
 enum Mode { OBSERVER, EDITOR, GOD }
 const SPEEDS := [1, 2, 4, 8]
 const BASE_SECONDS := 0.1
@@ -328,7 +328,9 @@ func _button(value: String, callback: Callable, name_id := "") -> Button:
 	b.text = value
 	if not name_id.is_empty():
 		b.name = name_id
-	b.custom_minimum_size.y = 33
+	var role:=HudShell.button_role(name_id)
+	b.custom_minimum_size.y=HudShell.COMPACT_HEIGHT if role=="subtle" else HudShell.CONTROL_HEIGHT
+	if role!="plain": HudShell.style_button(b,role)
 	b.pressed.connect(func():
 		var replacement := name_id in ["Generate","EcologyDemo","ResidentialDemo","SurvivalDemo","TribalDemo","PlayableDemo","StartValley","StartCivilization","Load","Previous","AutoLoad","AutoPrevious"]
 		# MCP separately authorizes these exact actions; do not ask twice
@@ -352,6 +354,7 @@ func _options(parent: Container, values: Array, name_id: String) -> OptionButton
 	field.fit_to_longest_item = false
 	field.clip_text = true
 	field.custom_minimum_size.x = 72
+	field.custom_minimum_size.y = HudShell.COMPACT_HEIGHT
 	for text: String in values:
 		field.add_item(text)
 	parent.add_child(field)
@@ -367,6 +370,7 @@ func _number(parent: Container, label: String, least: int, most: int, value: int
 	field.value = value
 	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	field.get_line_edit().custom_minimum_size.x = 42
+	field.custom_minimum_size.y = HudShell.COMPACT_HEIGHT
 	parent.add_child(field)
 	return field
 
@@ -512,7 +516,7 @@ func _make_layout() -> void:
 	chronicle_toggle_button = _button(_tr("文明紀事", "Chronicle"), _toggle_chronicle, "ChronicleToggle")
 	header_row.add_child(chronicle_toggle_button)
 	wizard_start_button = _button(_tr("開始 AI 世界", "Start AI World"), func(): ai_world_wizard.open(), "StartAIWorld")
-	HudShell.style_button(wizard_start_button, "selected")
+	HudShell.style_button(wizard_start_button, "primary")
 	header_row.add_child(wizard_start_button)
 	journal_map_toggle = _button(_tr("手札", "Journal"), _toggle_journal, "ValleyJournalMapToggle")
 	header_row.add_child(journal_map_toggle)
@@ -883,6 +887,9 @@ func _apply_hud_text_size() -> void:
 
 func _apply_hud_fonts(font_scale: float) -> void:
 	theme = HudShell.make_theme(hud_large_text, font_scale)
+	if is_instance_valid(debug_mcp) and is_instance_valid(debug_mcp.prompt):
+		debug_mcp.prompt.theme=theme
+		HudShell.style_button(debug_mcp.prompt.get_ok_button(),"primary")
 	selection_card.set_large(hud_large_text, font_scale)
 	tutorial_panel.set_font_scale(font_scale)
 	_sync_sidebar()
@@ -1735,7 +1742,7 @@ func _sync_map_presentation() -> void:
 	fit_detail_button.text = _tr("顯示全圖", "Show full map")
 	fit_detail_button.tooltip_text = _tr("在同一個 3D 地圖拉遠到全圖。", "Pull back to the full view in the same 3D map.")
 	full_map_button.text = _tr("2D 全圖", "2D overview")
-	HudShell.style_button(fit_detail_button, "primary" if not full_map else "plain")
+	HudShell.style_button(fit_detail_button, "plain")
 	HudShell.style_button(full_map_button, "selected" if full_map else "plain")
 	if camera_nav != null:
 		camera_nav.visible = world_atlas.visible

@@ -3,11 +3,23 @@ extends VBoxContainer
 ## Scroll, gameplay state, and panel ownership stay with the parent.
 signal enter_section(section_key: String)
 
-const BACK := Color("#111915")
+const BACK := Color("#131C17")
 const PANEL := Color("#1B2620")
 const CARD := Color("#19271F")
 const LINE := Color("#415648")
-const INK := Color("#FCF3DC")
+const FIELD_LINE := Color("#768A7D")
+const ERROR := Color("#F0A69C")
+const SUCCESS := Color("#A9DDB4")
+const WARNING := Color("#F1CE81")
+const SPACE_4 := 4
+const SPACE_8 := 8
+const SPACE_12 := 12
+const SPACE_16 := 16
+const SPACE_24 := 24
+const CONTROL_HEIGHT := 40
+const COMPACT_HEIGHT := 32
+const CORNER := 8
+const INK := Color("#F5F0DF")
 const SOFT := Color("#C8D1BD")
 const MUTED := Color("#A6B5A5")
 const GOLD := Color("#F1CE81")
@@ -47,6 +59,7 @@ const ICONS := {
 }
 
 static var _icon_cache: Dictionary = {}
+static var _component_icons: Dictionary = {}
 static var _regular_font: SystemFont
 static var _heading_font: SystemFont
 static var _chosen_family := ""
@@ -150,7 +163,7 @@ func _ensure_navigation() -> void:
 		var rail := Panel.new()
 		rail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		rail.custom_minimum_size = Vector2(4, 30)
-		rail.add_theme_stylebox_override("panel", _box(LIME, CLEAR, 2, 0, 0, 0))
+		rail.add_theme_stylebox_override("panel", _box(GOLD, CLEAR, 2, 0, 0, 0))
 		rail_holder.add_child(rail)
 		_rails[key] = rail
 
@@ -327,36 +340,61 @@ static func panel_style(tone: String = "panel") -> StyleBoxFlat:
 			return _box(PANEL, LINE, 14, 1, 12, 10)
 
 
+static func button_role(id: String) -> String:
+	if id in ["RunPause","StartAIWorld","WizardNext","WizardFinish","AIProfileSave","AIProfileRemember","AIAssign","SettingsConfirmAction","Save","ApplySelection","Spawn","FoundTribe","SendTribeOrder","ChronicleBatchApply","StartValley","StartCivilization","BeginnerTutorial","TutorialStart"]:
+		return "primary"
+	if id in ["AIProfileForget","AIKeyRemove","Generate","Load","Previous","AutoLoad","AutoPrevious","DeclareWar","Betray"]:
+		return "danger"
+	if id in ["Step","Rotate","ZoomIn","ZoomOut","PanLeft","PanRight","PanUp","PanDown","CloseSelectionCard","CloseChronicle","ValleyJournalClose","AITranscriptClose","ControlWindowDock","HudCollapse","WizardBack","WizardCancel","SettingsCancelAction","Undo","Redo"]:
+		return "subtle"
+	return "plain"
+
+
 static func _button_styles(role: String) -> Dictionary:
-	var fill := CONTROL
-	var border := LINE
-	var hover := HOVER
-	var pressed := SELECT
+	var fill := BACK
+	var border := FIELD_LINE
+	var hover := CONTROL
+	var down := HOVER
 	var text := INK
 	match role:
 		"primary":
-			fill = LIME
-			border = LIME
-			hover = Color("#E6F4C7")
-			pressed = Color("#B3CA91")
+			fill = GOLD
+			border = GOLD
+			hover = Color("#FFE5A9")
+			down = Color("#C5A15C")
 			text = DARK_INK
 		"selected":
 			fill = SELECT
-			border = SELECT_LINE
+			border = GOLD
+			hover = HOVER
+			down = Color("#293B2B")
 		"danger":
-			fill = Color("#4D3029")
-			border = Color("#AC7466")
-			hover = Color("#704237")
-			pressed = Color("#432A25")
-	return {
-		"normal": _box(fill, border, 8, 1, 11, 5),
-		"hover": _box(hover, border, 8, 1, 11, 5),
-		"pressed": _box(pressed, border, 8, 1, 11, 5),
-		"hover_pressed": _box(pressed, border, 8, 1, 11, 5),
-		"focus": _box(CLEAR, GOLD, 8, 2, 0, 0),
-		"disabled": _box(DISABLED, LINE, 8, 1, 11, 5),
+			fill = BACK
+			border = ERROR
+			text = ERROR
+			hover = Color("#402C29")
+			down = Color("#52352F")
+		"subtle":
+			fill = Color("#1B2620")
+			border = LINE
+			hover = CONTROL
+			down = SELECT
+	var result := {
+		"normal": _box(fill, border, CORNER, 1, 11, 5),
+		"hover": _box(hover, border, CORNER, 1, 11, 5),
+		"pressed": _box(down, border, CORNER, 1, 11, 5),
+		"hover_pressed": _box(down, border, CORNER, 1, 11, 5),
+		"focus": _box(CLEAR, DARK_INK if role=="primary" else GOLD, CORNER, 2, 0, 0),
+		"disabled": _box(DISABLED, LINE, CORNER, 1, 11, 5),
 		"color": text,
 	}
+	if role=="selected":
+		result["disabled"]=_box(SELECT,GOLD,CORNER,1,11,5)
+		# Shape as well as colour identifies the selected tab, without altering
+		# its content margins or changing the container size.
+		for state in ["normal","hover","pressed","hover_pressed","disabled"]:
+			result[state].set_border_width(SIDE_BOTTOM,3)
+	return result
 
 
 static func style_button(button: Button, role: String = "plain") -> void:
@@ -365,7 +403,109 @@ static func style_button(button: Button, role: String = "plain") -> void:
 		button.add_theme_stylebox_override(state, styles[state])
 	for state in ["font_color", "font_hover_color", "font_hover_pressed_color", "font_pressed_color", "font_focus_color"]:
 		button.add_theme_color_override(state, styles["color"])
-	button.add_theme_color_override("font_disabled_color", DISABLED_TEXT)
+	button.add_theme_color_override("font_disabled_color", INK if role=="selected" else DISABLED_TEXT)
+
+
+static func style_field_error(field: LineEdit, invalid: bool) -> void:
+	# No new validation policy: callers supply the result of their existing
+	# checks. Both boxes have the same metrics as normal/focus.
+	if invalid:
+		if field.has_meta("design_field_error"): return
+		field.add_theme_stylebox_override("normal", _box(BACK,ERROR,CORNER,1,8,5))
+		field.add_theme_stylebox_override("focus", _box(CLEAR,ERROR,CORNER,2,0,0))
+		field.set_meta("design_field_error",true)
+	elif field.has_meta("design_field_error"):
+		field.remove_theme_stylebox_override("normal")
+		field.remove_theme_stylebox_override("focus")
+		field.remove_meta("design_field_error")
+
+
+static func feedback_color(label: Label, tone := "neutral") -> void:
+	var tint:=MUTED
+	match tone:
+		"error": tint=ERROR
+		"success": tint=SUCCESS
+		"warning": tint=WARNING
+	if not label.has_theme_color_override("font_color") or label.get_theme_color("font_color")!=tint:
+		label.add_theme_color_override("font_color",tint)
+
+
+static func _component_icon(key: String, width: int, height: int, content: String) -> Texture2D:
+	if _component_icons.has(key): return _component_icons[key]
+	var svg:="<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' viewBox='0 0 %d %d'>%s</svg>" % [width,height,width,height,content]
+	var pic:=Image.new()
+	if pic.load_svg_from_string(svg)!=OK: return null
+	var texture:=ImageTexture.create_from_image(pic)
+	_component_icons[key]=texture
+	return texture
+
+
+static func _toggle_icon(on: bool, disabled: bool, mirrored: bool) -> Texture2D:
+	var fill:="#F1CE81" if on else "#26362D"
+	var stroke:="#F1CE81" if on else "#99AA9E"
+	if disabled:
+		fill="#35443C"
+		stroke="#829489"
+	var cx:=31 if on!=mirrored else 11
+	var knob:="#F5F0DF" if not disabled else "#A1ADA2"
+	return _component_icon("switch:%s:%s:%s" % [on,disabled,mirrored],42,24,
+		"<rect x='1' y='2' width='40' height='20' rx='10' fill='%s' stroke='%s' stroke-width='1.5'/><circle cx='%d' cy='12' r='7.5' fill='%s' stroke='#202D19' stroke-width='1'/>" % [fill,stroke,cx,knob])
+
+
+static func _check_icon(on: bool, disabled: bool, radio: bool) -> Texture2D:
+	var fill:="#F1CE81" if on and not radio else "#131C17"
+	var stroke:="#F1CE81" if on else "#99AA9E"
+	var mark:="#202D19" if not disabled else "#A1ADA2"
+	if disabled:
+		fill="#35443C"
+		stroke="#829489"
+	var shape:="<circle cx='10' cy='10' r='8.5' fill='%s' stroke='%s' stroke-width='1.5'/>" % [fill,stroke] if radio else "<rect x='1.5' y='1.5' width='17' height='17' rx='4' fill='%s' stroke='%s' stroke-width='1.5'/>" % [fill,stroke]
+	if on:
+		shape += "<circle cx='10' cy='10' r='4' fill='%s'/>" % (stroke if not disabled else mark) if radio else "<path d='M5 10l3.5 3.5L15 6.5' fill='none' stroke='%s' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>" % mark
+	return _component_icon("check:%s:%s:%s" % [on,disabled,radio],20,20,shape)
+
+
+static func _chevron(direction: String) -> Texture2D:
+	var d: String={"down":"M4 6l5 5 5-5","up":"M4 11l5-5 5 5","right":"M6 4l5 5-5 5","left":"M11 4l-5 5 5 5"}[direction]
+	return _component_icon("chevron:"+direction,18,18,"<path d='%s' fill='none' stroke='#F5F0DF' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/>" % d)
+
+
+static func _apply_component_icons(look: Theme) -> void:
+	for state: String in ["checked","unchecked","checked_disabled","unchecked_disabled"]:
+		var on:=state.begins_with("checked")
+		var disabled:=state.ends_with("disabled")
+		look.set_icon(state,"CheckButton",_toggle_icon(on,disabled,false))
+		look.set_icon(state+"_mirrored","CheckButton",_toggle_icon(on,disabled,true))
+		for kind in ["CheckBox","PopupMenu"]:
+			look.set_icon(state,kind,_check_icon(on,disabled,false))
+			look.set_icon("radio_"+state,kind,_check_icon(on,disabled,true))
+	look.set_icon("arrow","OptionButton",_chevron("down"))
+	look.set_icon("submenu","PopupMenu",_chevron("right"))
+	look.set_icon("submenu_mirrored","PopupMenu",_chevron("left"))
+	for direction in ["up","down"]:
+		for suffix in ["","_hover","_pressed","_disabled"]:
+			look.set_icon(direction+suffix,"SpinBox",_chevron(direction))
+		for key in ["","_hover","_pressed","_disabled"]:
+			var tint:=DISABLED_TEXT if key=="_disabled" else INK
+			look.set_color(direction+key+"_icon_modulate", "SpinBox", tint)
+		for suffix in ["","_hovered","_pressed","_disabled"]:
+			var fill:=BACK if suffix=="" else (DISABLED if suffix=="_disabled" else (CONTROL if suffix=="_hovered" else SELECT))
+			look.set_stylebox(direction+"_background"+suffix,"SpinBox",_box(fill,FIELD_LINE,4,1,2,1))
+	look.set_constant("buttons_width","SpinBox",24)
+	look.set_constant("buttons_vertical_separation","SpinBox",2)
+	look.set_constant("field_and_buttons_separation","SpinBox",2)
+	for kind in ["HSlider","VSlider"]:
+		look.set_icon("grabber",kind,_component_icon("slider",20,20,"<circle cx='10' cy='10' r='8.5' fill='#F1CE81' stroke='#202D19' stroke-width='1.5'/>"))
+		look.set_icon("grabber_highlight",kind,_component_icon("slider_hover",20,20,"<circle cx='10' cy='10' r='8.5' fill='#FFE5A9' stroke='#F5F0DF' stroke-width='1.5'/>"))
+		look.set_icon("grabber_disabled",kind,_component_icon("slider_disabled",20,20,"<circle cx='10' cy='10' r='8.5' fill='#829489' stroke='#35443C' stroke-width='1.5'/>"))
+		look.set_stylebox("slider",kind,_box(CONTROL,FIELD_LINE,4,1,3,3))
+		look.set_stylebox("grabber_area",kind,_box(GOLD,GOLD,4,1,3,3))
+		look.set_stylebox("grabber_area_highlight",kind,_box(Color("#FFE5A9"),GOLD,4,1,3,3))
+	look.set_stylebox("background","ProgressBar",_box(CONTROL,FIELD_LINE,6,1,4,4))
+	look.set_stylebox("fill","ProgressBar",_box(GOLD,GOLD,6,1,4,4))
+	look.set_color("font_color","ProgressBar",INK)
+	look.set_color("font_outline_color","ProgressBar",BACK)
+	look.set_constant("outline_size","ProgressBar",3)
 
 
 static func font_pixels(standard_px: int, font_scale: float) -> int:
@@ -385,13 +525,13 @@ static func make_theme(large: bool = false, font_scale := 1.0) -> Theme:
 	look.set_color("font_color", "HudHint", SOFT)
 	look.set_type_variation("HudAccent", "Label")
 	look.set_font("font", "HudAccent", _font(true))
-	look.set_color("font_color", "HudAccent", LIME)
+	look.set_color("font_color", "HudAccent", GOLD)
 	look.set_color("font_color", "Label", INK)
 	look.set_color("default_color", "RichTextLabel", INK)
 	look.set_color("font_outline_color", "Label", CLEAR)
 	look.set_constant("outline_size", "Label", 0)
-	look.set_constant("separation", "VBoxContainer", 7 if large else 6)
-	look.set_constant("separation", "HBoxContainer", 7 if large else 6)
+	look.set_constant("separation", "VBoxContainer", SPACE_8)
+	look.set_constant("separation", "HBoxContainer", SPACE_8)
 	look.set_stylebox("panel", "PanelContainer", panel_style())
 	look.set_stylebox("panel", "Panel", panel_style())
 	var styles := _button_styles("plain")
@@ -401,41 +541,51 @@ static func make_theme(large: bool = false, font_scale := 1.0) -> Theme:
 		look.set_color("font_disabled_color", type, DISABLED_TEXT)
 		if type == "CheckButton" or type == "CheckBox":
 			look.set_stylebox("focus", type, styles["focus"])
+			for state in ["normal","hover","pressed","hover_pressed","disabled"]:
+				var fill:=HOVER if state=="hover" else (SELECT if state in ["pressed","hover_pressed"] else CLEAR)
+				look.set_stylebox(state,type,_box(fill,CLEAR,CORNER,0,4,4))
+			look.set_constant("h_separation",type,SPACE_8)
 			continue
 		for state in ["normal", "hover", "pressed", "hover_pressed", "focus", "disabled"]:
 			look.set_stylebox(state, type, styles[state])
 	for type in ["LineEdit", "TextEdit"]:
-		look.set_stylebox("normal", type, _box(BACK, LINE, 7, 1, 8, 5))
-		look.set_stylebox("focus", type, _box(CLEAR, GOLD, 7, 2, 0, 0))
-		look.set_stylebox("read_only", type, _box(DISABLED, LINE, 7, 1, 8, 5))
+		look.set_stylebox("normal", type, _box(BACK, FIELD_LINE, CORNER, 1, 8, 5))
+		look.set_stylebox("focus", type, _box(CLEAR, GOLD, CORNER, 2, 0, 0))
+		look.set_stylebox("read_only", type, _box(DISABLED, FIELD_LINE, CORNER, 1, 8, 5))
 		look.set_color("font_color", type, INK)
 		look.set_color("font_placeholder_color", type, MUTED)
-		look.set_color("caret_color", type, LIME)
+		look.set_color("caret_color", type, GOLD)
+		look.set_color("font_selected_color",type,INK)
 		look.set_color("selection_color", type, Color("#526647"))
 	look.set_stylebox("panel", "PopupMenu", _box(CARD, SELECT_LINE, 9, 1, 6, 6))
 	look.set_stylebox("hover", "PopupMenu", _box(SELECT, CLEAR, 6, 0, 3, 2))
 	look.set_color("font_color", "PopupMenu", INK)
 	look.set_color("font_hover_color", "PopupMenu", INK)
 	look.set_color("font_disabled_color", "PopupMenu", DISABLED_TEXT)
-	look.set_color("font_separator_color", "PopupMenu", LIME)
+	look.set_color("font_separator_color", "PopupMenu", GOLD)
 	# Keep menu row targets comparable when the glyphs are compact.
-	look.set_constant("v_separation", "PopupMenu", 8 + (18 if large else 15) - look.default_font_size)
+	look.set_constant("v_separation", "PopupMenu", maxi(SPACE_4, SPACE_8 + (18 if large else 15) - look.default_font_size))
 	look.set_stylebox("panel", "TooltipPanel", _box(CARD, SELECT_LINE, 7, 1, 9, 6))
 	look.set_color("font_color", "TooltipLabel", INK)
 	look.set_stylebox("panel", "ItemList", _box(BACK, LINE, 7, 1, 5, 5))
-	look.set_stylebox("selected", "ItemList", _box(SELECT, SELECT_LINE, 5, 1, 4, 3))
+	look.set_stylebox("selected", "ItemList", _box(SELECT, GOLD, 5, 1, 4, 3))
+	look.set_stylebox("focus","ItemList",_box(CLEAR,GOLD,7,2,0,0))
+	look.set_stylebox("hovered","ItemList",_box(CONTROL,CLEAR,5,0,4,3))
 	look.set_stylebox("selected_focus", "ItemList", _box(SELECT, GOLD, 5, 1, 4, 3))
 	look.set_color("font_color", "ItemList", INK)
 	look.set_color("font_selected_color", "ItemList", INK)
 	look.set_stylebox("panel", "ScrollContainer", StyleBoxEmpty.new())
+	look.set_stylebox("panel","AcceptDialog",panel_style())
+	look.set_constant("buttons_separation","AcceptDialog",SPACE_12)
+	_apply_component_icons(look)
 	var separator := StyleBoxLine.new()
 	separator.color = LINE
 	separator.thickness = 1
 	look.set_stylebox("separator", "HSeparator", separator)
 	for type in ["VScrollBar", "HScrollBar"]:
 		look.set_stylebox("scroll", type, _box(BACK, CLEAR, 4, 0, 5, 5))
-		look.set_stylebox("grabber", type, _box(SELECT_LINE, CLEAR, 4, 0, 5, 5))
-		look.set_stylebox("grabber_highlight", type, _box(LIME, CLEAR, 4, 0, 5, 5))
+		look.set_stylebox("grabber", type, _box(FIELD_LINE, CLEAR, 4, 0, 5, 5))
+		look.set_stylebox("grabber_highlight", type, _box(SOFT, CLEAR, 4, 0, 5, 5))
 		look.set_stylebox("grabber_pressed", type, _box(GOLD, CLEAR, 4, 0, 5, 5))
 	return look
 

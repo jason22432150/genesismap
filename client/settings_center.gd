@@ -150,7 +150,7 @@ func _relabel() -> void:
 		buttons[id].text=_caption(id)
 		buttons[id].tooltip_text=_caption(id)
 	pages.controls.get_node("SettingsControlsGuide").text=_tr("視角與格線使用原有操作。保留地圖編輯與居民等即時工具於遊戲 HUD。","These are the original camera and grid controls. Map editing and residents remain in the game HUD.")
-	links.wizard.text=_tr("開始 AI 世界 · 四步嚮導","Start AI World · guided setup")
+	links.wizard.text=_tr("開始 AI 世界 · 六步嚮導","Start AI World · six-step setup")
 	cancel_action.text=_tr("取消操作","Cancel action")
 	confirm_button.text=_tr("確認並執行","Confirm action")
 

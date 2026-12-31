@@ -277,3 +277,11 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - `observation_layout.gd` 統一管理合法主窗幾何；右側文明紀事與雙谷手札共享分隔線；控制窗 reparent 不攜帶主窗右欄的自訂最低寬。主窗保有自己選擇的寬度與原始頁面。事件、欄位及頁籤僅改內容，不改寬度或手動攝影機中心／縮放；自動全圖適配仍依可用畫布。
 - 偏好寫入既有 HUD ConfigFile 的 workspace 區段，讀值有限範圍，選擇或拖曳完成才保存，縮小窗體不覆寫自訂值。MCP 的 WorkspacePreset 僅接受三種預設；自訂靠人員操作，既有六個 AI 學習控制維持人工限定，不改模型預算與權限。
 - 實作順序：先用真正 Godot 主場景驗證缺少雙分隔線與 1920 寬度（RED）；實作並通過，獨立審查後追加 720、3840 與副窗寬度 RED→GREEN，回歸三欄、字體、控制窗、MCP 與測試套件。資料不進存檔，不新增套件。使用者指定本機專案直接實作與 Commit，未授權推送。
+
+
+## P07-T41-R01 — 全域原生 UI 設計系統（2027-01-01 使用者確認設計圖）
+- 研究依據：[Apple HIG — Buttons](https://developer.apple.com/design/human-interface-guidelines/buttons)、[Text fields](https://developer.apple.com/design/human-interface-guidelines/text-fields)、[Typography](https://developer.apple.com/design/human-interface-guidelines/typography)、[Microsoft Fluent 2 Design Tokens](https://fluent2.microsoft.design/design-tokens/)、[Fluent Field](https://fluent2.microsoft.design/components/web/react/core/field/usage/)、[Material 3 Buttons](https://m3.material.io/components/buttons/overview)、[WCAG 2.2](https://www.w3.org/TR/WCAG22/)。採其層級、語意變數、表單標籤、顯著狀態與對比原則；不是移植 Web/UI 框架，也不宣稱完整 WCAG 認證。
+- 方案比較：逐頁硬編碼會產生不一致及維護成本；更換遊戲框架會破壞現有功能。選擇既有 Godot 4.4 原生 theme 及共用 `HudShell`，深森林綠背景 #131C17／表面 #1B2620、暖金 #F1CE81、正文 #F5F0DF、次要字 #C8D1BD、欄位邊界 #768A7D、錯誤 #F0A69C、成功 #A9DDB4。主要操作填色、次要描邊、低強調工具、危險紅框；選中以底線形狀及色彩辨識，已選禁用頁籤保留清楚狀態；鍵盤焦點 2px，金底使用深色對比。一般操作最低 40px，緊湊上下文 32px 為目標；內容可依原本字級自然增高。普通容器 8px 與卡片 12/16px，保留已驗證的緊湊手札及工具列例外。預設 22px、可調 12–32px、原有大字及字型選擇不變。
+- Theme 明確覆蓋 Button、OptionButton、CheckButton/CheckBox、SpinBox、LineEdit/TextEdit、PopupMenu、ItemList、AcceptDialog、ScrollBar 及 Range 元件的視覺；自製有限 SVG 圖示以快取共用，不加套件、不使用外部資源。滑桿與進度條備妥樣式，不憑空新增遊戲功能。主窗、設定中心、嚮導、手札、紀事、教學、資訊卡、原生控制中心與 AI 對話監控台均沿用主題；既有重掛載與字級同步流程維持。
+- 原先只靠 placeholder 的進階 AI 表單增加永久標籤；錯誤/成功/等待為現有 native 回傳與驗證的顯示層，錯誤文字保留，無效種子/明確無效地址/缺少必填資料可標示對應欄位並在編輯後清除。API Key masking、清除 undo、人工 Tailscale/unlimited、模型調度、MCP 配對與授權完全不變。成功保存連線不代表推論成功；要求決策顯示等待，不當結果。設定入口修正為實際六步嚮導。
+- 順序：實際場景與對比度 RED→GREEN，統一 theme，修正實體表單與色彩回饋，核對既有回歸與主副窗、實際畫面、獨立複審及 Commit；用隔離 user dir，不讀寫玩家存檔或真實模型。使用者僅核准本機實作、驗證與提交，不推送打包。

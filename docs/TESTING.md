@@ -86,3 +86,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 - macOS M2 Max OpenGL 實際原生視窗驗收，右側寬頁脫離再縮至 560×600、不裁切、重新停駐仍保留原寬。實際 1920×1080 截圖量測 380／932／520（其餘為間距及分隔線）。地圖與手札取自隔離雙谷原生遊戲，不是生成圖。
 - Godot 4.4.1 標準 smoke exit 0，83 個 GENESIS 成功標記＋1 個 LEARNING_UI_PASS，無 Script Error；UI 測試使用更新後完整幾何及初版 MCP 註冊，最終 MCP 另獨立驗證共 237 個登錄、choice 禁止選自訂、既有六個未登錄學習控制明確保護為 human_only（不增加模型授權）。Python 5/5、Rust workspace 262/0/7 ignored、fmt、Clippy、bridge build 全通過。獨立複審 GO。
 - 不呼叫真實外部模型、不讀寫玩家存檔、不替換正在執行的應用。隔離測試留必要日誌與本機實際截圖，Windows/Linux CI 尚未觸發。
+
+### P07-T41-R01 共用 UI 元件基礎
+- `tools/design_system_probe.gd` 實際主場景 RED→GREEN：暖金主按鈕、背景/文字及欄位邊框對比、焦點框、原生 SVG 開關/核取/下拉/數字按鈕、清單與 Range 主題、選中狀態、永久欄位名稱、原生表單錯誤、有效保存、刷新保持真實紅綠狀態、模型編輯清掉錯誤又保留清單、六步入口及次要地圖操作。使用合成 loopback profile，不送出真實模型請求。
+- macOS 真實 M2 Max OpenGL 1920×1080 新主頁、AI 連線與嚮導錯誤畫面取得，native probe 成功；既有 10 項布局/字體/手札/控制窗/欄位驗收全通過，最後兩項純視覺微調另跑 layout、settings center、workspace、設計系統及原生畫面確認。
+- Godot 標準 smoke 首段 69 個成功標記，至學習 UI 斷言失敗；在原始 HEAD acd42aa 對照副本重現。原因是 T40 將原本未登錄的學習控件明確標為 human_only，但 T32 舊測試只認 ID 不存在。斷言修正為六個 ID 皆 human_only 且實際 get/set/invoke 均拒絕，不更改權限實作、不降低標準；GREEN。從失敗步驟用最新原始碼逐項續跑至結尾，15 個 GENESIS 標記＋LEARNING_UI_PASS，合計 85 個成功標記；這是分段完整覆蓋而非全套同一程序一次 exit 0。
+- MCP E2E 237 個登錄、Python 5/5、Rust 262/0/7 ignored、fmt、Clippy、bridge build 均通過；獨立審查原始問題修正後 GO，最終增量複審 GO。跨平台 CI 未觸發。實際畫面使用者指出整体觀感仍近舊版，視覺驗收尚未滿足，下一次改動應另做整頁設計核准。

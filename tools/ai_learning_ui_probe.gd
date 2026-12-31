@@ -123,7 +123,14 @@ func _run() -> void:
 	panel.refresh(state)
 	check(toggle.disabled and rollback.disabled,"observer can mutate learning")
 	app.debug_mcp.reg.lookup()
-	check(not app.debug_mcp.reg.types.has("AILearningToggle1") and not app.debug_mcp.reg.types.has("AILearningRollback1") and not app.debug_mcp.reg.types.has("AILearningLimitApply"),"learning controls exposed to MCP")
+	# T40 registers the existing controls explicitly as human-only; discovery
+	# must not grant read/write/invoke access. Prove denial at the actual registry
+	# boundary rather than relying on absence of an ID.
+	for id in ["AILearningLimit","AILearningLimitApply","AILearningToggle1","AILearningRollback1","AILearningToggle2","AILearningRollback2"]:
+		check(app.debug_mcp.reg.types.get(id)=="human_only","learning control lacks human-only protection: "+id)
+		check(not app.debug_mcp.reg.run("get",{"id":id}).ok,"MCP read learning control: "+id)
+		check(not app.debug_mcp.reg.run("set",{"id":id,"value":true}).ok,"MCP changed learning control: "+id)
+		check(not app.debug_mcp.reg.run("invoke",{"id":id}).ok,"MCP dispatched learning control: "+id)
 	panel.refresh({"agents":[],"profiles":[],"reports":[]})
 	check(not panel.find_child("AILearningSection",true,false).visible,"legacy or absent status fabricated learning card")
 	for message in failures: push_error("LEARNING_UI_FAIL " + message)
