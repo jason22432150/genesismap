@@ -43,8 +43,8 @@ static func _verify(app: Control) -> String:
 		var joints := {}
 		for offset in range(0, custom.size(), 4):
 			joints[int(custom[offset])] = true
-		if joints.size() != 5:
-			return "%s did not keep stable torso and four articulated limbs" % kind
+		if joints.size() != 6 or not joints.has(5):
+			return "%s did not retain torso, four articulated limbs and the visual-only slash cue" % kind
 
 	var world: Object = app.world
 	app._set_mode(app.Mode.EDITOR)

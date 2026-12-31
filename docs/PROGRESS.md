@@ -450,3 +450,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - TDD RED：舊採盡仍回傳恢復狀態；GREEN：立即消失、同區隨機新位置。初次 workspace 原自然營地驗收失敗（糧壓過大使原自主發展停止），調整原生概率而非放寬原測試，兩種自然營地原驗收均通過。新回歸涵蓋山區石材、反覆野生動物來源不超區域槽上限、重播、冷卻移轉、佔用與人工資源、氣候權重、Godot 真實 hash 與居民局部發現。Rust workspace 249 passed / 0 failed / 7 ignored；fmt、clippy -D warnings、native bridge build PASS。獨立唯讀審查 GO。
 - 本機分支 `feat/three-pane-observation`；未推送、未跑必要 Windows／Linux CI、未打包或替換正式遊戲 binary，未碰使用者實際存檔。
 - Godot 4.4.1 隔離最終驗收：主場景 30 個成功標記（含 `GENESIS_RENEWABLE_ECOLOGY_UI_OK`）、自然地形 `GENESIS_NATURAL_TERRAIN_UI_OK`，均 exit 0 且無 SCRIPT ERROR；新版實際 3D 採盡消失，SQLite 存讀仍空，另一格出現新樹。
+
+
+### P07-T36-R01 — 四種族完整居民動畫
+- 近景 7→16 動作，獨立揮砍、受擊、倒地、睡姿、坐姿、撤退跑步、坐下、躺下、起身。原生實際交鋒/死亡履歷單獨有界保留，短暫殘影不可選、不改原生人口或存檔；暫停、重置、裁切與近景配額回歸。
+- RED：同 Tick 刷新空事件導致已知動畫提前消失；GREEN：同 Tick/跨 Tick 保留至到期。Rust workspace 251 passed / 0 failed / 7 ignored；fmt、clippy -D warnings、native bridge build 通過。隔離 Godot 4.4.1 主場景 30 標記＋合成事件 probe＋真正原生交鋒/受擊/休息/死亡 probe exit 0 無 SCRIPT ERROR；兩 probe 納入標準 smoke。
+- 四種族九種新增動作及人類時間分解為實際 Godot OpenGL 渲染圖片，模型與 shader 原始碼逐 byte cmp 相同。獨立唯讀複審 GO。Mac 本機驗證，未推送、未觸發 Windows/Linux CI、未替換正式 binary 或存檔、不呼叫真實外部模型。

@@ -210,6 +210,8 @@ def main():
                                            "GENESIS_CAMERA_MOTION_UI_OK", "GENESIS_DISPLAY_DENSITY_UI_OK",
                                            "GENESIS_RESIDENT_INDOOR_UI_OK", "GENESIS_LLAMA_CPP_PROFILE_UI_OK",
                                            "GENESIS_RESIDENT_AI_STATUS_UI_OK"))
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "resident_full_motion_probe.gd")], "GENESIS_FULL_MOTION_EVENTS_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "resident_native_motion_probe.gd")], "GENESIS_NATIVE_T36_ACTIONS_OK attack hit rest actual-death")
         probe = ["--headless", "--script", str(ROOT / "tools" / "roundtrip_probe.gd"), "--"]
         database = str(tmp / "two-process-test.sqlite")
         assert_process(probe + ["write", database], "GENESIS_EDIT_WRITE_OK")

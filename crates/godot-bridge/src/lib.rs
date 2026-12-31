@@ -1,6 +1,7 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
 mod ai_runtime;
 mod ai_transcript;
+mod motion_history;
 mod valley_learning;
 
 use ai_runtime::AiRuntime;
@@ -57,6 +58,7 @@ struct GenesisWorld {
     mode: Role,
     recent: VecDeque<Event>,
     recent_control: VecDeque<Event>,
+    motion: motion_history::MotionHistory,
     ai: AiRuntime,
     base: Base<RefCounted>,
 }
@@ -71,6 +73,7 @@ impl IRefCounted for GenesisWorld {
             mode: Role::Editor,
             recent: VecDeque::new(),
             recent_control: VecDeque::new(),
+            motion: motion_history::MotionHistory::default(),
             ai: AiRuntime::new(),
             base,
         }
@@ -668,6 +671,7 @@ impl GenesisWorld {
         self.overview.world_replaced();
         self.recent.clear();
         self.recent_control.clear();
+        self.motion.clear();
         self.ai.clear_world();
     }
 
@@ -686,6 +690,7 @@ impl GenesisWorld {
         if self.session != WorldSession::Tutorial {
             self.ai.tick(&mut self.sim, &events);
         }
+        self.motion.record(self.sim.tick(), &events);
         let n = events.len();
         for event in events {
             use genesis_core::{CombatEvent, EventKind};
@@ -1486,6 +1491,14 @@ impl GenesisWorld {
             self.session.mark_used();
         }
         true
+    }
+
+    // Presentation-only native contact/death history, independent of journal noise.
+    #[func]
+    fn motion_events_json(&self) -> GString {
+        serde_json::to_string(&self.motion.events())
+            .map(|s| GString::from(s.as_str()))
+            .unwrap_or_default()
     }
 
     #[func]

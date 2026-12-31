@@ -332,6 +332,9 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 		resident_layer.reset_residents()
 	_world = world
 	_source_tick = simulation_tick
+	if world.has_method("motion_events_json") or world.has_method("last_events_json"):
+		var events: Variant = JSON.parse_string(world.motion_events_json() if world.has_method("motion_events_json") else world.last_events_json())
+		resident_layer.set_motion_events(events if events is Array else [], simulation_tick)
 	_people = people
 	_camps = tribal_sites
 	if new_world or structures != _buildings:
@@ -1119,7 +1122,7 @@ func _resident_ai_layout() -> Array[Dictionary]:
 	var candidates: Array[Dictionary] = []
 	for key: int in _resident_ai_rows:
 		var actor := resident_layer.state_for(key)
-		if actor.is_empty() or not bool(actor.get("detail", false)) or bool(actor.get("indoors", false)):
+		if actor.is_empty() or actor.get("ghost",false) or not bool(actor.get("detail", false)) or bool(actor.get("indoors", false)):
 			continue
 		var feet: Vector3 = actor.display_position + actor.visual_offset
 		if not feet.is_finite() or camera.is_position_behind(feet):

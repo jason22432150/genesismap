@@ -13,7 +13,10 @@ const TICK_SECONDS := 0.1
 const CLOCK_PERIOD := 64.0 # Exact closure of every frequency in the shader.
 const GOLD := Color("#ffe89e")
 const NEUTRALS := [Color("#8cb8d4"), Color("#add49d"), Color("#d4a9cc"), Color("#b8a9e9")]
-enum Motion { IDLE, WALK, GATHER, WORK, EAT, REST, READY }
+enum Motion { IDLE, WALK, GATHER, WORK, EAT, REST, READY, SLASH, HIT, FALL, SLEEP, SIT, RUN, SIT_DOWN, LIE_DOWN, GET_UP }
+const MAX_GHOSTS := 32
+const FALL_TICKS := 14
+const ACTION_TICKS := 4
 
 var detailed_count := 0
 var enhanced_count := 0
@@ -23,6 +26,13 @@ var _states: Dictionary = {}
 var _groups: Dictionary = {}
 var _meshes: Dictionary = {}
 var _moving: Array[int] = []
+var _transient: Array[int] = []
+var _ghost_ids: Array[int] = []
+var _events_tick := -1
+var _attack_ticks := {}
+var _native_hit_ticks := {}
+var _death_ticks := {}
+var _event_subtick := 0.0
 var _marks: MultiMesh
 var _rings: MultiMesh
 var _badges: MultiMesh
@@ -110,6 +120,7 @@ func render_diagnostics() -> Dictionary:
 		"animation_seconds": _clock_seconds,
 		"animation_speed": _clock_speed,
 		"interpolating": _moving.size(),
+		"presentation_ghosts": _ghost_ids.size(),
 	}
 
 
@@ -124,8 +135,49 @@ func set_animation_clock(running: bool, speed := 1.0) -> void:
 func set_battle_hits(hits: Dictionary) -> void:
 	_hit_ticks = hits.duplicate()
 
+## Only native public event records may trigger a one-shot action.
+func set_motion_events(events: Array, tick: int) -> void:
+	if tick < _events_tick:
+		_attack_ticks.clear()
+		_native_hit_ticks.clear()
+		_death_ticks.clear()
+	_events_tick = tick
+	for records in [_attack_ticks, _native_hit_ticks]:
+		for id in records.keys():
+			if tick - int(records[id]) >= ACTION_TICKS:
+				records.erase(id)
+	for id in _death_ticks.keys():
+		if tick - int(_death_ticks[id]) >= FALL_TICKS:
+			_death_ticks.erase(id)
+	for value in events:
+		if not value is Dictionary:
+			continue
+		var at := int(value.get("tick", -1))
+		if at < 0 or at > tick or tick - at >= FALL_TICKS:
+			continue
+		var kind = value.get("kind", {})
+		if not kind is Dictionary:
+			continue
+		if kind.get("type") == "died":
+			var id := int(kind.get("id", 0))
+			if id > 0:
+				_death_ticks[id] = maxi(int(_death_ticks.get(id,-1000)),at)
+		elif kind.get("type") == "combat" and tick-at < ACTION_TICKS:
+			var event = kind.get("event", {})
+			if event is Dictionary and event.get("type") == "engaged" and int(event.get("damage",0)) > 0:
+				var actor := int(event.get("attacker_id", 0))
+				var defender := int(event.get("defender_id", 0))
+				if actor > 0 and defender > 0 and actor != defender:
+					_attack_ticks[actor] = maxi(int(_attack_ticks.get(actor,-1000)),at)
+					_native_hit_ticks[defender] = maxi(int(_native_hit_ticks.get(defender,-1000)),at)
+
 func reset_residents() -> void:
+	_events_tick = -1
 	_hit_ticks.clear()
+	_attack_ticks.clear()
+	_native_hit_ticks.clear()
+	_death_ticks.clear()
+	_event_subtick = 0.0
 	_tick = -1
 	_clock_seconds = 0.0
 	_sync_gpu_clock()
@@ -146,6 +198,7 @@ func _set_source_tick(tick: int) -> bool:
 		return false
 	var previous := _tick
 	_tick = tick
+	_event_subtick = 0.0
 	if previous < 0 or tick < previous:
 		# CLOCK_PERIOD 64 s / 0.1 s = 640 native ticks.
 		_clock_seconds = float(tick % 640) * TICK_SECONDS
@@ -179,6 +232,8 @@ func update_residents(entries: Array[Dictionary], zoom: float, tick := -1) -> vo
 	_states = {}
 	active_ids.clear()
 	_moving.clear()
+	_transient.clear()
+	_ghost_ids.clear()
 	for i in mini(entries.size(), MAX_RESIDENTS):
 		var entry := entries[i]
 		var resident: Dictionary = entry.resident
@@ -197,7 +252,8 @@ func update_residents(entries: Array[Dictionary], zoom: float, tick := -1) -> vo
 		var walked := horizontal2 > 0.001 and horizontal2 <= 9.0
 		var shown := bool(detailed.has(id))
 		var distant_before := not bool(past.get("detail", false))
-		var slot_motion := _activity_motion(str(resident.get("activity", "idle")))
+		var activity := str(resident.get("activity", "idle"))
+		var slot_motion := _activity_motion(activity, int(resident.get("energy",100)), _tick)
 		var heading := atan2(delta.x, delta.z) if walked else float(past.get("heading", PI * 0.23))
 		var stride := int(past.get("stride", 0)) ^ int(walked)
 		var from := target
@@ -208,7 +264,7 @@ func update_residents(entries: Array[Dictionary], zoom: float, tick := -1) -> vo
 		# one snapshot. An observed earlier move must not hide the resident's
 		# authoritative current stationary action (e.g. already harvesting).
 		if shown and walked and slot_motion == Motion.IDLE:
-			mode = Motion.WALK
+			mode = Motion.RUN if activity == "withdrawing" else Motion.WALK
 			if _clock_running and not distant_before:
 				from = old_display
 				shown_position = old_display
@@ -219,24 +275,29 @@ func update_residents(entries: Array[Dictionary], zoom: float, tick := -1) -> vo
 				from = past.from
 				shown_position = old_display
 				left = old_time
-				mode = Motion.WALK
-			elif not _clock_running and not new_tick and int(past.get("pose", 0)) == Motion.WALK:
+				mode = int(past.get("base_pose",Motion.WALK)) if int(past.get("base_pose",Motion.WALK)) in [Motion.WALK,Motion.RUN] else Motion.WALK
+			elif not _clock_running and not new_tick and int(past.get("base_pose", 0)) in [Motion.WALK,Motion.RUN]:
 				# Reopening a card or panning while paused cannot change the pose
 				# of a resident that just performed a single native step.
-				mode = Motion.WALK
+				mode = int(past.get("base_pose",Motion.WALK))
 		var tribe := int(resident.tribe_id) if resident.get("tribe_id") != null else 0
 		var tint: Color = Color.from_hsv(fmod(float(tribe) * 0.382, 1.0), 0.52, 0.95) if tribe > 0 else NEUTRALS[SPECIES.find(species)]
-		var phase := (((id % 256) * 157 + 39) & 255)
+		var phase := (((id % 128) * 157 + 39) & 127)
 		_states[id] = {
 			"species": species, "position": target, "display_position": shown_position, "from": from,
-			"heading": heading, "stride": stride, "pose": mode, "activity_pose": slot_motion,
+			"heading": heading, "stride": stride, "pose": mode, "base_pose":mode, "activity_pose": slot_motion,
+			"ghost":false,"attack_tick":int(_attack_ticks.get(id,-1000)),"death_tick":-1000,"action_progress":-1.0,
+			"rest_transition_tick": _tick if not past.is_empty() and slot_motion in [Motion.SLEEP,Motion.SIT] and int(past.get("activity_pose",-1)) != slot_motion else int(past.get("rest_transition_tick",-1000)),
+			"rest_exit_tick": _tick if slot_motion==Motion.IDLE and int(past.get("activity_pose",-1)) in [Motion.SIT,Motion.SLEEP] else int(past.get("rest_exit_tick",-1000)),
+			"rest_exit_sleep": int(past.get("activity_pose",-1))==Motion.SLEEP if slot_motion==Motion.IDLE and int(past.get("activity_pose",-1)) in [Motion.SIT,Motion.SLEEP] else bool(past.get("rest_exit_sleep",false)),
 			"phase": phase, "time_left": left, "detail": shown, "enhanced": enhanced.has(id),
 			"focused": bool(entry.get("focused", false)), "tint": tint,
 			"guard": str(resident.get("combat_duty", "civilian")) == "guard",
 			"activity": str(resident.get("activity","idle")),
 			"health": clampi(int(resident.get("health",100)),0,100),
 			"energy": clampi(int(resident.get("energy",100)),0,100),
-			"hit_tick": int(_hit_ticks.get(id,-1000)),
+			"hit_tick": maxi(int(_hit_ticks.get(id,-1000)),int(_native_hit_ticks.get(id,-1000))),
+			"native_hit_tick": int(_native_hit_ticks.get(id,-1000)),
 			"visual_offset": entry.get("visual_offset", Vector3.ZERO),
 			"visual_scale": float(entry.get("visual_scale", 1.0)),
 			"focus_marker_floor": float(entry.get("focus_marker_floor", -INF)),
@@ -244,14 +305,75 @@ func update_residents(entries: Array[Dictionary], zoom: float, tick := -1) -> vo
 			"indoor_marker": entry.get("indoor_marker", Vector3.ZERO),
 		}
 		active_ids.append(id)
+		if enhanced.has(id):
+			_apply_transient(_states[id])
+			if _states[id].action_progress >= 0.0:
+				_transient.append(id)
 		if left > 0.0:
 			_moving.append(id)
+	# Nonliving visuals never enter active_ids or change the simulation. Only a
+	# recently observed explicit native death can leave a short fallen image.
+	if not rewound and zoom <= ENHANCED_ZOOM:
+		var dead_ids: Array = _death_ticks.keys()
+		dead_ids.sort()
+		for dead_id in dead_ids:
+			if _ghost_ids.size() >= MAX_GHOSTS or active_ids.size()+_ghost_ids.size() >= MAX_RESIDENTS or enhanced.size()+_ghost_ids.size() >= MAX_ENHANCED or detailed.size()+_ghost_ids.size() >= MAX_DETAIL:
+				break
+			if _states.has(dead_id) or not previous.has(dead_id) or _tick-int(_death_ticks[dead_id]) >= FALL_TICKS:
+				continue
+			var old: Dictionary = previous[dead_id]
+			if not old.get("enhanced",false) or old.get("indoors",false):
+				continue
+			var ghost: Dictionary = old.duplicate(true)
+			for key in ["ring_index","badge_index","battle_index","hit_index"]:
+				ghost.erase(key)
+			ghost.merge({"ghost":true,"guard":false,"focused":false,"health":0,"activity":"fallen","base_pose":Motion.FALL,"pose":Motion.FALL,"death_tick":int(_death_ticks[dead_id]),"attack_tick":-1000,"native_hit_tick":-1000,"hit_tick":-1000,"time_left":0.0},true)
+			_states[dead_id] = ghost
+			_ghost_ids.append(dead_id)
+			_transient.append(dead_id)
+			_apply_transient(ghost)
 	_group()
 	_render()
 	_sync_processing()
 
+func _event_age(at: int) -> float:
+	return (float(_tick-at)+_event_subtick)*TICK_SECONDS if at >= 0 and at <= _tick else 100000.0
 
-func _activity_motion(activity: String) -> int:
+func _apply_transient(state: Dictionary) -> void:
+	state.pose = state.base_pose
+	state.action_progress = -1.0
+	if state.ghost:
+		state.pose = Motion.FALL
+		state.action_progress = clampf(_event_age(int(state.death_tick))/0.55,0.0,1.0)
+		return
+	var attack := _event_age(int(state.attack_tick))
+	var hit := _event_age(int(state.native_hit_tick))
+	if int(state.attack_tick) == int(state.native_hit_tick) and attack < 0.4:
+		if attack < 0.2:
+			state.pose = Motion.SLASH
+			state.action_progress = attack/0.2
+		else:
+			state.pose = Motion.HIT
+			state.action_progress = (attack-0.2)/0.2
+	elif hit < 0.35 and hit <= attack:
+		state.pose = Motion.HIT
+		state.action_progress = hit/0.35
+	elif attack < 0.4:
+		state.pose = Motion.SLASH
+		state.action_progress = attack/0.4
+	elif state.base_pose in [Motion.SIT,Motion.SLEEP]:
+		var rest_age := _event_age(int(state.get("rest_transition_tick",-1000)))
+		if rest_age < 0.35:
+			state.pose = Motion.SIT_DOWN if state.base_pose == Motion.SIT else Motion.LIE_DOWN
+			state.action_progress = rest_age/0.35
+	elif state.base_pose == Motion.IDLE:
+		var exit_age := _event_age(int(state.get("rest_exit_tick",-1000)))
+		if exit_age < 0.35:
+			state.pose = Motion.GET_UP
+			# Two exact 6-bit progress ranges within the 7-bit pose slot.
+			state.action_progress = float(roundi(exit_age/0.35*63.0)+(64 if state.get("rest_exit_sleep",false) else 0))/127.0
+
+func _activity_motion(activity: String, energy: int = 100, tick: int = -1) -> int:
 	match activity:
 		"gathering":
 			return Motion.GATHER
@@ -260,7 +382,10 @@ func _activity_motion(activity: String) -> int:
 		"eating":
 			return Motion.EAT
 		"resting":
-			return Motion.REST
+			if tick < 0:
+				return Motion.REST
+			var day_tick := (tick % 1200 + 300) % 1200
+			return Motion.SLEEP if energy <= 30 or day_tick < 250 or day_tick >= 1000 else Motion.SIT
 		"fighting":
 			return Motion.READY
 		_:
@@ -286,7 +411,7 @@ func _group() -> void:
 	_groups["hits"] = []
 	detailed_count = 0
 	enhanced_count = 0
-	for id in active_ids:
+	for id in active_ids + _ghost_ids:
 		var state: Dictionary = _states[id]
 		if state.detail:
 			var species: String = state.species
@@ -294,7 +419,7 @@ func _group() -> void:
 			if not _meshes.has(key):
 				var mesh: ArrayMesh = Models.mesh_for(species) if state.enhanced else ClassicModels.mesh_for(species)
 				if state.enhanced and mesh.custom_aabb == AABB():
-					mesh.custom_aabb = mesh.get_aabb().grow(0.55)
+					mesh.custom_aabb = mesh.get_aabb().grow(1.7)
 				var material := _motion_material if state.enhanced else ClassicModels.model_material()
 				_meshes[key] = _new_batch(mesh, material, true)
 			if not _groups.has(key):
@@ -304,15 +429,15 @@ func _group() -> void:
 			_groups[key].append(id)
 			detailed_count += 1
 			enhanced_count += int(state.enhanced)
-			if state.guard:
+			if state.guard and not state.ghost:
 				state.badge_index = _groups.badges.size()
 				_groups.badges.append(id)
 		elif not state.indoors:
 			_groups.marks.append(id)
-		if not state.indoors and (state.guard or state.activity in ["fighting","withdrawing"]):
+		if not state.ghost and not state.indoors and (state.guard or state.activity in ["fighting","withdrawing"]):
 			state.battle_index = _groups.battle.size()
 			_groups.battle.append(id)
-		if not state.indoors and _tick >= 0 and _tick - int(state.hit_tick) in range(9):
+		if not state.ghost and not state.indoors and _tick >= 0 and _tick - int(state.hit_tick) in range(9):
 			state.hit_index = _groups.hits.size()
 			_groups.hits.append(id)
 		if state.focused:
@@ -339,6 +464,7 @@ func _process(delta: float) -> void:
 	if not _clock_running or (enhanced_count == 0 and _moving.is_empty()):
 		return
 	var step_delta := delta * _clock_speed
+	_event_subtick = minf(0.999,_event_subtick+step_delta/TICK_SECONDS)
 	if enhanced_count > 0:
 		_clock_seconds = fposmod(_clock_seconds + step_delta, CLOCK_PERIOD)
 		_sync_gpu_clock()
@@ -355,7 +481,8 @@ func _process(delta: float) -> void:
 		state.display_position = from.lerp(target, t) + Vector3.UP * sin(t * PI) * 0.050
 		if left <= 0.0:
 			state.display_position = target
-			state.pose = state.activity_pose
+			state.base_pose = state.activity_pose
+			_apply_transient(state)
 			_moving.remove_at(i)
 		_render_detail(state, left <= 0.0)
 		if state.has("ring_index"):
@@ -367,6 +494,12 @@ func _process(delta: float) -> void:
 		if state.has("hit_index"):
 			_render_hit(state)
 		i -= 1
+	for transient_id in _transient:
+		var actor: Dictionary = _states.get(transient_id,{})
+		if actor.is_empty():
+			continue
+		_apply_transient(actor)
+		_render_detail(actor,true)
 	_sync_processing()
 
 
@@ -379,9 +512,11 @@ func _render_detail(state: Dictionary, update_pose: bool) -> void:
 	if update_pose:
 		var custom: Color = state.tint
 		var phase := int(state.phase)
-		if int(state.pose) == Motion.WALK:
-			phase = (phase + 128 * int(state.stride)) & 255
-		custom.a = float(256 * int(state.pose) + phase) / 2048.0 if state.enhanced else 1.0
+		if int(state.pose) in [Motion.WALK,Motion.RUN]:
+			phase = (phase + 64 * int(state.stride)) & 127
+		if state.action_progress >= 0.0:
+			phase = roundi(clampf(state.action_progress,0.0,1.0)*127.0)
+		custom.a = float(128 * int(state.pose) + phase) / 2048.0 if state.enhanced else 1.0
 		batch.set_instance_custom_data(i, custom)
 
 

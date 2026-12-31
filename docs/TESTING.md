@@ -60,3 +60,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 - `cargo test --workspace --locked`：249 passed／0 failed／7 ignored（既有忽略；不算成功測試）。`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --locked -p genesis-bridge` 通過。
 - native Rust：立即消失、種子與氣候一致、有限區域槽位、重複採集、石材山區、遮蔽及舊 v9/v18 的 v19 遷移真實測試，學習 v3 與舊 sidecar 不互用。
 - Godot：隔離 `target/ecology-random-ui-20261231` 使用獨立 user dir 確認 3D 採盡消失、原先採得 24 木材、保存重開沒有舊樹、從另一個合法格取得新來源。舊固定生長測試保留為 legacy fixture。最終最新原生 bridge 實跑 `GENESIS_SMOKE_OK` 共 30 個成功標記、`GENESIS_NATURAL_TERRAIN_UI_OK`，兩程序 exit 0，無 Script Error。Windows/Linux 必要 CI 尚未觸發。
+
+
+### P07-T36-R01 動作回歸
+- 原生 bridge motion_history 單元測試：正傷害接觸／死亡獨立窗口、事件雜訊不驅逐、到期及清除、容量上限。
+- `tools/resident_full_motion_probe.gd`：四種族關節資料、休息分類、接觸及倒地事件保留、不可選取殘影、暫停、期限、起身／坐下／躺下及世界重置。
+- `tools/resident_native_motion_probe.gd`：真正原生文明交鋒、受擊、休息、死亡，無外部模型；兩 probe 皆納入 `tools/run_client.py --smoke`。本機 Godot 4.4.1 兩 probe 及主場景 30 標記均 exit 0；完整 Rust workspace 251/0/7，fmt、clippy、bridge build PASS。遠端 CI 尚未執行。

@@ -1,7 +1,7 @@
 extends RefCounted
 ## Original near-camera figures. +Z faces forward, Y=0 is the floor.
 ## UV = linear material RG, UV2 = linear material B / cloth dye weight.
-## CUSTOM0 = (rigid limb ID, joint X, joint Y, joint Z); the animator shares
+## CUSTOM0 = (limb ID, joint X, joint Y, joint Z); CUSTOM1 = species hip, knee, elbow and shoulder. The animator shares
 ## one shader and one mesh surface per species, with no node per body part.
 
 const STATIC := 0
@@ -9,16 +9,19 @@ const LEFT_ARM := 1
 const RIGHT_ARM := 2
 const LEFT_LEG := 3
 const RIGHT_LEG := 4
+const SLASH_STREAK := 5
 static var _cache: Dictionary = {}
 
 
 class Builder:
 	var surface := SurfaceTool.new()
 	var joint := Color(0, 0, 0, 0)
+	var metrics := Color(0,0,0,0)
 
 	func _init() -> void:
 		surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 		surface.set_custom_format(0, SurfaceTool.CUSTOM_RGBA_FLOAT)
+		surface.set_custom_format(1, SurfaceTool.CUSTOM_RGBA_FLOAT)
 
 	func part(id: int, pivot: Vector3 = Vector3.ZERO) -> void:
 		joint = Color(float(id), pivot.x, pivot.y, pivot.z)
@@ -28,6 +31,7 @@ class Builder:
 		surface.set_uv(Vector2(c.r, c.g))
 		surface.set_uv2(Vector2(c.b, c.a))
 		surface.set_custom(0, joint)
+		surface.set_custom(1, metrics)
 		surface.add_vertex(p)
 
 	func tri(a: Vector3, b: Vector3, c: Vector3, tint: Color, outside: Vector3) -> void:
@@ -324,6 +328,13 @@ static func _arms(g: Builder, p: Look) -> void:
 		g.prism(thumb + Vector3(-side * 0.022, -0.026, 0.004), thumb + Vector3(side * 0.010, -0.023, 0.007),
 			thumb + Vector3(side * 0.018, 0.020, 0), Vector3(0, 0, -w * 0.50), _ink(p.skin))
 
+		if side > 0.0:
+			# A graphic motion cue, not equipment. Degenerate outside Slash.
+			g.part(SLASH_STREAK,joint)
+			var a := wrist + Vector3(-0.03,-0.05,0.04)
+			g.tri(a,a+Vector3(0.10,-0.13,0.04),a+Vector3(0.17,-0.39,0.04),_ink(Color("#a8e6ed")),Vector3.FORWARD)
+			g.tri(a,a+Vector3(0.17,-0.39,0.04),a+Vector3(0.04,-0.27,0.04),_ink(Color("#f0ffff")),Vector3.FORWARD)
+
 
 static func _head(g: Builder, p: Look) -> void:
 	g.part(STATIC)
@@ -491,6 +502,7 @@ static func mesh_for(species: String) -> ArrayMesh:
 		return _cache[kind]
 	var look := Look.new(kind)
 	var geometry := Builder.new()
+	geometry.metrics = Color(look.hip + 0.012,look.hip*0.52,lerpf(look.hip,look.neck-0.108,0.43),look.shoulder)
 	_body(geometry, look)
 	_legs(geometry, look)
 	_arms(geometry, look)
