@@ -215,6 +215,7 @@ func _run() -> void:
 		["invalid_acceptor","broken","無效會議回覆","Invalid meeting response"],
 		["invalid_confirmation","broken","無效會議回覆","Invalid meeting response"],
 		["deadline","expired","會議期限已到","Meeting deadline elapsed"],
+		["agenda_stalled","no_consensus","議題未能推進","Agenda stalled"],
 		["retry_invalid_response","discussing","補問中","Retry pending"]
 	]
 	for zh in [true,false]:
@@ -497,6 +498,47 @@ func _run() -> void:
 		filter.select(0)
 		filter.item_selected.emit(0)
 		categories[0].pressed.emit()
+	# Typed trade agenda, exact directional terms and actual economy event.
+	for zh in [true,false]:
+		if app.chinese!=zh:app._toggle_language()
+		await settle()
+		panel._select_page(1)
+		var trade:Dictionary=pending.duplicate(true)
+		trade.agenda="trade"
+		trade.agenda_stage="proposal"
+		trade.meeting_state="proposed"
+		trade.offer={"agreement":"trade:wood:10:food:5","proposer":1,"trade_terms":{"offer":"wood","offer_count":10,"request":"food","request_count":5},"peer_accepted":false}
+		panel.set_data({"enabled":true,"groups":[trade.duplicate(true)]},123)
+		await settle()
+		check(list.get_item_text(0).contains("貿易" if zh else "Trade"),"trade agenda omitted")
+		trade.offer.token="22"
+		trade.turns=[
+			{"id":"offer-first","source":"model","speaker_kind":"tribe","speaker_id":2,"intent":"propose","proposal":"trade:food:5:wood:5","proposal_token":"11","tick":92,"status":"recorded","text_zh":"先提案","text_en":"Initial proposal"},
+			{"id":"offer-counter","source":"model","speaker_kind":"tribe","speaker_id":1,"intent":"propose","proposal":"trade:wood:10:food:5","proposal_token":"22","counterproposal":true,"tick":93,"status":"recorded","text_zh":"反提案","text_en":"Counterproposal"}
+		]
+		panel.set_data({"enabled":true,"groups":[trade.duplicate(true)]},123)
+		await settle()
+		check(panel.evidence_text().contains("反提案 1" if zh else "Counterproposal 1"),"native counterproposal version omitted")
+		check(panel.evidence_text().contains("10") and panel.evidence_text().contains("5") and panel.evidence_text().contains("木材" if zh else "Wood") and panel.evidence_text().contains("糧食" if zh else "Food"),"typed directional trade terms omitted")
+		trade.agenda_stage="result"
+		trade.meeting_state="confirmed"
+		trade.reason="native_confirmed"
+		trade.events=[{"tick":98,"native_event":{"tick":98,"kind":{"type":"economy","event":{"type":"traded","from":1,"to":2,"offer":"wood","offer_count":10,"request":"food","request_count":5}}}}]
+		panel.set_data({"enabled":true,"groups":[trade.duplicate(true)]},123)
+		await settle()
+		var result_label=node(panel,"DialogueMeetingResult") as Label
+		check(result_label.text.contains("貿易已結算" if zh else "Trade settled") and result_label.tooltip_text.contains("Tick 98"),"native completed trade not visible")
+		trade.events[0].native_event.kind.event.to=3
+		panel.set_data({"enabled":true,"groups":[trade.duplicate(true)]},123)
+		await settle()
+		check(not result_label.text.contains("貿易已結算" if zh else "Trade settled"),"wrong pair fabricated trade")
+		trade.events=[]
+		trade.meeting_state="rejected"
+		trade.reason="native_rejected"
+		trade.trade_rejection={"economy":"not_enough_stock"}
+		panel.set_data({"enabled":true,"groups":[trade.duplicate(true)]},123)
+		await settle()
+		check(result_label.text.contains("庫存不足" if zh else "Insufficient stock") and panel.evidence_text().contains("庫存不足" if zh else "Insufficient stock"),"typed stock failure omitted")
 	var raw_fixture={"id":"stale-fixture","actor_kind":"tribe","actor_id":1,"tick":100,"evaluated_tick":251,"observation_age_ticks":151,"response_received":true,"status":"stale","source":"model","model":"fixture","profile":"a","latency_ms":11551,"error_kind":"stale","thinking_strength":"deep","max_output_tokens":512,"timeout_ms":45000,"reasoning_support":"unverified","thinking_enabled":false,"reasoning_budget_applied":null,"available_action_count":3}
 	win._set_dialogue_view(false)
 	win._filtered=[raw_fixture]

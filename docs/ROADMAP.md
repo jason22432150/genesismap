@@ -313,3 +313,11 @@
 - [x] 原生 ledger 與 runtime 綁定確切雙人、世代、ticket、期待發言者；自然 worker/歷史/授權/取消與 Tick、牆鐘上限；原生回覆、實際事件 outcome；測試交替、同人重派、併行、撤銷、失效、離開、期限與零額外呼叫。
 - [x] UI 識別已觀察戰鬥與公開爭執／拒絕／求助／交易意圖、等待及結束，保留篩選、既有會議結果、雙語窄畫面，先 RED 後 GREEN。
 - [x] 合成 HTTP 回歸及實際原生橋接、Rust 全套 fmt/Clippy、Godot scope、Python、MCP、獨立審查；更新紀錄，本機 Commit；完整標準 smoke 與跨平台 CI 未跑不得聲稱通過。
+
+### P07-T50-R05｜可結算真實貿易與議程收斂
+> 使用 Superpowers writing-plans、test-driven-development、requesting-code-review、verification-before-completion；實際本機工作目錄，無新依賴、不推送、不打包。修訂不增加任務總數。
+- [x] Core：對 exact pair/terms 建立 pure readiness、候選 generator 及原子 settlement；先測合法交換/守恆、失效/近距/敵對/容量/冷卻/錯對象與零變更，既有 diplomacy/eco 不改。
+- [x] Provider：正式會議 schema 仍閉合 wait + intent + speech，動態窄化主機精確 trade ID（四類/2,5,10/不同物資/完整格式）；舊 pact/peace、所有非法 extra fields、未選候選等回歸。
+- [x] Ledger/runtime：議題固定、資料真實、第一輪雙方討論後移除 discuss、單一釐清對、有限反提案及同意 token；候選與票據 immutable、冷卻和失效保護、無共識不假造事件。先測重複話術不可再循環、同條款反方向不可重提、真正貿易結果、缺貨拒絕、雙方獨立接受、跨世界與撤銷、舊票據/限額。
+- [x] UI：議題/條款/反提案、原生 trade 守恆結果、具體失敗理由及繁英/窄畫面；既有正式外交、居民 725 介面檢查保留。
+- [x] 合成 HTTP 完整議程與真正庫存交換，建置實際原生橋接、Rust 全套 fmt/test/clippy、Godot 原生/完整 smoke、Python/MCP；獨立審查、文件、本機 Commit；Windows/Linux CI 尚未觸發不得冒稱成功。

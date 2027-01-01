@@ -263,10 +263,91 @@ func _intent_name(raw: String) -> String:
 
 # Human-readable descriptions of the exact closed native action. Raw JSON
 # remains in the existing diagnostic view, not the player's conversation card.
+func _meeting_topic(group:Dictionary)->String:
+	match str(group.get("agenda","")):
+		"trade":return _tr("貿易","Trade")
+		"pact":return _tr("結盟","Alliance")
+		"peace":return _tr("和平","Peace")
+		"discussion":return _tr("交流","Discussion")
+	return ""
+
+func _commodity_name(value:String)->String:
+	match value:
+		"food":return _tr("糧食","Food")
+		"wood":return _tr("木材","Wood")
+		"stone":return _tr("石材","Stone")
+		"planks":return _tr("木板","Planks")
+	return ""
+
+func _trade_terms(raw:Variant)->Dictionary:
+	var parts:=str(raw).split(":")
+	if parts.size()!=5 or parts[0]!="trade" or parts[1]==parts[3]:return {}
+	if _commodity_name(parts[1]).is_empty() or _commodity_name(parts[3]).is_empty():return {}
+	if parts[2] not in ["2","5","10"] or parts[4] not in ["2","5","10"]:return {}
+	return {"offer":parts[1],"offer_count":int(parts[2]),"request":parts[3],"request_count":int(parts[4])}
+
+func _trade_terms_text(terms:Dictionary)->String:
+	return _tr("付出 %d %s；取得 %d %s","Gives %d %s; receives %d %s")%[terms.offer_count,_commodity_name(terms.offer),terms.request_count,_commodity_name(terms.request)]
+
+func _trade_offer_number(group:Dictionary)->int:
+	# Count only host-issued, distinct proposal tokens visible in actual
+	# public records; never guess from prose or from the token's number.
+	var offer:Variant=group.get("offer")
+	if not offer is Dictionary or _trade_terms(offer.get("agreement")).is_empty():return 0
+	var tokens:Array=[]
+	for row in group.get("turns",[]):
+		if not row is Dictionary or row.get("intent")!="propose" or _trade_terms(row.get("proposal")).is_empty():continue
+		var token:Variant=row.get("proposal_token")
+		if token is String and not token.is_empty() and token not in tokens:tokens.append(token)
+	return tokens.size() if not tokens.is_empty() and tokens[-1]==offer.get("token") else 0
+
+func _confirmed_trade(group:Dictionary)->Dictionary:
+	if group.get("agenda")!="trade":return {}
+	var offer:Variant=group.get("offer")
+	if not offer is Dictionary:return {}
+	var terms:=_trade_terms(offer.get("agreement"))
+	if terms.is_empty():return {}
+	var pair:Array=[]
+	for participant in group.get("participants",[]):
+		if participant is Dictionary and participant.get("kind")=="tribe":pair.append(participant.get("id"))
+	if pair.size()!=2 or pair[0]==pair[1]:return {}
+	for row in group.get("events",[]):
+		if not row is Dictionary:continue
+		var native:Variant=row.get("native_event")
+		if not native is Dictionary:continue
+		var kind:Variant=native.get("kind")
+		if not kind is Dictionary or kind.get("type")!="economy":continue
+		var event:Variant=kind.get("event")
+		if not event is Dictionary or event.get("type")!="traded":continue
+		if event.get("from")==event.get("to") or event.get("from") not in pair or event.get("to") not in pair or event.get("from")!=offer.get("proposer"):continue
+		if event.get("offer")!=terms.offer or event.get("offer_count")!=terms.offer_count or event.get("request")!=terms.request or event.get("request_count")!=terms.request_count:continue
+		return {"terms":terms,"from":event.from,"to":event.to,"tick":native.get("tick")}
+	return {}
+
+func _trade_rejection_text(group:Dictionary)->String:
+	var raw:Variant=group.get("trade_rejection")
+	var code:=str(raw.get("economy","")) if raw is Dictionary else str(raw)
+	match code:
+		"not_enough_stock":return _tr("庫存不足","Insufficient stock")
+		"inventory_full":return _tr("庫存容量不足","Inventory full")
+		"not_contactable","wrong_location":return _tr("無法接觸","Not contactable")
+		"hostile":return _tr("敵對關係","Hostile relation")
+		"cooldown":return _tr("外交冷卻尚未結束","Diplomatic cooldown active")
+		"not_complementary":return _tr("資源需求不互補","Resources not complementary")
+		"unknown_tribe":return _tr("部落不存在","Unknown tribe")
+		"invalid_quantity":return _tr("數量無效","Invalid quantity")
+		"invalid_resource","trade_same_commodity":return _tr("交易物資無效","Invalid trade commodity")
+		"trade_same_party":return _tr("交易雙方相同","Same trading party")
+		"missing_building":return _tr("缺少必要建築","Required building missing")
+	return ""
+
 func _proposal_name(raw: Variant) -> String:
 	if raw==null or str(raw).is_empty():return "—"
 	if str(raw)=="pact":return _tr("提議結盟","Propose alliance")
 	if str(raw)=="peace":return _tr("提議和平","Propose peace")
+	if str(raw).begins_with("trade:"):
+		var terms:=_trade_terms(raw)
+		return _tr("無法辨識的提案","Unrecognized proposal") if terms.is_empty() else _tr("交易提案：","Trade proposal: ")+_trade_terms_text(terms)
 	var value:Variant=raw if raw is Dictionary else JSON.parse_string(str(raw))
 	if not value is Dictionary:return _tr("無法辨識的提案","Unrecognized proposal")
 	var action:=str(value.get("action",""))
@@ -474,6 +555,7 @@ func _meeting_reason_name(raw:String) -> String:
 		"retry_invalid_response":return _tr("補問中","Retry pending")
 		"attempt_limit":return _tr("已達派發次數上限","Dispatch limit reached")
 		"repeated_discussion":return _tr("討論無進展","Discussion stalled")
+		"agenda_stalled":return _tr("議題未能推進","Agenda stalled")
 		"invalid_meeting_intent","invalid_acceptor","invalid_confirmation":return _tr("無效會議回覆","Invalid meeting response")
 		"participant_declined":return _tr("與會者拒絕","Participant declined")
 		"participant_deferred":return _tr("與會者延期","Participant deferred")
@@ -495,11 +577,12 @@ func _meeting_caption(group: Dictionary) -> String:
 	var reason:=_meeting_reason(group)
 	var state:=_meeting_state_name(str(group.get("meeting_state","")))
 	match reason:
-		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","attempt_limit","repeated_discussion","participant_deferred","participant_declined","waiting_for_native_cooldown":
+		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","attempt_limit","repeated_discussion","agenda_stalled","participant_deferred","participant_declined","waiting_for_native_cooldown":
 			return _meeting_reason_name(reason)
 		"retry_invalid_response":
 			return state+" · "+_meeting_reason_name(reason)
 		"native_confirmed":
+			if not _confirmed_trade(group).is_empty():return _tr("貿易已結算","Trade settled")
 			var agreement:=_confirmed_native_agreement(group)
 			if not agreement.is_empty():return _tr("結盟","Alliance confirmed") if agreement.kind=="pact" else _tr("和平","Peace confirmed")
 		"native_rejected":
@@ -570,6 +653,9 @@ func _native_rejection_name(reason:String)->String:
 func _native_rejection_caption(group:Dictionary)->String:
 	var prefix:=_tr("原生結算拒絕","Native settlement rejected")
 	var unavailable:=_tr("原生拒絕原因未提供","Native rejection reason unavailable")
+	if group.get("agenda")=="trade":
+		var detail:=_trade_rejection_text(group)
+		return _tr("原生貿易拒絕","Native trade rejected")+" · "+(detail if not detail.is_empty() else unavailable)
 	var declared:Variant=group.get("native_rejection")
 	var declared_name:=_native_rejection_name(str(declared))
 	var verified:=_verified_native_diplomacy(group,"rejected")
@@ -614,6 +700,8 @@ func _show_meeting_header(group:Dictionary)->void:
 	var current:=keys.find(stage)
 	if current>=0:captions[current]="【"+captions[current]+"】"
 	var full_agenda:=" › ".join(captions) if current>=0 else _tr("會議議程未確認","Meeting agenda unconfirmed")
+	var topic:=_meeting_topic(group)
+	if not topic.is_empty():full_agenda=topic+" · "+full_agenda
 	_meeting_agenda.tooltip_text=full_agenda
 	_meeting_agenda.text=("%d/5 · %s"%[current+1,captions[current]]) if _agenda_condensed and current>=0 else full_agenda
 	var prefix:=_tr("會議結果：","Meeting result: ") if stage=="result" else _tr("會議進度：","Meeting progress: ")
@@ -629,6 +717,13 @@ func _show_meeting_header(group:Dictionary)->void:
 		_meeting_result.text+=" · "+_native_wait_text(group,_agenda_condensed)
 		_meeting_result.tooltip_text+=" · "+wait_detail
 	if stage=="result" and reason=="native_confirmed":
+		var trade:=_confirmed_trade(group)
+		if not trade.is_empty():
+			var trade_title:=_tr("貿易已結算","Trade settled")+" · #%d → #%d"%[trade.from,trade.to]
+			var terms:=_trade_terms_text(trade.terms)
+			_meeting_result.text=prefix+trade_title+(" · "+terms if not _agenda_condensed else "")
+			_meeting_result.tooltip_text=prefix+trade_title+" · "+terms+" · Tick "+str(trade.tick)
+			return
 		var agreement:=_confirmed_native_agreement(group)
 		if agreement.is_empty():
 			_meeting_result.text=prefix+_tr("原生已結算 · 原生事件明細未提供","Settled · Native event details unavailable")
@@ -696,7 +791,9 @@ func _ordinary_summary(group:Dictionary)->String:
 
 func _group_caption(group:Dictionary)->String:
 	var title:=_localized(group,"title")
-	if group.get("kind")=="meeting":return title+" · "+_meeting_caption(group)
+	if group.get("kind")=="meeting":
+		var topic:=_meeting_topic(group)
+		return title+(" · "+topic if not topic.is_empty() else "")+" · "+_meeting_caption(group)
 	var summary:=_ordinary_summary(group)
 	return title if summary.is_empty() else summary+" · "+title
 
@@ -925,9 +1022,21 @@ func _show_evidence(group: Dictionary) -> void:
 		var offer:Variant=group.get("offer")
 		if offer is Dictionary:
 			_proposal.text=_proposal_name(offer.get("agreement"))
+			if not _trade_terms(offer.get("agreement")).is_empty() and offer.get("proposer")!=null:
+				_proposal.text=_actor("tribe",offer.proposer)+" · "+_proposal.text
+				var offer_number:=_trade_offer_number(group)
+				if offer_number>1:_proposal.text=_tr("反提案 %d：","Counterproposal %d: ")%(offer_number-1)+_proposal.text
+				elif bool(selected.get("counterproposal",false)) and selected.get("proposal_token")==offer.get("token"):
+					_proposal.text=_tr("反提案：","Counterproposal: ")+_proposal.text
+				if not _trade_terms(selected.get("proposal")).is_empty() and selected.get("proposal_token")!=offer.get("token"):
+					_proposal.text+="\n"+_tr("選取發言：","Selected speech: ")+_proposal_name(selected.get("proposal"))
 			if bool(offer.get("peer_accepted",false)):
 				_proposal.text+="\n"+(_tr("對方曾同意","Peer previously accepted") if _meeting_stage(group)=="result" else _tr("對方已同意（尚未結算）","Peer accepted (not settled)"))
 
+		var topic:=_meeting_topic(group)
+		if not topic.is_empty():_processing.text+="\n"+_tr("議題：","Agenda: ")+topic
+		var settled_trade:=_confirmed_trade(group) if _meeting_reason(group)=="native_confirmed" else {}
+		if not settled_trade.is_empty():_processing.text+="\n"+_tr("原生貿易已結算：","Native trade settled: ")+_actor("tribe",settled_trade.from)+" · "+_trade_terms_text(settled_trade.terms)+" · "+_actor("tribe",settled_trade.to)+" · Tick "+str(settled_trade.tick)
 		var meeting_reason:=_meeting_reason(group)
 		if not meeting_reason.is_empty():
 			_processing.text+="\n"+_tr("會議原因：","Meeting reason: ")+(_native_rejection_caption(group) if meeting_reason=="native_rejected" else _meeting_reason_name(meeting_reason))

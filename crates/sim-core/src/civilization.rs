@@ -38,6 +38,31 @@ pub enum BilateralReadiness {
     CoolingDown { ready_tick: u64 },
     Rejected { reason: DiplomaticRejection },
 }
+/// Exact host-authored, actor-oriented barter terms. Not a queued command.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BilateralTradeTerms {
+    pub offer: Commodity,
+    pub offer_count: u16,
+    pub request: Commodity,
+    pub request_count: u16,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BilateralTradeRejection {
+    NotContactable,
+    Hostile,
+    Cooldown,
+    NotComplementary,
+    Economy(EconomyRejection),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BilateralTradeReadiness {
+    Ready,
+    CoolingDown { ready_tick: u64 },
+    Rejected { reason: BilateralTradeRejection },
+}
 const MEETING_CONTACT_RANGE: u64 = 24;
 
 words!(SocialChoice {
@@ -826,6 +851,200 @@ fn civic_trade_order(a: &Tribe, b: &Tribe, residents: &[Resident]) -> Option<Tri
 }
 
 impl Simulation {
+    fn bilateral_trade_parties(
+        &self,
+        actor: u64,
+        target: u64,
+    ) -> Result<(usize, usize, u64), BilateralTradeRejection> {
+        use BilateralTradeRejection as R;
+        if !self.bilateral_contact(actor, target) {
+            return Err(R::NotContactable);
+        }
+        if self.relations.status(actor, target) == RelationStatus::Hostile {
+            return Err(R::Hostile);
+        }
+        let a = self
+            .tribes
+            .iter()
+            .position(|t| t.id == actor)
+            .ok_or(R::NotContactable)?;
+        let b = self
+            .tribes
+            .iter()
+            .position(|t| t.id == target)
+            .ok_or(R::NotContactable)?;
+        let civ = self.civilization.as_ref().ok_or(R::NotContactable)?;
+        let mut ready_tick = self.tick;
+        for id in [actor, target] {
+            let last = civ.cultures[&id].last_model_decision;
+            if last != 0 && self.tick.saturating_sub(last) < CIVIC_PERIOD {
+                ready_tick = ready_tick.max(last.checked_add(CIVIC_PERIOD).ok_or(R::Cooldown)?);
+            }
+        }
+        Ok((a, b, ready_tick))
+    }
+
+    fn bilateral_trade_stocks(
+        a: &Tribe,
+        b: &Tribe,
+        residents: &[Resident],
+        terms: BilateralTradeTerms,
+    ) -> Result<(Stock, Stock), BilateralTradeRejection> {
+        use BilateralTradeRejection as R;
+        if ![2, 5, 10].contains(&terms.offer_count) || ![2, 5, 10].contains(&terms.request_count) {
+            return Err(R::Economy(EconomyRejection::InvalidQuantity));
+        }
+        let stocks = economy::check_trade(
+            a,
+            b,
+            residents,
+            (terms.offer, terms.offer_count),
+            (terms.request, terms.request_count),
+        )
+        .map_err(R::Economy)?;
+        let surplus = |t: &Tribe, offer, request, count| {
+            t.economy.stock.count(offer)
+                >= t.economy
+                    .stock
+                    .count(request)
+                    .saturating_add(u32::from(count))
+        };
+        if !surplus(a, terms.offer, terms.request, terms.offer_count)
+            || !surplus(b, terms.request, terms.offer, terms.request_count)
+        {
+            return Err(R::NotComplementary);
+        }
+        Ok(stocks)
+    }
+
+    /// Pure current exact-pair legality. A cooldown is a lower bound, not a reserve.
+    pub fn bilateral_trade_readiness(
+        &self,
+        actor: u64,
+        target: u64,
+        terms: BilateralTradeTerms,
+    ) -> BilateralTradeReadiness {
+        use BilateralTradeReadiness::*;
+        let (a, b, ready_tick) = match self.bilateral_trade_parties(actor, target) {
+            Ok(v) => v,
+            Err(reason) => return Rejected { reason },
+        };
+        match Self::bilateral_trade_stocks(
+            &self.tribes[a],
+            &self.tribes[b],
+            &self.residents(),
+            terms,
+        ) {
+            Err(reason) => Rejected { reason },
+            Ok(_) if ready_tick > self.tick => CoolingDown { ready_tick },
+            Ok(_) => Ready,
+        }
+    }
+
+    /// A closed, bounded list of genuinely complementary legal exchanges.
+    pub fn bilateral_trade_candidates(&self, actor: u64, target: u64) -> Vec<BilateralTradeTerms> {
+        let Ok((a, b, _)) = self.bilateral_trade_parties(actor, target) else {
+            return Vec::new();
+        };
+        let residents = self.residents();
+        let items = [
+            Commodity::Food,
+            Commodity::Wood,
+            Commodity::Stone,
+            Commodity::Planks,
+        ];
+        let mut result = Vec::new();
+        for (offer_count, request_count) in [
+            (2, 2),
+            (5, 5),
+            (10, 10),
+            (10, 5),
+            (5, 10),
+            (2, 5),
+            (5, 2),
+            (2, 10),
+            (10, 2),
+        ] {
+            for offer in items {
+                for request in items {
+                    if offer == request {
+                        continue;
+                    }
+                    let terms = BilateralTradeTerms {
+                        offer,
+                        offer_count,
+                        request,
+                        request_count,
+                    };
+                    if Self::bilateral_trade_stocks(
+                        &self.tribes[a],
+                        &self.tribes[b],
+                        &residents,
+                        terms,
+                    )
+                    .is_ok()
+                    {
+                        result.push(terms);
+                        if result.len() == 8 {
+                            return result;
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// Both stocks are calculated before either is written. No queued or
+    /// alternate-target path; host owns exact consent and ticket validity.
+    pub fn settle_bilateral_trade(
+        &mut self,
+        actor: u64,
+        target: u64,
+        terms: BilateralTradeTerms,
+    ) -> Result<Event, BilateralTradeRejection> {
+        let (a, b, ready_tick) = self.bilateral_trade_parties(actor, target)?;
+        let (sa, sb) = Self::bilateral_trade_stocks(
+            &self.tribes[a],
+            &self.tribes[b],
+            &self.residents(),
+            terms,
+        )?;
+        if ready_tick > self.tick {
+            return Err(BilateralTradeRejection::Cooldown);
+        }
+        self.tribes[a].economy.stock = sa;
+        self.tribes[b].economy.stock = sb;
+        let civ = self.civilization.as_mut().expect("validated civilization");
+        for id in [actor, target] {
+            let culture = civ.cultures.get_mut(&id).expect("validated culture");
+            culture.last_decision = self.tick;
+            culture.last_model_decision = self.tick;
+        }
+        civ.record(Story {
+            tick: self.tick,
+            actor,
+            target,
+            scope: Scope::Tribe,
+            action: StoryAction::Trade,
+            model: true,
+            amount: i32::from(terms.offer_count),
+        });
+        Ok(Event {
+            tick: self.tick,
+            kind: EventKind::Economy {
+                event: EconomyEvent::Traded {
+                    from: actor,
+                    to: target,
+                    offer: terms.offer,
+                    offer_count: terms.offer_count,
+                    request: terms.request,
+                    request_count: terms.request_count,
+                },
+            },
+        })
+    }
+
     /// Exact current relation evidence; avoids cloning the entire table.
     pub fn relation_record(&self, actor: u64, peer: u64) -> Option<Relation> {
         self.relations.record(actor, peer)

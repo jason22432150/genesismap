@@ -2,8 +2,9 @@
 
 use genesis_ai::{AgentId, Ticket};
 use genesis_core::{
-    BilateralAgreement, BilateralReadiness, DiplomaticEvent, DiplomaticRejection, Event, EventKind,
-    Relation, RelationStatus, Simulation,
+    BilateralAgreement, BilateralReadiness, BilateralTradeReadiness, BilateralTradeRejection,
+    BilateralTradeTerms, Commodity, DiplomaticEvent, DiplomaticRejection, EconomyEvent, Event,
+    EventKind, Relation, RelationStatus, Simulation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -50,10 +51,154 @@ enum Intent {
     End,
 }
 
+fn commodity_zh(c: Commodity) -> &'static str {
+    match c {
+        Commodity::Food => "糧食",
+        Commodity::Wood => "木材",
+        Commodity::Stone => "石材",
+        Commodity::Planks => "木板",
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeetingProposal {
+    Relation(BilateralAgreement),
+    Trade(BilateralTradeTerms),
+}
+impl MeetingProposal {
+    fn id(self) -> String {
+        fn item(c: Commodity) -> &'static str {
+            match c {
+                Commodity::Food => "food",
+                Commodity::Wood => "wood",
+                Commodity::Stone => "stone",
+                Commodity::Planks => "planks",
+            }
+        }
+        match self {
+            Self::Relation(BilateralAgreement::Pact) => "pact".into(),
+            Self::Relation(BilateralAgreement::Peace) => "peace".into(),
+            Self::Trade(t) => format!(
+                "trade:{}:{}:{}:{}",
+                item(t.offer),
+                t.offer_count,
+                item(t.request),
+                t.request_count
+            ),
+        }
+    }
+    fn parse(id: &str) -> Option<Self> {
+        if id == "pact" {
+            return Some(Self::Relation(BilateralAgreement::Pact));
+        }
+        if id == "peace" {
+            return Some(Self::Relation(BilateralAgreement::Peace));
+        }
+        fn item(value: &str) -> Option<Commodity> {
+            Some(match value {
+                "food" => Commodity::Food,
+                "wood" => Commodity::Wood,
+                "stone" => Commodity::Stone,
+                "planks" => Commodity::Planks,
+                _ => return None,
+            })
+        }
+        fn qty(value: &str) -> Option<u16> {
+            Some(match value {
+                "2" => 2,
+                "5" => 5,
+                "10" => 10,
+                _ => return None,
+            })
+        }
+        let mut parts = id.split(':');
+        if parts.next()? != "trade" {
+            return None;
+        }
+        let t = BilateralTradeTerms {
+            offer: item(parts.next()?)?,
+            offer_count: qty(parts.next()?)?,
+            request: item(parts.next()?)?,
+            request_count: qty(parts.next()?)?,
+        };
+        (parts.next().is_none() && t.offer != t.request).then_some(Self::Trade(t))
+    }
+    fn trade_terms(self) -> Option<BilateralTradeTerms> {
+        match self {
+            Self::Trade(t) => Some(t),
+            _ => None,
+        }
+    }
+    fn same_terms(self, actor: u64, other: Self, other_actor: u64) -> bool {
+        match (self, other) {
+            (Self::Trade(a), Self::Trade(b)) if actor != other_actor => {
+                (a.offer, a.offer_count, a.request, a.request_count)
+                    == (b.request, b.request_count, b.offer, b.offer_count)
+            }
+            _ => self == other,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Agenda {
+    Trade,
+    Pact,
+    Peace,
+    Discussion,
+}
+impl Agenda {
+    fn choose(sim: &Simulation, actor: u64, peer: u64, stamp: PairStamp) -> Self {
+        if stamp.legal_agreement() == Some(BilateralAgreement::Peace) {
+            return Self::Peace;
+        }
+        if !sim.bilateral_trade_candidates(actor, peer).is_empty()
+            || !sim.bilateral_trade_candidates(peer, actor).is_empty()
+        {
+            return Self::Trade;
+        }
+        if stamp.legal_agreement() == Some(BilateralAgreement::Pact) {
+            Self::Pact
+        } else {
+            Self::Discussion
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeetingReadiness {
+    Ready,
+    CoolingDown { ready_tick: u64, trade: bool },
+    DiplomacyRejected(DiplomaticRejection),
+    TradeRejected(BilateralTradeRejection),
+}
+impl From<BilateralReadiness> for MeetingReadiness {
+    fn from(r: BilateralReadiness) -> Self {
+        match r {
+            BilateralReadiness::Ready => Self::Ready,
+            BilateralReadiness::CoolingDown { ready_tick } => Self::CoolingDown {
+                ready_tick,
+                trade: false,
+            },
+            BilateralReadiness::Rejected { reason } => Self::DiplomacyRejected(reason),
+        }
+    }
+}
+impl From<BilateralTradeReadiness> for MeetingReadiness {
+    fn from(r: BilateralTradeReadiness) -> Self {
+        match r {
+            BilateralTradeReadiness::Ready => Self::Ready,
+            BilateralTradeReadiness::CoolingDown { ready_tick } => Self::CoolingDown {
+                ready_tick,
+                trade: true,
+            },
+            BilateralTradeReadiness::Rejected { reason } => Self::TradeRejected(reason),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct MeetingResponse {
     intent: Intent,
-    proposal: Option<BilateralAgreement>,
+    proposal: Option<MeetingProposal>,
     speech: String,
 }
 
@@ -69,7 +214,7 @@ pub(crate) fn parse_response(raw: &str) -> Option<MeetingResponse> {
     struct Wire {
         action: String,
         meeting_intent: Intent,
-        proposal: Option<BilateralAgreement>,
+        proposal: Option<String>,
         speech: String,
     }
     let wire: Wire = serde_json::from_str(raw).ok()?;
@@ -91,7 +236,10 @@ pub(crate) fn parse_response(raw: &str) -> Option<MeetingResponse> {
     }
     Some(MeetingResponse {
         intent,
-        proposal: wire.proposal,
+        proposal: match wire.proposal {
+            Some(id) => Some(MeetingProposal::parse(&id)?),
+            None => None,
+        },
         speech: wire.speech,
     })
 }
@@ -169,7 +317,8 @@ impl PairStamp {
 struct Offer {
     token: u64,
     proposer: u64,
-    agreement: BilateralAgreement,
+    agreement: MeetingProposal,
+    clarification_turns: u8,
     /// The other party must explicitly accept, then the proposer separately
     /// confirms the very same host-generated offer version.
     peer_accepted: bool,
@@ -179,7 +328,8 @@ impl Offer {
         json!({
             "token": self.token.to_string(),
             "proposer":self.proposer,
-            "agreement":self.agreement,
+            "agreement":self.agreement.id(),
+            "trade_terms":self.agreement.trade_terms(),
             "peer_accepted":self.peer_accepted,
         })
     }
@@ -193,6 +343,7 @@ pub(crate) struct MeetingContext {
     actor: AgentId,
     epoch: u64,
     offer_token: Option<u64>,
+    proposals: Vec<MeetingProposal>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,13 +360,14 @@ struct Turn {
     ticket: Ticket,
     tick: u64,
     intent: Intent,
-    proposal: Option<BilateralAgreement>,
+    proposal: Option<MeetingProposal>,
     offer_token: Option<u64>,
+    counterproposal: bool,
     speech: String,
 }
 impl Turn {
     fn public_intent(&self) -> Value {
-        json!({"speaker_id":self.ticket.agent.subject(),"intent":self.intent,"proposal":self.proposal,"proposal_token":self.offer_token.map(|v|v.to_string()),"tick":self.tick,"public_speech":self.speech})
+        json!({"speaker_id":self.ticket.agent.subject(),"intent":self.intent,"proposal":self.proposal.map(MeetingProposal::id),"proposal_terms":self.proposal.and_then(MeetingProposal::trade_terms),"proposal_token":self.offer_token.map(|v|v.to_string()),"counterproposal":self.counterproposal,"tick":self.tick,"public_speech":self.speech})
     }
     fn view(&self, meeting_id: u64) -> Value {
         let text = &self.speech;
@@ -223,8 +375,9 @@ impl Turn {
             "id":format!("meeting:{meeting_id}:{}",self.ticket.serial),
             "speaker_kind":"tribe","speaker_id":self.ticket.agent.subject(),
             "source":"model","tick":self.tick,"text_zh":text,"text_en":text,
-            "intent":self.intent,"proposal":self.proposal,
-            "proposal_token":self.offer_token.map(|v|v.to_string()),
+            "intent":self.intent,"proposal":self.proposal.map(MeetingProposal::id),
+            "proposal_terms":self.proposal.and_then(MeetingProposal::trade_terms),
+            "proposal_token":self.offer_token.map(|v|v.to_string()),"counterproposal":self.counterproposal,
             "status":"recorded","error":null,"facts":null,
         })
     }
@@ -234,6 +387,7 @@ impl Turn {
 enum InvalidMeetingResponse {
     Intent,
     RepeatedDiscussion,
+    AgendaStalled,
 }
 fn normalized_discussion(text: &str) -> Option<String> {
     let normalized: String = text
@@ -252,12 +406,14 @@ struct Meeting {
     epoch: u64,
     pair: [u64; 2],
     stamp: PairStamp,
+    agenda: Agenda,
     expected: u64,
     deadline_ms: u64,
     phase: Phase,
     reason: Option<&'static str>,
     terminal_ms: Option<u64>,
     bound: Option<MeetingBinding>,
+    bound_proposals: Vec<MeetingProposal>,
     offer: Option<Offer>,
     turns: Vec<Turn>,
     native_event: Option<Event>,
@@ -266,6 +422,7 @@ struct Meeting {
     invalid_retry_used: bool,
     native_wait: Option<(u64, u64)>, // current Tick, ready Tick
     native_rejection: Option<DiplomaticRejection>,
+    trade_rejection: Option<BilateralTradeRejection>,
 }
 impl Meeting {
     fn includes(&self, actor: u64) -> bool {
@@ -302,23 +459,75 @@ impl Meeting {
     fn discussion_ready(&self) -> bool {
         self.discussion_sides().len() == 2
     }
-    /// Opening and the first two discussion turns remain available. After
-    /// both spoke, any proposed native agreement must be ready before another
-    /// dispatch; once offered, all later dispatches retain that exact offer.
-    fn native_readiness(&self, sim: &Simulation) -> Option<BilateralReadiness> {
-        let (actor, agreement) = if let Some(offer) = self.offer {
-            (offer.proposer, offer.agreement)
-        } else if self.phase == Phase::Discussing && self.discussion_ready() {
-            (self.expected, self.stamp.legal_agreement()?)
-        } else {
-            return None;
-        };
-        Some(sim.bilateral_agreement_readiness(actor, self.other(actor), agreement))
+    fn relation_agreement(&self) -> Option<BilateralAgreement> {
+        match self.agenda {
+            Agenda::Pact => Some(BilateralAgreement::Pact),
+            Agenda::Peace => Some(BilateralAgreement::Peace),
+            _ => None,
+        }
+    }
+    fn proposals(&self, sim: &Simulation) -> Vec<MeetingProposal> {
+        if !self.allowed_intents().contains(&Intent::Propose) {
+            return vec![];
+        }
+        if let Some(agreement) = self.relation_agreement() {
+            return vec![MeetingProposal::Relation(agreement)];
+        }
+        if self.agenda != Agenda::Trade {
+            return vec![];
+        }
+        sim.bilateral_trade_candidates(self.expected, self.other(self.expected))
+            .into_iter()
+            .map(MeetingProposal::Trade)
+            .filter(|p| {
+                !self.turns.iter().any(|t| {
+                    t.proposal.is_some_and(|old| {
+                        p.same_terms(self.expected, old, t.ticket.agent.subject())
+                    })
+                })
+            })
+            .collect()
+    }
+    fn native_readiness(&self, sim: &Simulation) -> Option<MeetingReadiness> {
+        if let Some(offer) = self.offer {
+            return Some(match offer.agreement {
+                MeetingProposal::Relation(a) => sim
+                    .bilateral_agreement_readiness(offer.proposer, self.other(offer.proposer), a)
+                    .into(),
+                MeetingProposal::Trade(t) => sim
+                    .bilateral_trade_readiness(offer.proposer, self.other(offer.proposer), t)
+                    .into(),
+            });
+        }
+        if self.phase == Phase::Discussing && self.discussion_ready() {
+            if self.agenda == Agenda::Trade {
+                // All legal candidates for this exact pair share the civic
+                // cooldown. Do not dispatch even the first proposal early.
+                // No feasible terms means no proposal: leave the honest
+                // decline/defer/end choices available, not a phantom wait.
+                return sim
+                    .bilateral_trade_candidates(self.expected, self.other(self.expected))
+                    .first()
+                    .map(|&terms| {
+                        sim.bilateral_trade_readiness(
+                            self.expected,
+                            self.other(self.expected),
+                            terms,
+                        )
+                        .into()
+                    });
+            }
+            return self.relation_agreement().map(|a| {
+                sim.bilateral_agreement_readiness(self.expected, self.other(self.expected), a)
+                    .into()
+            });
+        }
+        None
     }
     fn native_dispatch_ready(&self, sim: &Simulation) -> bool {
         matches!(
             self.native_readiness(sim),
-            None | Some(BilateralReadiness::Ready)
+            None | Some(MeetingReadiness::Ready)
         )
     }
     fn native_wait_fields(&self) -> Value {
@@ -328,6 +537,7 @@ impl Meeting {
             "native_current_tick":current,
             "native_wait_remaining_ticks":self.native_wait.map(|(current,ready)|ready.saturating_sub(current)),
             "native_rejection":self.native_rejection,
+            "trade_rejection":self.trade_rejection,
         })
     }
     fn allowed_intents(&self) -> Vec<Intent> {
@@ -336,19 +546,31 @@ impl Meeting {
             Phase::Inviting => vec![Invite, Defer, End],
             Phase::AwaitingResponse => vec![Accept, Decline, Defer, End],
             Phase::Discussing => {
-                let mut out = vec![Discuss, Decline, Defer, End];
-                if self.discussion_ready() && self.stamp.legal_agreement().is_some() {
+                let mut out = vec![Decline, Defer, End];
+                if !self.discussion_ready() {
+                    out.insert(0, Discuss);
+                } else if self.agenda != Agenda::Discussion {
                     out.push(Propose);
                 }
                 out
             }
             Phase::Proposed => {
-                let mut out = vec![Discuss, Decline, Defer, End];
-                if self
-                    .offer
-                    .is_some_and(|offer| offer.proposer != self.expected && !offer.peer_accepted)
-                {
-                    out.push(Accept);
+                let mut out = vec![Decline, Defer, End];
+                if let Some(offer) = self.offer {
+                    if offer.proposer != self.expected && !offer.peer_accepted {
+                        out.push(Accept);
+                        if offer.clarification_turns == 0 {
+                            out.insert(0, Discuss);
+                        }
+                        if self.agenda == Agenda::Trade
+                            && offer.clarification_turns != 1
+                            && self.turns.iter().filter(|t| t.intent == Propose).count() < 3
+                        {
+                            out.push(Propose);
+                        }
+                    } else if offer.proposer == self.expected && offer.clarification_turns == 1 {
+                        out.insert(0, Discuss);
+                    }
                 }
                 out
             }
@@ -362,14 +584,20 @@ impl Meeting {
                 }
                 out
             }
-            _ => Vec::new(),
+            _ => vec![],
         }
     }
     fn rejection(&self, response: &MeetingResponse) -> Option<InvalidMeetingResponse> {
-        if !self.allowed_intents().contains(&response.intent)
-            || response
-                .proposal
-                .is_some_and(|p| Some(p) != self.stamp.legal_agreement())
+        if !self.allowed_intents().contains(&response.intent) {
+            return Some(if response.intent == Intent::Discuss {
+                InvalidMeetingResponse::AgendaStalled
+            } else {
+                InvalidMeetingResponse::Intent
+            });
+        }
+        if response
+            .proposal
+            .is_some_and(|p| !self.bound_proposals.contains(&p))
         {
             return Some(InvalidMeetingResponse::Intent);
         }
@@ -395,12 +623,16 @@ impl Meeting {
         if !self.invalid_retry_used && self.attempts < self.limit.attempts() {
             self.invalid_retry_used = true;
             self.bound = None;
+            self.bound_proposals.clear();
             self.version = self.version.saturating_add(1);
             self.reason = Some("retry_invalid_response");
             "retry_invalid_response"
         } else if invalid == InvalidMeetingResponse::RepeatedDiscussion {
             self.finish(Phase::NoConsensus, "repeated_discussion", now);
             "repeated_discussion"
+        } else if invalid == InvalidMeetingResponse::AgendaStalled {
+            self.finish(Phase::NoConsensus, "agenda_stalled", now);
+            "agenda_stalled"
         } else {
             self.finish(Phase::Deferred, "invalid_meeting_intent", now);
             "invalid_meeting_intent"
@@ -411,8 +643,10 @@ impl Meeting {
         self.reason = Some(reason);
         self.terminal_ms = Some(now);
         self.bound = None;
+        self.bound_proposals.clear();
         if self.native_wait.take().is_some() && phase != Phase::Rejected {
             self.native_rejection = None;
+            self.trade_rejection = None;
         }
         self.version = self.version.saturating_add(1);
     }
@@ -421,20 +655,23 @@ impl Meeting {
             .native_event
             .as_ref()
             .map(|event| {
-                let (zh, en) = if matches!(
+                let (zh,en) = if let EventKind::Economy{event:EconomyEvent::Traded{from,to,offer,offer_count,request,request_count}}=event.kind {
+                    (format!("原生核心已完成物資交換：部落 {from} → {to}，{offer_count} {} 換 {request_count} {}。",commodity_zh(offer),commodity_zh(request)),
+                     format!("Native trade completed: Tribe {from} → {to}, {offer_count} {:?} for {request_count} {:?}.",offer,request))
+                } else if matches!(
                     event.kind,
                     EventKind::Diplomacy {
                         event: DiplomaticEvent::Changed { .. }
                     }
                 ) {
                     (
-                        "原生核心已確認雙方協議。",
-                        "The native core confirmed the bilateral agreement.",
+                        "原生核心已確認雙方協議。".into(),
+                        "The native core confirmed the bilateral agreement.".into(),
                     )
                 } else {
                     (
-                        "原生核心拒絕協議，未改變關係。",
-                        "The native core rejected the agreement; the relation did not change.",
+                        "原生核心拒絕協議，未改變關係。".into(),
+                        "The native core rejected the agreement; the relation did not change.".into(),
                     )
                 };
                 vec![json!({"tick":event.tick,"text_zh":zh,"text_en":en,"native_event":event})]
@@ -449,11 +686,11 @@ impl Meeting {
             "id":format!("meeting:{}",self.id),"meeting_id":self.id.to_string(),
             "title_zh":format!("外交會議 {} ↔ {}",self.pair[0],self.pair[1]),
             "title_en":format!("Meeting {} ↔ {}",self.pair[0],self.pair[1]),
-            "kind":"meeting","participants":self.pair.iter().map(|id|json!({"kind":"tribe","id":id})).collect::<Vec<_>>(),
+            "kind":"meeting","agenda":self.agenda,"participants":self.pair.iter().map(|id|json!({"kind":"tribe","id":id})).collect::<Vec<_>>(),
             "turns":self.turns.iter().map(|t|t.view(self.id)).collect::<Vec<_>>(),"events":native_events,
             "meeting_state":self.phase,"status":self.phase,"reason":reason,"meeting_reason":reason,
             "expected_speaker":if self.phase.active(){Some(self.expected)}else{None},
-            "waiting_for_model":self.bound.is_some(),"offer":self.offer.map(Offer::view),
+            "waiting_for_model":self.bound.is_some(),"offer":self.offer.map(Offer::view),"clarification_turns":self.offer.map(|o|o.clarification_turns),
             "attempts_dispatched":self.attempts,"attempts_limit":self.limit.attempts(),"attempts_remaining":self.limit.attempts().saturating_sub(self.attempts),"deadline_seconds":self.limit.deadline_seconds(),"invalid_retry_used":self.invalid_retry_used,
             "agenda_stage":self.phase.agenda_stage(),"discussion_sides":self.discussion_sides(),"discussion_ready":self.discussion_ready(),
         });
@@ -607,12 +844,14 @@ impl MeetingLedger {
             epoch: self.epoch,
             pair: [initiator, peer],
             stamp,
+            agenda: Agenda::choose(sim, initiator, peer, stamp),
             expected: initiator,
             deadline_ms,
             phase: Phase::Inviting,
             reason: None,
             terminal_ms: None,
             bound: None,
+            bound_proposals: vec![],
             offer: None,
             turns: Vec::new(),
             native_event: None,
@@ -621,6 +860,7 @@ impl MeetingLedger {
             invalid_retry_used: false,
             native_wait: None,
             native_rejection: None,
+            trade_rejection: None,
         });
         self.touched();
         Some(id)
@@ -648,8 +888,25 @@ impl MeetingLedger {
     pub fn context(&self, sim: &Simulation, now_ms: u64, actor: AgentId) -> Option<MeetingContext> {
         let m = self.ready(sim, now_ms, actor)?;
         let id = actor.subject();
-        let agreement = m.stamp.legal_agreement();
-        let allowed = m.allowed_intents();
+        let agreement = m.relation_agreement();
+        let proposals = m.proposals(sim);
+        let mut allowed = m.allowed_intents();
+        if proposals.is_empty() {
+            allowed.retain(|i| *i != Intent::Propose);
+        }
+        let ids = proposals
+            .iter()
+            .copied()
+            .map(MeetingProposal::id)
+            .collect::<Vec<_>>();
+        let trade_options = proposals
+            .iter()
+            .copied()
+            .filter_map(|p| {
+                p.trade_terms()
+                    .map(|terms| json!({"id":p.id(),"terms":terms}))
+            })
+            .collect::<Vec<_>>();
         let tribes = sim.tribes();
         let residents = sim.residents();
         let civ = sim.civilization()?;
@@ -658,8 +915,10 @@ impl MeetingLedger {
             let culture=civ.cultures.get(&id)?;
             Some(json!({
                 "id":id,"living":residents.iter().filter(|r|r.tribe_id==Some(id)&&r.health>0).count(),
-                "food_stock":tribe.economy.stock.food,"leader":culture.leader,
-                "legitimacy":culture.legitimacy,"faith":culture.faith,
+                "food_stock":tribe.economy.stock.food,"stock":tribe.economy.stock,"capacity":tribe.economy.capacity(),"settlement":tribe.economy.settlement,"leader":culture.leader,
+                "legitimacy":culture.legitimacy,"faith":culture.faith,"morale":culture.morale,"stance":culture.stance,
+                "hungry_residents":residents.iter().filter(|r|r.tribe_id==Some(id)&&r.health>0&&r.hunger>=70).count(),
+                "leader_personality":culture.leader.and_then(|leader|civ.people.get(&leader)).map(|person|json!({"temperament":person.temperament,"goal":person.goal})),
             }))
         }).collect::<Vec<_>>();
         let input = json!({
@@ -670,10 +929,10 @@ impl MeetingLedger {
             "native_readiness":if m.native_readiness(sim).is_some(){Some("ready")}else{None},
             "requires_current_native_validation":true,
 
-            "allowed_intents":allowed,"agenda_stage":m.phase.agenda_stage(),
-            "discussion_sides":m.discussion_sides(),"discussion_ready":m.discussion_ready(),
-            "potential_agreement":agreement,"allowed_proposals":agreement.filter(|_|allowed.contains(&Intent::Propose)).into_iter().collect::<Vec<_>>(),
-            "proposal":m.offer.map(Offer::view),
+            "allowed_intents":allowed,"agenda":m.agenda,"agenda_stage":m.phase.agenda_stage(),
+            "discussion_sides":m.discussion_sides(),"discussion_ready":m.discussion_ready(),"decision_required":!allowed.contains(&Intent::Discuss),"latest_public_turn":m.turns.last().map(Turn::public_intent),
+            "potential_agreement":agreement,"allowed_proposals":ids,"trade_options":trade_options,
+            "proposal":m.offer.map(Offer::view),"clarification_turns":m.offer.map(|o|o.clarification_turns),
             "turns_remaining":m.limit.attempts().saturating_sub(m.turns.len()),
             "attempts_limit":m.limit.attempts(),"deadline_seconds":m.limit.deadline_seconds(),"deadline_remaining_seconds":m.deadline_ms.saturating_sub(now_ms.max(self.last_now_ms)).div_ceil(1000),"attempts_remaining":m.limit.attempts().saturating_sub(m.attempts),"retry_invalid_response":m.reason==Some("retry_invalid_response"),
             "previous_intents":m.turns.iter().rev().take(6).rev().map(Turn::public_intent).collect::<Vec<_>>(),
@@ -687,6 +946,7 @@ impl MeetingLedger {
             actor,
             epoch: m.epoch,
             offer_token: m.offer.map(|o| o.token),
+            proposals,
         })
     }
     pub fn bind(&mut self, ctx: &MeetingContext, ticket: Ticket) -> Option<MeetingBinding> {
@@ -715,6 +975,7 @@ impl MeetingLedger {
             ticket,
         };
         m.bound = Some(binding);
+        m.bound_proposals = ctx.proposals.clone();
         m.attempts += 1;
         self.last_ticket = ticket.serial;
         self.touched();
@@ -765,22 +1026,31 @@ impl MeetingLedger {
                 m.finish(Phase::Cancelled, "authorization_changed", now);
             } else if m.bound.is_none() {
                 match m.native_readiness(sim) {
-                    Some(BilateralReadiness::CoolingDown { ready_tick }) => {
+                    Some(MeetingReadiness::CoolingDown { ready_tick, trade }) => {
                         let wait = Some((sim.tick(), ready_tick));
                         if m.native_wait != wait {
                             m.native_wait = wait;
-                            m.native_rejection = Some(DiplomaticRejection::Cooldown);
+                            m.native_rejection = (!trade).then_some(DiplomaticRejection::Cooldown);
+                            m.trade_rejection = trade.then_some(BilateralTradeRejection::Cooldown);
                             changed = true;
                         }
                     }
-                    Some(BilateralReadiness::Rejected { reason }) => {
+                    Some(MeetingReadiness::DiplomacyRejected(reason)) => {
                         m.native_rejection = Some(reason);
+                        m.trade_rejection = None;
+                        m.finish(Phase::Rejected, "native_rejected", now);
+                        changed = true;
+                    }
+                    Some(MeetingReadiness::TradeRejected(reason)) => {
+                        m.trade_rejection = Some(reason);
+                        m.native_rejection = None;
                         m.finish(Phase::Rejected, "native_rejected", now);
                         changed = true;
                     }
                     _ => {
                         if m.native_wait.take().is_some() {
                             m.native_rejection = None;
+                            m.trade_rejection = None;
                             changed = true;
                         }
                     }
@@ -923,6 +1193,7 @@ impl MeetingLedger {
             return None;
         }
         m.bound = None;
+        m.bound_proposals.clear();
         m.reason = None;
         // New response consumes authority for its old version and invalidates
         // any late response after a counterproposal changes the offer token.
@@ -939,6 +1210,7 @@ impl MeetingLedger {
             intent: response.intent,
             proposal: response.proposal,
             offer_token: token,
+            counterproposal: response.intent == Intent::Propose && m.offer.is_some(),
             speech: response.speech,
         });
         match response.intent {
@@ -949,6 +1221,9 @@ impl MeetingLedger {
             Intent::Discuss => {
                 // After a proposal, questions and answers preserve the exact
                 // offer. Only its peer may accept; the proposer may clarify.
+                if let Some(offer) = m.offer.as_mut() {
+                    offer.clarification_turns = offer.clarification_turns.saturating_add(1);
+                }
                 m.expected = m.other(actor);
             }
             Intent::Propose => {
@@ -956,6 +1231,7 @@ impl MeetingLedger {
                     token: m.version,
                     proposer: actor,
                     agreement: response.proposal.expect("validated proposal"),
+                    clarification_turns: 0,
                     peer_accepted: false,
                 });
                 m.phase = Phase::Proposed;
@@ -996,33 +1272,46 @@ impl MeetingLedger {
                 }
             }
         }
-        let result = accepted.map(|offer| {
-            // No application while pending; exact pair at the current
-            // boundary, never a serialized Command or a different target.
-            let event = sim.settle_bilateral_agreement(
-                offer.proposer,
-                m.other(offer.proposer),
-                offer.agreement,
-            );
-            let (phase, reason) = if matches!(
-                event.kind,
-                EventKind::Diplomacy {
-                    event: DiplomaticEvent::Changed { .. }
+        let result = accepted.and_then(|offer| {
+            let target = m.other(offer.proposer);
+            match offer.agreement {
+                MeetingProposal::Relation(agreement) => {
+                    let event = sim.settle_bilateral_agreement(offer.proposer, target, agreement);
+                    let (phase, reason) = if matches!(
+                        event.kind,
+                        EventKind::Diplomacy {
+                            event: DiplomaticEvent::Changed { .. }
+                        }
+                    ) {
+                        (Phase::Confirmed, "native_confirmed")
+                    } else {
+                        (Phase::Rejected, "native_rejected")
+                    };
+                    if let EventKind::Diplomacy {
+                        event: DiplomaticEvent::Rejected { reason, .. },
+                    } = event.kind
+                    {
+                        m.native_rejection = Some(reason);
+                    }
+                    m.native_event = Some(event.clone());
+                    m.finish(phase, reason, now);
+                    Some(event)
                 }
-            ) {
-                (Phase::Confirmed, "native_confirmed")
-            } else {
-                (Phase::Rejected, "native_rejected")
-            };
-            if let EventKind::Diplomacy {
-                event: DiplomaticEvent::Rejected { reason, .. },
-            } = event.kind
-            {
-                m.native_rejection = Some(reason);
+                MeetingProposal::Trade(terms) => {
+                    match sim.settle_bilateral_trade(offer.proposer, target, terms) {
+                        Ok(event) => {
+                            m.native_event = Some(event.clone());
+                            m.finish(Phase::Confirmed, "native_confirmed", now);
+                            Some(event)
+                        }
+                        Err(reason) => {
+                            m.trade_rejection = Some(reason);
+                            m.finish(Phase::Rejected, "native_rejected", now);
+                            None
+                        }
+                    }
+                }
             }
-            m.native_event = Some(event.clone());
-            m.finish(phase, reason, now);
-            event
         });
         if m.phase.active() {
             if m.turns.len() >= m.limit.attempts() {
@@ -1054,6 +1343,45 @@ mod tests {
     use genesis_core::{Command, DiplomaticAction, DiplomaticKind, EventKind, RelationStatus};
     const MEETING_DEADLINE_MS: u64 = 180_000;
 
+    fn pact_sim() -> Simulation {
+        let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+        let stock = genesis_core::Stock {
+            food: 5,
+            wood: 5,
+            stone: 5,
+            planks: 5,
+        };
+        for tribe in snap.tribes.iter_mut().filter(|t| t.id == 1 || t.id == 2) {
+            tribe.economy.stock = stock;
+        }
+        Simulation::restore(snap).unwrap()
+    }
+    fn trade_sim() -> Simulation {
+        let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+        snap.tribes
+            .iter_mut()
+            .find(|t| t.id == 1)
+            .unwrap()
+            .economy
+            .stock = genesis_core::Stock {
+            food: 2,
+            wood: 30,
+            stone: 0,
+            planks: 0,
+        };
+        snap.tribes
+            .iter_mut()
+            .find(|t| t.id == 2)
+            .unwrap()
+            .economy
+            .stock = genesis_core::Stock {
+            food: 25,
+            wood: 2,
+            stone: 0,
+            planks: 0,
+        };
+        Simulation::restore(snap).unwrap()
+    }
     fn talk(
         ledger: &mut MeetingLedger,
         sim: &mut Simulation,
@@ -1103,8 +1431,238 @@ mod tests {
     }
 
     #[test]
+    fn meeting_discussion_must_advance_instead_of_looping() {
+        let mut sim = pact_sim();
+        let mut ledger = MeetingLedger::default();
+        ledger.open(&sim, 0, 1, 2).unwrap();
+        talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
+        talk(&mut ledger, &mut sim, 2, 2, 20, ACCEPT);
+        talk(&mut ledger, &mut sim, 1, 3, 30, DISCUSS_NEED);
+        talk(&mut ledger, &mut sim, 2, 4, 40, DISCUSS_REPLY);
+        let choose = ledger.context(&sim, 50, AgentId::Tribe(1)).unwrap();
+        assert!(has_intent(&choose, "propose"));
+        assert!(
+            !has_intent(&choose, "discuss"),
+            "two-sided discussion must resolve to a concrete choice"
+        );
+        talk(&mut ledger, &mut sim, 1, 5, 50, PROPOSE);
+        talk(&mut ledger, &mut sim, 2, 6, 60, CLARIFY);
+        talk(&mut ledger, &mut sim, 1, 7, 70, CLARIFY_REPLY);
+        let reply = ledger.context(&sim, 80, AgentId::Tribe(2)).unwrap();
+        assert!(has_intent(&reply, "accept"));
+        assert!(
+            !has_intent(&reply, "discuss"),
+            "one clarification pair must lead to a decision"
+        );
+    }
+
+    #[test]
+    fn trade_agenda_uses_host_terms_counteroffer_and_exact_mutual_receipt() {
+        let mut sim = trade_sim();
+        let before = sim.snapshot();
+        let mut ledger = MeetingLedger::default();
+        ledger.open(&sim, 0, 1, 2).unwrap();
+        let initial = ledger.context(&sim, 1, AgentId::Tribe(1)).unwrap();
+        assert_eq!(initial.input["agenda"], "trade");
+        assert_eq!(initial.input["participants"][0]["stock"]["wood"], 30);
+        talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
+        talk(&mut ledger, &mut sim, 2, 2, 20, ACCEPT);
+        talk(&mut ledger, &mut sim, 1, 3, 30, DISCUSS_NEED);
+        talk(&mut ledger, &mut sim, 2, 4, 40, DISCUSS_REPLY);
+        let choose = ledger.context(&sim, 50, AgentId::Tribe(1)).unwrap();
+        assert!(!has_intent(&choose, "discuss"));
+        assert!(choose.input["allowed_proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "trade:wood:10:food:5"));
+        let proposal = |id: &str| {
+            json!({"action":"wait","meeting_intent":"propose","proposal":id,"speech":"我們提出這筆物資交換。"}).to_string()
+        };
+        talk(
+            &mut ledger,
+            &mut sim,
+            1,
+            5,
+            50,
+            &proposal("trade:wood:10:food:5"),
+        );
+        let peer = ledger.context(&sim, 60, AgentId::Tribe(2)).unwrap();
+        assert_eq!(peer.input["proposal"]["agreement"], "trade:wood:10:food:5");
+        assert!(!peer.input["allowed_proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "trade:food:5:wood:10"));
+        let counter = peer.input["allowed_proposals"].as_array().unwrap()[0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let old_token = peer.input["proposal"]["token"].clone();
+        talk(&mut ledger, &mut sim, 2, 6, 60, &proposal(&counter));
+        let revised = ledger.context(&sim, 70, AgentId::Tribe(1)).unwrap();
+        assert_ne!(revised.input["proposal"]["token"], old_token);
+        assert_eq!(revised.input["proposal"]["proposer"], 2);
+        assert_eq!(sim.snapshot(), before);
+        talk(&mut ledger, &mut sim, 1, 7, 70, ACCEPT);
+        assert_eq!(sim.snapshot(), before);
+        let event = talk(&mut ledger, &mut sim, 2, 8, 80, ACCEPT).unwrap();
+        let terms = MeetingProposal::parse(&counter)
+            .unwrap()
+            .trade_terms()
+            .unwrap();
+        assert!(
+            matches!(event.kind,EventKind::Economy{event:EconomyEvent::Traded{from:2,to:1,offer,offer_count,request,request_count}} if (offer,offer_count,request,request_count)==(terms.offer,terms.offer_count,terms.request,terms.request_count))
+        );
+        let after = sim.snapshot();
+        let a = before
+            .tribes
+            .iter()
+            .find(|t| t.id == 1)
+            .unwrap()
+            .economy
+            .stock;
+        let b = before
+            .tribes
+            .iter()
+            .find(|t| t.id == 2)
+            .unwrap()
+            .economy
+            .stock;
+        let c = after
+            .tribes
+            .iter()
+            .find(|t| t.id == 1)
+            .unwrap()
+            .economy
+            .stock;
+        let d = after
+            .tribes
+            .iter()
+            .find(|t| t.id == 2)
+            .unwrap()
+            .economy
+            .stock;
+        for item in [
+            Commodity::Food,
+            Commodity::Wood,
+            Commodity::Stone,
+            Commodity::Planks,
+        ] {
+            assert_eq!(a.count(item) + b.count(item), c.count(item) + d.count(item));
+        }
+        assert_eq!(before.relations, after.relations);
+        assert_eq!(before.pending, after.pending);
+        assert_eq!(ledger.view()["groups"][0]["status"], "confirmed");
+        assert_eq!(
+            ledger.view()["groups"][0]["turns"][5]["counterproposal"],
+            true
+        );
+        assert!(ledger.context(&sim, 100, AgentId::Tribe(1)).is_none());
+    }
+    #[test]
+    fn trade_rejects_unoffered_terms_and_depleted_stock_without_side_effect() {
+        let mut sim = trade_sim();
+        let mut ledger = MeetingLedger::default();
+        ledger.open(&sim, 0, 1, 2).unwrap();
+        talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
+        talk(&mut ledger, &mut sim, 2, 2, 20, ACCEPT);
+        talk(&mut ledger, &mut sim, 1, 3, 30, DISCUSS_NEED);
+        talk(&mut ledger, &mut sim, 2, 4, 40, DISCUSS_REPLY);
+        talk(
+            &mut ledger,
+            &mut sim,
+            1,
+            5,
+            50,
+            r#"{"action":"wait","meeting_intent":"propose","proposal":"trade:stone:10:planks:5","speech":"交換石材和木板。"}"#,
+        );
+        assert_eq!(
+            ledger.view()["groups"][0]["reason"],
+            "retry_invalid_response"
+        );
+        assert!(ledger.view()["groups"][0]["offer"].is_null());
+        talk(
+            &mut ledger,
+            &mut sim,
+            1,
+            6,
+            60,
+            r#"{"action":"wait","meeting_intent":"propose","proposal":"trade:wood:10:food:5","speech":"十個木材換五個糧食。"}"#,
+        );
+        talk(&mut ledger, &mut sim, 2, 7, 70, ACCEPT);
+        let ctx = ledger.context(&sim, 80, AgentId::Tribe(1)).unwrap();
+        let binding = ledger
+            .bind(
+                &ctx,
+                Ticket {
+                    serial: 8,
+                    revision: 1,
+                    agent: AgentId::Tribe(1),
+                },
+            )
+            .unwrap();
+        let mut depleted = sim.snapshot();
+        depleted
+            .tribes
+            .iter_mut()
+            .find(|t| t.id == 1)
+            .unwrap()
+            .economy
+            .stock
+            .wood = 0;
+        sim = Simulation::restore(depleted.clone()).unwrap();
+        assert!(ledger
+            .complete(&mut sim, 81, binding, parse_response(ACCEPT).unwrap())
+            .is_none());
+        let group = &ledger.view()["groups"][0];
+        assert_eq!(group["status"], "rejected");
+        assert_eq!(group["trade_rejection"]["economy"], "not_enough_stock");
+        assert_eq!(sim.snapshot(), depleted);
+        assert!(ledger
+            .complete(&mut sim, 82, binding, parse_response(ACCEPT).unwrap())
+            .is_none());
+    }
+
+    #[test]
+    fn trade_cooldown_waits_before_first_proposal_without_dispatch() {
+        let mut snap = trade_sim().snapshot();
+        snap.tick = 61;
+        let c = snap
+            .civilization
+            .as_mut()
+            .unwrap()
+            .cultures
+            .get_mut(&2)
+            .unwrap();
+        c.last_decision = 60;
+        c.last_model_decision = 60;
+        let mut sim = Simulation::restore(snap).unwrap();
+        let mut ledger = MeetingLedger::default();
+        ledger.open(&sim, 0, 1, 2).unwrap();
+        talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
+        talk(&mut ledger, &mut sim, 2, 2, 20, ACCEPT);
+        talk(&mut ledger, &mut sim, 1, 3, 30, DISCUSS_NEED);
+        talk(&mut ledger, &mut sim, 2, 4, 40, DISCUSS_REPLY);
+        ledger.maintain(&sim, 41, |_| true);
+        let group = &ledger.view()["groups"][0];
+        assert_eq!(group["meeting_reason"], "waiting_for_native_cooldown");
+        assert_eq!(group["trade_rejection"], "cooldown");
+        assert_eq!(group["native_ready_tick"], 160);
+        assert_eq!(group["attempts_dispatched"], 4);
+        assert!(ledger.context(&sim, 42, AgentId::Tribe(1)).is_none());
+        let mut later = sim.snapshot();
+        later.tick = 160;
+        sim = Simulation::restore(later).unwrap();
+        ledger.maintain(&sim, 43, |_| true);
+        let ctx = ledger.context(&sim, 44, AgentId::Tribe(1)).unwrap();
+        assert_eq!(ctx.input["native_readiness"], "ready");
+        assert!(has_intent(&ctx, "propose"));
+    }
+
+    #[test]
     fn cooldown_wait_after_discussion_preserves_authority_without_dispatch() {
-        let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+        let mut snap = pact_sim().snapshot();
         snap.tick = 61;
         let culture = snap
             .civilization
@@ -1149,7 +1707,7 @@ mod tests {
     #[test]
     fn later_cooldown_preserves_offer_and_cancellation_never_settles() {
         for mode in ["resume", "revoke", "deadline", "world_change"] {
-            let mut sim = Simulation::civilization_demo().unwrap();
+            let mut sim = pact_sim();
             let mut ledger = MeetingLedger::default();
             ledger.open(&sim, 0, 1, 2).unwrap();
             talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
@@ -1242,7 +1800,7 @@ mod tests {
     }
     #[test]
     fn both_sides_must_discuss_before_offer_and_clarification_preserves_exact_token() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let before = sim.snapshot();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
@@ -1300,7 +1858,7 @@ mod tests {
 
     #[test]
     fn normalized_repeat_discussion_is_not_credited_and_one_correction_ends_truthfully() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let before = sim.snapshot();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
@@ -1331,7 +1889,7 @@ mod tests {
             r#"{"action":"wait","meeting_intent":"discuss"}"#,
             r#"{"action":"wait","meeting_intent":"discuss","speech":"！？"}"#,
         ] {
-            let mut sim = Simulation::civilization_demo().unwrap();
+            let mut sim = pact_sim();
             let before = sim.snapshot();
             let mut ledger = MeetingLedger::default();
             ledger.open(&sim, 0, 1, 2).unwrap();
@@ -1357,7 +1915,7 @@ mod tests {
             assert_eq!(preference.meeting_limit().attempts(), 24);
         }
         for cap in [12, 24, 36, 48] {
-            let sim = Simulation::civilization_demo().unwrap();
+            let sim = pact_sim();
             let mut ledger = MeetingLedger::default();
             ledger.set_meeting_limit(cap).unwrap();
             ledger.open(&sim, 100, 1, 2).unwrap();
@@ -1385,34 +1943,24 @@ mod tests {
     }
 
     #[test]
-    fn configured_meetings_can_record_all_24_or_48_distinct_turns_without_implicit_consent() {
+    fn configured_caps_remain_absolute_without_padding_meetings_with_repeated_discuss() {
         for cap in [24, 48] {
-            let mut sim = Simulation::civilization_demo().unwrap();
+            let mut sim = pact_sim();
             let before = sim.snapshot();
             let mut ledger = MeetingLedger::default();
             ledger.set_meeting_limit(cap).unwrap();
             ledger.open(&sim, 0, 1, 2).unwrap();
             talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
             talk(&mut ledger, &mut sim, 2, 2, 20, ACCEPT);
-            for serial in 3..=cap as u64 {
-                let actor = if serial % 2 == 1 { 1 } else { 2 };
-                talk(
-                    &mut ledger,
-                    &mut sim,
-                    actor,
-                    serial,
-                    serial * 10,
-                    &distinct_discussion(serial),
-                );
-            }
-            let view = ledger.view();
-            assert_eq!(view["groups"][0]["attempts_dispatched"], cap);
-            assert_eq!(
-                view["groups"][0]["turns"].as_array().unwrap().len(),
-                cap as usize
-            );
-            assert_eq!(view["groups"][0]["reason"], "round_limit");
-            assert!(ledger.context(&sim, 1000, AgentId::Tribe(1)).is_none());
+            talk(&mut ledger, &mut sim, 1, 3, 30, DISCUSS_NEED);
+            // Host-side cap boundary, not extra invented public utterances.
+            ledger.groups[0].attempts = cap as usize - 1;
+            talk(&mut ledger, &mut sim, 2, 4, 40, DISCUSS_REPLY);
+            let group = &ledger.view()["groups"][0];
+            assert_eq!(group["attempts_dispatched"], cap);
+            assert_eq!(group["turns"].as_array().unwrap().len(), 4);
+            assert_eq!(group["reason"], "attempt_limit");
+            assert!(ledger.context(&sim, 50, AgentId::Tribe(1)).is_none());
             assert_eq!(sim.snapshot(), before);
         }
     }
@@ -1436,7 +1984,7 @@ mod tests {
     }
     #[test]
     fn malformed_or_illegal_intent_retries_once_with_same_actor_offer_and_fresh_ticket() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let before = sim.snapshot();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
@@ -1526,7 +2074,7 @@ mod tests {
             "deadline",
             "authorization_changed",
         ] {
-            let mut sim = Simulation::civilization_demo().unwrap();
+            let mut sim = pact_sim();
             let before = sim.snapshot();
             let mut ledger = MeetingLedger::default();
             ledger.set_meeting_limit(12).unwrap();
@@ -1567,7 +2115,7 @@ mod tests {
 
     #[test]
     fn invalid_retry_attempts_count_toward_absolute_twelve_dispatch_cap() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let before = sim.snapshot();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
@@ -1589,28 +2137,20 @@ mod tests {
         );
         talk(&mut ledger, &mut sim, 1, 2, 10, INVITE);
         talk(&mut ledger, &mut sim, 2, 3, 20, ACCEPT);
-        for serial in 4..=12 {
-            let actor = if serial % 2 == 0 { 1 } else { 2 };
-            talk(
-                &mut ledger,
-                &mut sim,
-                actor,
-                serial,
-                serial * 10,
-                &distinct_discussion(serial),
-            );
-        }
+        talk(&mut ledger, &mut sim, 1, 4, 40, DISCUSS_NEED);
+        ledger.groups[0].attempts = 11;
+        talk(&mut ledger, &mut sim, 2, 5, 50, DISCUSS_REPLY);
         let view = ledger.view();
         assert_eq!(view["groups"][0]["attempts_dispatched"], 12);
-        assert_eq!(view["groups"][0]["turns"].as_array().unwrap().len(), 11);
+        assert_eq!(view["groups"][0]["turns"].as_array().unwrap().len(), 4);
         assert_eq!(view["groups"][0]["reason"], "attempt_limit");
-        assert!(ledger.context(&sim, 130, AgentId::Tribe(2)).is_none());
+        assert!(ledger.context(&sim, 60, AgentId::Tribe(1)).is_none());
         assert_eq!(sim.snapshot(), before);
     }
 
     #[test]
     fn bilateral_explicit_acceptance_once_only_and_native_receipt() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
         let before = sim.snapshot();
@@ -1675,7 +2215,7 @@ mod tests {
 
     #[test]
     fn rejection_timeout_revocation_and_world_replacement_cannot_create_agreement() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let before = sim.snapshot();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
@@ -1764,7 +2304,7 @@ mod tests {
             assert!(parse_response(raw).is_none(), "{raw}");
         }
         assert!(parse_response(r#"{"action":"wait"}"#).is_none());
-        let sim = Simulation::civilization_demo().unwrap();
+        let sim = pact_sim();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
         ledger.open(&sim, 0, 1, 2).unwrap();
@@ -1793,7 +2333,7 @@ mod tests {
 
     #[test]
     fn pacing_requires_exact_current_bound_meeting_and_is_read_only() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
         ledger.open(&sim, 0, 1, 2).unwrap();
@@ -1838,7 +2378,7 @@ mod tests {
 
     #[test]
     fn changed_relation_cancels_exact_meeting_without_action() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
         ledger.open(&sim, 0, 1, 2).unwrap();
@@ -1876,34 +2416,32 @@ mod tests {
     }
 
     #[test]
-    fn six_round_bound_and_no_implicit_acceptance() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+    fn looping_discuss_ends_without_implicit_acceptance() {
+        let mut sim = pact_sim();
         let before = sim.snapshot();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
         ledger.open(&sim, 0, 1, 2).unwrap();
         talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
         talk(&mut ledger, &mut sim, 2, 2, 20, ACCEPT);
-        for serial in 3..=12 {
-            let actor = if serial % 2 == 1 { 1 } else { 2 };
-            assert!(talk(
-                &mut ledger,
-                &mut sim,
-                actor,
-                serial,
-                serial * 10,
-                &distinct_discussion(serial)
-            )
-            .is_none());
-        }
-        assert!(ledger.context(&sim, 130, AgentId::Tribe(1)).is_none());
+        talk(&mut ledger, &mut sim, 1, 3, 30, DISCUSS_NEED);
+        talk(&mut ledger, &mut sim, 2, 4, 40, DISCUSS_REPLY);
+        talk(&mut ledger, &mut sim, 1, 5, 50, &distinct_discussion(5));
+        assert_eq!(
+            ledger.view()["groups"][0]["reason"],
+            "retry_invalid_response"
+        );
+        talk(&mut ledger, &mut sim, 1, 6, 60, &distinct_discussion(6));
+        assert!(ledger.context(&sim, 70, AgentId::Tribe(1)).is_none());
         assert_eq!(ledger.view()["groups"][0]["status"], "no_consensus");
+        assert_eq!(ledger.view()["groups"][0]["reason"], "agenda_stalled");
+        assert_eq!(ledger.view()["groups"][0]["attempts_dispatched"], 6);
         assert_eq!(sim.snapshot(), before);
     }
 
     #[test]
     fn same_agreement_cannot_be_reproposed_and_old_ticket_cannot_settle() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let before = sim.snapshot();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
@@ -1955,7 +2493,7 @@ mod tests {
 
     #[test]
     fn no_response_cancel_and_reopen_never_invent_speech() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let before = sim.snapshot();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
@@ -2014,7 +2552,7 @@ mod tests {
 
     #[test]
     fn bilateral_offer_not_serializable_or_applied_before_second_confirmation() {
-        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut sim = pact_sim();
         let mut ledger = MeetingLedger::default();
         ledger.set_meeting_limit(12).unwrap();
         ledger.open(&sim, 0, 1, 2).unwrap();

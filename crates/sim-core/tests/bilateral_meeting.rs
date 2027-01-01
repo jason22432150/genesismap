@@ -300,3 +300,194 @@ fn impossible_civic_tick_overflow_never_reports_ready() {
     ));
     assert_eq!(sim.snapshot(), before);
 }
+
+#[test]
+fn bilateral_trade_exact_terms_conserved_and_cooldown() {
+    use genesis_core::{
+        BilateralTradeReadiness, BilateralTradeRejection, BilateralTradeTerms, Commodity,
+        EconomyEvent, Stock,
+    };
+    let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+    snap.tribes[0].economy.stock = Stock {
+        wood: 30,
+        food: 2,
+        stone: 0,
+        planks: 0,
+    };
+    snap.tribes[1].economy.stock = Stock {
+        food: 25,
+        wood: 2,
+        stone: 0,
+        planks: 0,
+    };
+    let mut sim = Simulation::restore(snap).unwrap();
+    let terms = BilateralTradeTerms {
+        offer: Commodity::Wood,
+        offer_count: 10,
+        request: Commodity::Food,
+        request_count: 5,
+    };
+    let before = sim.snapshot();
+    let options = sim.bilateral_trade_candidates(1, 2);
+    assert!(!options.is_empty() && options.len() <= 8 && options.contains(&terms));
+    assert_eq!(
+        sim.bilateral_trade_readiness(1, 2, terms),
+        BilateralTradeReadiness::Ready
+    );
+    assert_eq!(sim.snapshot(), before);
+    let event = sim.settle_bilateral_trade(1, 2, terms).unwrap();
+    assert!(matches!(
+        event.kind,
+        EventKind::Economy {
+            event: EconomyEvent::Traded {
+                from: 1,
+                to: 2,
+                offer: Commodity::Wood,
+                offer_count: 10,
+                request: Commodity::Food,
+                request_count: 5
+            }
+        }
+    ));
+    let after = sim.snapshot();
+    assert_eq!(
+        after.tribes[0].economy.stock,
+        Stock {
+            wood: 20,
+            food: 7,
+            stone: 0,
+            planks: 0
+        }
+    );
+    assert_eq!(
+        after.tribes[1].economy.stock,
+        Stock {
+            wood: 12,
+            food: 20,
+            stone: 0,
+            planks: 0
+        }
+    );
+    assert_eq!(after.tribes[2], before.tribes[2]);
+    assert_eq!(after.relations, before.relations);
+    assert_eq!(after.pending, before.pending);
+    let civ = sim.civilization().unwrap();
+    for id in [1, 2] {
+        assert_eq!(civ.cultures[&id].last_model_decision, sim.tick());
+        assert_eq!(civ.cultures[&id].last_decision, sim.tick());
+    }
+    let story = civ.history.last().unwrap();
+    assert_eq!(
+        (story.actor, story.target, story.action, story.model),
+        (1, 2, StoryAction::Trade, true)
+    );
+    let retry = BilateralTradeTerms {
+        offer_count: 2,
+        request_count: 2,
+        ..terms
+    };
+    assert_eq!(
+        sim.bilateral_trade_readiness(1, 2, retry),
+        BilateralTradeReadiness::CoolingDown {
+            ready_tick: sim.tick() + 100
+        }
+    );
+    assert_eq!(
+        sim.settle_bilateral_trade(1, 2, retry),
+        Err(BilateralTradeRejection::Cooldown)
+    );
+    assert_eq!(sim.snapshot(), after);
+    assert_eq!(
+        Simulation::restore(after.clone()).unwrap().snapshot(),
+        after
+    );
+}
+
+#[test]
+fn bilateral_trade_invalidated_terms_are_pure_and_do_not_retarget() {
+    use genesis_core::{
+        BilateralTradeReadiness, BilateralTradeRejection as R, BilateralTradeTerms, Commodity,
+        EconomyRejection as E, Relation, Stock,
+    };
+    let demo = Simulation::civilization_demo().unwrap();
+    let mut snap = demo.snapshot();
+    snap.tribes[0].economy.stock = Stock {
+        wood: 30,
+        food: 2,
+        stone: 0,
+        planks: 0,
+    };
+    snap.tribes[1].economy.stock = Stock {
+        food: 25,
+        wood: 2,
+        stone: 0,
+        planks: 0,
+    };
+    let terms = BilateralTradeTerms {
+        offer: Commodity::Wood,
+        offer_count: 5,
+        request: Commodity::Food,
+        request_count: 10,
+    };
+    for scenario in [
+        "hostile",
+        "stock",
+        "capacity",
+        "noncomplementary",
+        "quantity",
+        "samecommodity",
+        "wrong_pair",
+    ] {
+        let mut fixture = snap.clone();
+        let mut quote = terms;
+        let mut target = 2;
+        let rejection = match scenario {
+            "hostile" => {
+                fixture.relations = vec![Relation {
+                    a: 1,
+                    b: 2,
+                    status: RelationStatus::Hostile,
+                    cooldown_until: fixture.tick,
+                }];
+                R::Hostile
+            }
+            "stock" => {
+                fixture.tribes[1].economy.stock.food = 2;
+                R::Economy(E::NotEnoughStock)
+            }
+            "capacity" => {
+                fixture.tribes[0].economy.stock.stone = fixture.tribes[0].economy.capacity() - 32;
+                R::Economy(E::InventoryFull)
+            }
+            "noncomplementary" => {
+                fixture.tribes[1].economy.stock.wood = 24;
+                R::NotComplementary
+            }
+            "quantity" => {
+                quote.offer_count = 3;
+                R::Economy(E::InvalidQuantity)
+            }
+            "samecommodity" => {
+                quote.request = Commodity::Wood;
+                R::Economy(E::TradeSameCommodity)
+            }
+            _ => {
+                target = 99;
+                R::NotContactable
+            }
+        };
+        let mut sim = Simulation::restore(fixture).unwrap();
+        let before = sim.snapshot();
+        assert_eq!(
+            sim.bilateral_trade_readiness(1, target, quote),
+            BilateralTradeReadiness::Rejected { reason: rejection },
+            "{scenario}"
+        );
+        assert_eq!(
+            sim.settle_bilateral_trade(1, target, quote),
+            Err(rejection),
+            "{scenario}"
+        );
+        assert_eq!(sim.snapshot(), before, "{scenario} changed world");
+    }
+}

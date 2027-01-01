@@ -1210,6 +1210,72 @@ fn tuned_reported_completion_over_budget_cannot_become_proposal() {
 }
 
 #[test]
+fn meeting_tuned_trade_only_mask_is_serialized_without_static_agreements() {
+    use serde_json::json;
+    let response = json!({
+        "action":"wait",
+        "meeting_intent":"propose",
+        "proposal":"trade:wood:10:food:5",
+        "speech":"Exchange timber for food."
+    })
+    .to_string();
+    let expected = response.clone();
+    let (url, worker) = server(move |mut stream| {
+        let (_, body) = request(&mut stream);
+        let branches = body["response_format"]["json_schema"]["schema"]["anyOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(branches.len(), 1);
+        let branch = &branches[0];
+        assert_eq!(branch["additionalProperties"], false);
+        assert_eq!(
+            branch["required"],
+            json!(["action", "meeting_intent", "proposal", "speech"])
+        );
+        assert_eq!(branch["properties"]["action"]["enum"], json!(["wait"]));
+        assert_eq!(
+            branch["properties"]["meeting_intent"]["enum"],
+            json!(["propose"])
+        );
+        assert_eq!(
+            branch["properties"]["proposal"]["enum"],
+            json!(["trade:wood:10:food:5"])
+        );
+        respond(
+            &mut stream,
+            "200 OK",
+            &json!({"choices":[{"message":{"content":response},"finish_reason":"stop"}]})
+                .to_string(),
+        );
+    });
+    let profile = Profile::new("fixture", &url, "fixture", false, 2_000)
+        .unwrap()
+        .with_compatibility(ProviderCompatibility::LlamaCpp);
+    let tuning = RequestTuning {
+        temperature: 0.0,
+        enable_thinking: false,
+        reasoning_budget: None,
+        available_proposals: Some(vec![
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:wood:10:food:5"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:wood:7:food:5"}),
+        ]),
+    };
+    let result = complete_for_scope_before_observed_tuned(
+        &profile,
+        ProposalScope::Meeting,
+        "choose",
+        "{}",
+        128,
+        Instant::now() + Duration::from_secs(2),
+        &tuning,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.content, expected);
+    worker.join().unwrap();
+}
+
+#[test]
 fn meeting_tuned_empty_or_malformed_mask_refuses_transport() {
     use serde_json::json;
     // Listener never accepts: a rejected preflight must not touch the wire.
@@ -1236,6 +1302,10 @@ fn meeting_tuned_empty_or_malformed_mask_refuses_transport() {
             vec![
                 json!({"action":"wait"}),
                 json!({"action":"wait","meeting_intent":"propose"}),
+            ],
+            vec![
+                json!({"action":"wait","meeting_intent":"propose","proposal":"trade:food:99:wood:2"}),
+                json!({"action":"wait","meeting_intent":"propose","proposal":"trade:food:2:food:5"}),
             ],
         ] {
             let tuning = RequestTuning {

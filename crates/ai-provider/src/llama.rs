@@ -67,6 +67,34 @@ impl ResponseFormat {
     }
 }
 
+/// Canonical host meeting proposal IDs, not general-purpose model arguments.
+fn valid_meeting_proposal(value: &Value) -> bool {
+    let Some(id) = value.as_str() else {
+        return false;
+    };
+    if matches!(id, "pact" | "peace") {
+        return true;
+    }
+    let mut fields = id.split(':');
+    let (Some("trade"), Some(offer), Some(offer_count), Some(request), Some(request_count), None) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return false;
+    };
+    let commodity = |name: &str| matches!(name, "food" | "wood" | "stone" | "planks");
+    let count = |value: &str| matches!(value, "2" | "5" | "10");
+    commodity(offer)
+        && commodity(request)
+        && offer != request
+        && count(offer_count)
+        && count(request_count)
+}
+
 impl ProposalScope {
     pub fn dialogue(self) -> Self {
         match self {
@@ -92,8 +120,9 @@ impl ProposalScope {
         }
     }
 
-    /// Intersect the static grammar with exact action/argument pairs from a
-    /// trusted dispatch snapshot. Invalid/mismatched entries cannot widen it.
+    /// Narrow the closed scope with exact action/argument pairs from a trusted
+    /// dispatch snapshot. Meeting trade IDs require an explicit canonical mask
+    /// entry; invalid/mismatched entries cannot widen the grammar.
     pub(crate) fn response_format_narrowed(self, available: Option<&[Value]>) -> ResponseFormat {
         let mut format = self.response_format();
         let Some(available) = available else {
@@ -122,14 +151,9 @@ impl ProposalScope {
                         && object
                             .get("meeting_intent")
                             .is_some_and(|value| choices.contains(value))
-                        && if let Some(spec) = properties.get("proposal") {
+                        && if properties.contains_key("proposal") {
                             object.len() == 3
-                                && object.get("proposal").is_some_and(|p| {
-                                    spec["enum"]
-                                        .as_array()
-                                        .expect("static proposal enum")
-                                        .contains(p)
-                                })
+                                && object.get("proposal").is_some_and(valid_meeting_proposal)
                         } else {
                             object.len() == 2
                         }
@@ -149,18 +173,17 @@ impl ProposalScope {
                 if intents.is_empty() {
                     return false;
                 }
-                let proposals = properties.get("proposal").map(|spec| {
-                    spec["enum"]
-                        .as_array()
-                        .expect("static proposal enum")
+                let proposals = properties.get("proposal").map(|_| {
+                    // Trade IDs are only introduced by an exact validated host
+                    // candidate. The static (unmasked) grammar remains pact/peace.
+                    let mut proposals = available
                         .iter()
-                        .filter(|p| {
-                            available
-                                .iter()
-                                .any(|candidate| matches(candidate) && candidate["proposal"] == **p)
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>()
+                        .filter(|candidate| matches(candidate))
+                        .map(|candidate| candidate["proposal"].clone())
+                        .collect::<Vec<_>>();
+                    proposals.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                    proposals.dedup();
+                    proposals
                 });
                 properties.insert(
                     "meeting_intent".into(),
@@ -747,6 +770,77 @@ mod narrowed_meeting_tests {
         ])
         .is_empty());
     }
+    #[test]
+    fn trade_meeting_only_offers_exact_host_supplied_contracts() {
+        let choices = [
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:wood:10:food:5"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:food:2:stone:10"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:wood:10:food:5"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"pact"}),
+            json!({"action":"wait","meeting_intent":"accept"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:food:6:wood:5"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:food:02:wood:5"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:stone:2:stone:5"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:gold:5:food:10"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:wood:5:stone:2:extra"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:planks:2:food:5","extra":true}),
+            json!({"action":"wait","meeting_intent":"accept","proposal":"trade:planks:5:food:2"}),
+            json!({"action":"build","meeting_intent":"propose","proposal":"trade:planks:2:food:5"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":5}),
+        ];
+        let branches = grammar(&choices);
+        assert_eq!(branches.len(), 2);
+        let proposal = branches
+            .iter()
+            .find(|b| b["properties"]["meeting_intent"]["enum"] == json!(["propose"]))
+            .expect("exact proposal branch");
+        assert_eq!(
+            proposal["required"],
+            json!(["action", "meeting_intent", "proposal", "speech"])
+        );
+        assert_eq!(proposal["additionalProperties"], false);
+        assert_eq!(proposal["properties"]["action"]["enum"], json!(["wait"]));
+        let mut actual = proposal["properties"]["proposal"]["enum"]
+            .as_array()
+            .unwrap()
+            .clone();
+        actual.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        assert_eq!(
+            actual,
+            vec![
+                json!("pact"),
+                json!("trade:food:2:stone:10"),
+                json!("trade:wood:10:food:5")
+            ]
+        );
+
+        // A trade-only narrow mask must not fall back to static pact or peace.
+        let trade_only = grammar(&[
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:planks:5:food:2"}),
+        ]);
+        assert_eq!(trade_only.len(), 1);
+        assert_eq!(
+            trade_only[0]["properties"]["proposal"]["enum"],
+            json!(["trade:planks:5:food:2"])
+        );
+        assert!(grammar(&[
+            json!({"action":"wait","meeting_intent":"propose","proposal":"trade:food:0:wood:2"})
+        ])
+        .is_empty());
+        let static_grammar =
+            serde_json::to_value(ProposalScope::Meeting.response_format_narrowed(None)).unwrap();
+        let static_proposal = static_grammar["json_schema"]["schema"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|branch| branch["properties"]["meeting_intent"]["enum"] == json!(["propose"]))
+            .unwrap();
+        assert_eq!(
+            static_proposal["properties"]["proposal"]["enum"],
+            json!(["pact", "peace"])
+        );
+    }
+
     #[test]
     fn proposed_meeting_only_offers_exact_agreements() {
         let choices = [
