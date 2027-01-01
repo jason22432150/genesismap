@@ -240,6 +240,10 @@ var _event_return_button: Button
 var _event_return_slot: MarginContainer
 var _event_view_return: Dictionary = {}
 var speed_index := 0
+# Local nonsecret preference; not part of the saved simulation or model authorization.
+var _ai_performance_preset := 1
+var _effective_ticks_per_callback := 1
+var _performance_pref_saved := true
 var follow_id := 0
 var follow_camera_enabled := true
 var resident_ids: Array[int] = []
@@ -297,6 +301,7 @@ func _ready() -> void:
 	ai_poll.timeout.connect(_poll_ai_status)
 	add_child(ai_poll)
 	_read_hud_preferences()
+	world.set_ai_performance_preset(_ai_performance_preset)
 	_hud_text_settle = Timer.new()
 	_hud_text_settle.one_shot = true
 	_hud_text_settle.wait_time = 0.12
@@ -794,8 +799,11 @@ func _read_hud_preferences() -> void:
 	hud_text_size_policy = "auto"
 	hud_font_family = ""
 	hud_font_size = HUD_DEFAULT_FONT_SIZE
+	_ai_performance_preset=1
 	var config := ConfigFile.new()
 	if config.load(_hud_path()) == OK:
+		var perf:Variant=config.get_value("performance","ai_preset",1)
+		if typeof(perf)==TYPE_INT and perf in [0,1,2]: _ai_performance_preset=int(perf)
 		var large: Variant = config.get_value("interface", "large_text", false)
 		hud_large_text = large if typeof(large) == TYPE_BOOL else false
 		var policy: Variant = config.get_value("interface", "text_size", "auto")
@@ -820,12 +828,14 @@ func _save_hud_preferences() -> void:
 	config.set_value("interface", "text_size", hud_text_size_policy)
 	config.set_value("interface","font_family",hud_font_family)
 	config.set_value("interface","font_size",hud_font_size)
+	config.set_value("performance","ai_preset",_ai_performance_preset)
 	if is_instance_valid(observation_layout):
 		observation_layout.store(config)
 		config.set_value("workspace","focus",_workspace_focus)
 	var target := ProjectSettings.globalize_path(_hud_path())
 	var temp := target + "." + str(OS.get_process_id()) + ".tmp"
 	_hud_preferences_saved = config.save(temp) == OK and DirAccess.rename_absolute(temp, target) == OK
+	_performance_pref_saved=_hud_preferences_saved
 	if not _hud_preferences_saved and FileAccess.file_exists(temp):
 		DirAccess.remove_absolute(temp)
 	_sync_hud_text_settings()
@@ -1115,8 +1125,24 @@ func _sync_clock_host() -> void:
 		world_weather_status.reparent(home,false)
 		if inline_clock: home.move_child(world_weather_status,0)
 
+func _recommended_ai_period_ticks() -> int:
+	return [120,60,30][_ai_performance_preset]
+
+func _set_ai_performance_preset(index:int) -> bool:
+	if tutorial_active or not index in [0,1,2] or not debug_mcp.pending.is_empty() or ai_world_wizard.visible: return false
+	if index==_ai_performance_preset and world.ai_performance_preset()==index: return true
+	var error:String=world.set_ai_performance_preset(index)
+	if not error.is_empty(): return false
+	_ai_performance_preset=index
+	_effective_ticks_per_callback=SPEEDS[speed_index]
+	_save_hud_preferences()
+	_sync_resident_animation()
+	_poll_ai_status()
+	return true
+
 func _set_speed(next: int) -> void:
 	speed_index = clampi(next, 0, SPEEDS.size() - 1)
+	_effective_ticks_per_callback=SPEEDS[speed_index]
 	_sync_resident_animation()
 
 func _set_display_resolution(index: int) -> void:
@@ -1178,6 +1204,8 @@ func _update_time_title() -> void:
 	elif paused and _pause_reason=="wizard_cancel": state=_tr("暫停中 · 已取消開局","Paused · setup cancelled")
 	elif paused and _pause_reason=="loaded": state=_tr("暫停中 · 已載入","Paused · save loaded")
 	elif paused and _pause_reason=="tick_error": state=_tr("暫停中 · 步進失敗","Paused · tick failed")
+	if not paused and _effective_ticks_per_callback<SPEEDS[speed_index]:
+		state+=_tr(" · 調節 %d/%d Tick"," · throttled %d/%d ticks") % [_effective_ticks_per_callback,SPEEDS[speed_index]]
 	if ui_snapshot.has("tick"):
 		state += " · %s" % ui_snapshot.tick
 	time_status_label.text = state
@@ -1391,6 +1419,12 @@ func _refresh_workspace_ai(state: Dictionary) -> void:
 		if agent.get("pending",false) or agent.get("in_flight",false): busy+=1
 		if agent.get("paused",false): paused_count+=1
 	var message_text:=_tr("唯讀 · 實際工作階段\n\n連線 %d\n外部代理 %d\n等候／執行中 %d\n暫停 %d\n有限請求 %d／%d","Read only · current session\n\nConnections %d\nExternal agents %d\nPending / running %d\nPaused %d\nLimited requests %d / %d") % [state.get("profiles",[]).size(),external,busy,paused_count,int(state.get("limited_attempts",0)),int(state.get("attempt_limit",100))]
+	var perf:Dictionary=state.get("performance",{})
+	if not perf.is_empty():
+		var names: Array[String]=[_tr("低配","Low"),_tr("平衡","Balanced"),_tr("高效能","High performance")]
+		var index:=clampi(int(perf.get("index",1)),0,2)
+		message_text+=_tr("\n\nAI 效能：%s\n保留中工作者 %d／%d","\n\nAI performance: %s\nReserved workers %d / %d") % [names[index],int(perf.get("physical_workers",0)),int(perf.get("max_in_flight",2))]
+		if perf.get("draining",false): message_text+=_tr("\n等待原有請求完成，不再增加請求。","\nDraining prior requests; no additional requests.")
 	if _workspace_ai_summary.text!=message_text: _workspace_ai_summary.text=message_text
 	if is_instance_valid(ai_transcript_window): _workspace_ai_transcript.disabled=not ai_transcript_window.can_open() and not ai_transcript_window.visible
 
@@ -2038,11 +2072,12 @@ func _update_mode_controls() -> void:
 
 func _sync_resident_animation() -> void:
 	var running := not paused and not tutorial_active and mode != Mode.EDITOR
+	var effective_speed:=float(_effective_ticks_per_callback if running else SPEEDS[speed_index])
 	if is_instance_valid(world_atmosphere):
-		world_atmosphere.set_animation_clock(running, float(SPEEDS[speed_index]), BASE_SECONDS)
+		world_atmosphere.set_animation_clock(running, effective_speed, BASE_SECONDS)
 	if is_instance_valid(world_atlas) and is_instance_valid(world_atlas.resident_layer):
-		world_atlas.resident_layer.set_animation_clock(running and world_atlas.visible, float(SPEEDS[speed_index]))
-		world_atlas.wildlife_layer.set_animation_clock(running and world_atlas.visible, float(SPEEDS[speed_index]))
+		world_atlas.resident_layer.set_animation_clock(running and world_atlas.visible, effective_speed)
+		world_atlas.wildlife_layer.set_animation_clock(running and world_atlas.visible, effective_speed)
 	if is_instance_valid(atlas) and is_instance_valid(atlas.resident_layer):
 		# The separate tutorial uses explicit single step/batches, not ambient clock.
 		atlas.resident_layer.set_animation_clock(false, 1.0)
@@ -2084,6 +2119,7 @@ func _note_wizard_cancelled(prior:Dictionary={}) -> void:
 func _set_paused(value: bool, reason: String = "") -> void:
 	var changed := paused != value
 	paused = value
+	if changed and not value: _effective_ticks_per_callback=SPEEDS[speed_index]
 	if not value: _pause_reason=""
 	elif not reason.is_empty(): _pause_reason=reason
 	elif changed: _pause_reason="manual"
@@ -2103,9 +2139,13 @@ func _toggle_run() -> void:
 func _run_tick() -> void:
 	if tutorial_active or paused or mode == Mode.EDITOR:
 		return
-	if world.advance_ticks(SPEEDS[speed_index]) <= 0:
+	var advanced:int=world.advance_ticks_budgeted(SPEEDS[speed_index])
+	if advanced<=0:
 		_set_paused(true,"tick_error")
 		message = _tr("無法繼續步進。", "Could not advance the simulation.")
+	elif advanced!=_effective_ticks_per_callback:
+		_effective_ticks_per_callback=advanced
+		_sync_resident_animation()
 	_refresh()
 	_maybe_autosave()
 
@@ -3427,6 +3467,7 @@ func _leave_tutorial() -> void:
 	follow_id = _practice_previous.follow
 	follow_camera_enabled = _practice_previous.follow_camera
 	speed_index = _practice_previous.speed
+	_effective_ticks_per_callback=SPEEDS[speed_index]
 	atlas.turn = _practice_previous.turn
 	atlas.zoom = _practice_previous.zoom
 	atlas.show_grid = _practice_previous.grid

@@ -64,6 +64,14 @@ const WORKSPACE_PAGES := ["connection","assignment","learning","status"]
 var workspace_page := "connection"
 var workspace_active := false
 var _workspace_title: Label
+var _performance_section: VBoxContainer
+var _performance_picker: OptionButton
+var _performance_details: Label
+var _performance_feedback: Label
+var _performance_last_period := -1
+var _performance_period_edited := false
+var _performance_available := false
+var _performance_save_error := false
 var _connection_group: VBoxContainer
 var _connection_cards: BoxContainer
 var _identity_card: PanelContainer
@@ -110,6 +118,7 @@ func setup(owner_app: Control) -> void:
 		"Offline by default. Assigned external models receive game observations only; they cannot use system tools or change game rules."), 12, app.MUTED)
 	scope.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(scope)
+	_setup_performance()
 	config_toggle = CheckButton.new()
 	config_toggle.name = "AIToggle"
 	config_toggle.text = app._tr("進階 AI 連線與代理設定（上帝模式）", "Advanced AI connections and agents (God mode)")
@@ -273,7 +282,8 @@ func setup(owner_app: Control) -> void:
 	actors.item_selected.connect(func(_index: int) -> void: _refresh_actions())
 	profiles = app._options(_agent_group, [app._tr("傳統 AI（離線）", "Traditional AI (offline)")], "AIAgentProfile")
 	var limits := _row()
-	period = app._number(limits, app._tr("間隔 Tick", "Ticks"), 10, 3600, 30, "AIPeriod")
+	period = app._number(limits, app._tr("間隔 Tick", "Ticks"), 10, 3600, app._recommended_ai_period_ticks(), "AIPeriod")
+	period.value_changed.connect(func(_value: float) -> void: _performance_period_edited=true)
 	budget = app._number(limits, app._tr("請求上限", "Requests"), 1, 100, 6, "AIBudget")
 	var note: Label = app._label(app._tr("有限模式：每位代理依上方設定、每連線 40 次、工作階段有限請求共 100 次。已確認的自架不限連線不受次數上限影響；離線不發送請求。", "Limited mode: per-agent budget above, 40 per profile, 100 limited attempts per session. Explicitly confirmed self-hosted unlimited connections are exempt from attempt caps. Offline sends no requests."), 12, app.MUTED)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -330,6 +340,92 @@ func _set_card_headings(enabled: bool) -> void:
 		if enabled: title.add_theme_font_override("font",Shell._font(true))
 		else: title.remove_theme_font_override("font")
 
+# This is a local scheduling preference, independent of model permissions.
+# The same native-backed selector is borrowed into Settings on every AI tab.
+func _setup_performance() -> void:
+	_performance_section=VBoxContainer.new()
+	_performance_section.name="AIPerformanceSection"
+	_performance_section.add_theme_constant_override("separation",4)
+	add_child(_performance_section)
+	var title: Label=app._label(app._tr("AI 效能預設","AI performance"),16,app.MINT)
+	_performance_section.add_child(title)
+	_performance_picker=app._options(_performance_section,[
+		app._tr("低配 · 事件優先","Low · major events"),
+		app._tr("平衡（推薦）","Balanced (recommended)"),
+		app._tr("高效能 · 多代理","High · more agents")],"AIPerformancePreset")
+	_performance_picker.select(app._ai_performance_preset)
+	_performance_picker.disabled=true
+	_performance_picker.item_selected.connect(_choose_performance)
+	_performance_details=app._label("",13,app.MUTED)
+	_performance_details.name="AIPerformanceDetails"
+	_performance_details.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_performance_section.add_child(_performance_details)
+	_performance_feedback=app._label("",13,app.MUTED)
+	_performance_feedback.name="AIPerformanceFeedback"
+	_performance_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_performance_feedback.hide()
+	_performance_section.add_child(_performance_feedback)
+	_performance_section.add_child(HSeparator.new())
+
+func _choose_performance(index: int) -> void:
+	var succeeded: bool=_performance_available and not app.tutorial_active and app._set_ai_performance_preset(index)
+	_performance_save_error=succeeded and not app._performance_pref_saved
+	if not succeeded:
+		_performance_feedback.text=app._tr("未能套用效能預設，已保留目前設定。","Could not apply performance preset; the current setting is unchanged.")
+	elif _performance_save_error:
+		_performance_feedback.text=app._tr("本次已套用，但無法儲存偏好。","Applied for this session, but the preference could not be saved.")
+	else:
+		_performance_feedback.text=""
+	_performance_feedback.visible=not _performance_feedback.text.is_empty()
+	refresh()
+
+func _refresh_performance(state: Dictionary) -> void:
+	if _performance_save_error and app._performance_pref_saved:
+		_performance_save_error=false
+		_performance_feedback.text=""
+		_performance_feedback.hide()
+	var performance: Variant=state.get("performance")
+	_performance_available=false
+	_performance_picker.disabled=true
+	if not performance is Dictionary:
+		_performance_details.text=app._tr("暫無原生效能狀態；世界仍可離線運作。","Native performance status unavailable; offline simulation remains available.")
+		_performance_details.tooltip_text=_performance_details.text
+		return
+	var index:=int(performance.get("index",-1))
+	if index<0 or index>2:
+		_performance_picker.disabled=true
+		_performance_details.text=app._tr("未知的原生效能預設。","Unknown native performance preset.")
+		_performance_details.tooltip_text=_performance_details.text
+		return
+	_performance_available=true
+	_performance_picker.disabled=app.tutorial_active
+	_performance_picker.select(index)
+	var recommendation: String=["1.5–3B","3–8B","8–14B"][index]
+	var policy: String
+	if bool(performance.get("major_events_only",false)):
+		policy=app._tr("重大事件優先；居民不自動推論，保留已授權的手動決策。","Major events first; no automatic resident requests, authorized manual decisions remain.")
+	else:
+		policy=app._tr("僅對已指派代理執行定期策略。","Periodic strategies only for assigned agents.")
+	if not bool(performance.get("automatic_residents",false)) and not bool(performance.get("major_events_only",false)):
+		policy+=app._tr(" 居民不自動發送模型請求。"," Residents do not send automatic model requests.")
+	var actual:=int(performance.get("physical_workers",0))
+	var capacity:=int(performance.get("max_in_flight",0))
+	var default_period:=int(performance.get("default_period_ticks",0))
+	var status_text: String=app._tr("推論工作（含學習） %d/%d","Inference jobs (incl. learning) %d/%d") % [actual,capacity]
+	if bool(performance.get("draining",false)):
+		status_text+=app._tr(" · 舊請求收尾中"," · draining earlier requests")
+	var model_hint: String=app._tr("建議模型 %s · context %dK–%dK","Suggested model %s · context %dK–%dK") % [recommendation,int(performance.get("context_min",0))/1024.0,int(performance.get("context_max",0))/1024.0]
+	var settings_hint: String=app._tr("新代理間隔 %d Tick · 輸出 %d tokens · 每次模擬預算 %d ms","New agent %d ticks · output %d tokens · simulation budget %d ms") % [default_period,int(performance.get("output_tokens",0)),int(performance.get("timer_budget_ms",0))]
+	var offline: String=app._tr("不變更模型授權或伺服器設定；無模型亦保留全部遊戲內容。","Model authorization and server settings are unchanged; all gameplay remains available offline.")
+	var value: String="%s · %s\n%s\n%s\n%s" % [status_text,model_hint,policy,settings_hint,offline]
+	if _performance_details.text!=value:
+		_performance_details.text=value
+		_performance_details.tooltip_text=value
+	_performance_picker.tooltip_text=value
+	if is_instance_valid(period) and not _performance_period_edited and default_period>=10 and _performance_last_period!=default_period:
+		period.set_value_no_signal(default_period)
+		_performance_last_period=default_period
+
 func _setup_workspace() -> void:
 	_workspace_tabs=HFlowContainer.new()
 	_workspace_tabs.name="AIWorkspaceTabs"
@@ -384,6 +480,8 @@ func set_workspace(enabled: bool) -> void:
 		config_toggle.tooltip_text=_legacy_config_caption
 		config_toggle.text=app._tr("啟用進階設定（上帝模式）","Enable advanced settings (God mode)")
 		config_toggle.clip_text=true
+		_performance_section.reparent(_workspace_stack,false)
+		_workspace_stack.move_child(_performance_section,0)
 		settings_box.reparent(_workspace_stack,false)
 		_learning_section.reparent(_workspace_stack,false)
 		_profile_actions.reparent(_workspace_actions,false)
@@ -413,6 +511,8 @@ func set_workspace(enabled: bool) -> void:
 		_clear_credential()
 		if status.get_parent()!=self: status.reparent(self,false)
 		if scope.get_parent()!=self: scope.reparent(self,false)
+		_performance_section.reparent(self,false)
+		move_child(_performance_section,config_toggle.get_index())
 		settings_box.reparent(self,false)
 		_learning_section.reparent(self,false)
 		_profile_actions.reparent(_connection_group,false)
@@ -516,10 +616,20 @@ func _sync_workspace_visibility(configured: bool) -> void:
 	profile_feedback.visible=show_actions and not profile_feedback.text.is_empty()
 	_learning_section.visible=_learning_available and workspace_page=="learning"
 	_workspace_empty.visible=(not configured and workspace_page in ["connection","assignment"]) or (workspace_page=="learning" and not _learning_available)
+	_place_performance_section(configured)
 	if workspace_page=="learning":
 		_workspace_empty.text=app._tr("目前世界沒有雙谷學習資料。啟用條件及策略狀態由原生引擎決定。","No Two-Valley learning data in the current world. Native eligibility and strategy status remain authoritative.")
 	else:
 		_workspace_empty.text=app._tr("切換上帝模式並啟用上方進階設定後才能操作。","Enter God mode and enable advanced settings above to edit.")
+
+# Use the spare right-hand column at desktop widths so the connection form
+# remains fully reachable without scrolling. When it is hidden or stacked,
+# put the performance settings first in the shared scrolling pane.
+func _place_performance_section(configured: bool) -> void:
+	var home: Control=_connection_options if configured and workspace_page=="connection" and not _connection_cards.vertical else _workspace_stack
+	if _performance_section.get_parent()!=home:
+		_performance_section.reparent(home,false)
+		home.move_child(_performance_section,0 if home==_workspace_stack else mini(1,home.get_child_count()-1))
 
 func _queue_workspace_resize() -> void:
 	if not workspace_active or _workspace_resize_queued: return
@@ -532,6 +642,7 @@ func _resize_workspace() -> void:
 	var usable:=_workspace_scroll.size.x-32.0
 	var threshold:=920.0 if app.hud_font_size<=22 else 1200.0
 	_connection_cards.vertical=usable<threshold
+	_place_performance_section(config_toggle.button_pressed and _is_god())
 	_identity_card.size_flags_stretch_ratio=1.0 if _connection_cards.vertical else 1.35
 	_options_card.size_flags_stretch_ratio=1.0
 	_model_row.vertical=_connection_cards.vertical or app.hud_font_size>22
@@ -873,6 +984,7 @@ func _show_config(show_settings: bool) -> void:
 
 func refresh_controls() -> void:
 	config_toggle.visible = _is_god()
+	_performance_picker.disabled=app.tutorial_active or not _performance_available
 	_show_config(config_toggle.button_pressed)
 
 func refresh(public_state: Variant = null) -> void:
@@ -889,9 +1001,11 @@ func refresh(public_state: Variant = null) -> void:
 		_saved_tailnet_profiles.clear()
 	var state: Variant = public_state if public_state is Dictionary else JSON.parse_string(app.world.ai_status_json())
 	if not state is Dictionary:
+		_refresh_performance({})
 		_refresh_learning({})
 		_set_reports_text(app._tr("暫無 AI 狀態。", "No AI status available."))
 		return
+	_refresh_performance(state)
 	var evidence:=_status_evidence(state.get("agents",[]),state.get("reports",[]))
 	_render_reports(state.get("reports", []), state.get("profiles", []), state.get("agents", []), state,evidence)
 	_refresh_learning(state)

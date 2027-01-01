@@ -3,8 +3,8 @@
 use crate::ai_transcript::{self, Transcript};
 use crate::valley_learning::{profile_identity, Learning};
 use genesis_ai::{
-    AgentConfig, AgentId, DecisionTiming, Fallback, ScheduleError, Scheduler, Ticket,
-    MAX_GLOBAL_ATTEMPTS, MAX_PROFILE_ATTEMPTS,
+    AgentConfig, AgentId, DecisionTiming, Fallback, PerformancePreset, ScheduleError, Scheduler,
+    Ticket, MAX_GLOBAL_ATTEMPTS, MAX_PROFILE_ATTEMPTS,
 };
 use genesis_ai_provider::{
     complete_for_scope_before_observed, delete_api_key, discover_models, store_api_key, Completion,
@@ -24,7 +24,6 @@ use std::{
 };
 
 const MAX_PROFILES: usize = 8;
-const MAX_OUTPUT_TOKENS: u32 = 128;
 const SYSTEM_MESSAGE: &str = r#"You are a game decision component, not a user assistant. Return a single JSON object and no prose. For any scope {"action":"wait"} is valid. For resident scope only, {"action":"rest"} is additionally valid. For tribe scope only, valid examples: {"action":"build","building":"settlement"}, {"action":"build","building":"warehouse"}, {"action":"build","building":"workshop"}, {"action":"craft","batches":1}, {"action":"set_policy","policy":"craft"}. Only when civilization is present: residents may choose {"action":"social","choice":"befriend"}, with choices befriend, betray, court, care, guard, flee, considering age, temperament, goals, nearby people, trust, prior outcomes and survival; the native simulation checks age, trust, eligibility and resources. Befriend grows trust, betray breaks trust and can end a partnership, court requires adult unpartnered people with mutual trust, and care shares carried food with someone hungry. In fictional conflict, guard and flee change only the actor's own role; the native simulation verifies eligibility. Consider the battle status, health and energy. Tribes may choose {"action":"civilization","choice":"trade"}, with choices trade, pact, betray, peace, faith, found_nation, declare_war, defend, withdraw, food_dispute, considering their leaders, neighbours, relations, stock, culture and public events. Pact allies a neutral neighbour; betray breaks an alliance or declares a conflict, with legitimacy cost; peace ends hostilities. Declare_war changes a permitted neutral relation to hostile; defend and withdraw are abstract settlement stances. When present, wildlife counts only nearby living land animals and fish; counts are not acquired food. Native resident rules handle searching and interaction autonomously; do not propose a hunt action. Food_dispute is optional and only available if the native food_dispute.eligible flag is true: real hungry people without carried food, own shortage, room and eligible neighbour stock. It registers an abstract game resource dispute, transfers nothing at declaration and may expire, fail, or cancel; only a bounded native evaluation of actual contact evidence plus still-valid scarcity can transfer food. Peace and trade remain valid alternatives. All conflict effects are handled by the fictional simulation; no tactics, weapons, arbitrary target, coordinates, or arbitrary damage may be supplied. Trade exchanges surplus materials; found_nation requires a real settlement. Faith changes beliefs and associated economic policy (hearth/subsistence -> exchange/craft -> sovereignty/territorial -> hearth). The native simulation selects eligible targets and verifies costs. Choose according to actual goals and facts; do not invent facts or pick an unavailable action. Never output identifiers, commands, URLs, tools, credential requests, or arbitrary effects. Only the supplied game observation is relevant."#;
 const VALLEY_CRISIS_MESSAGE: &str = r#"You are the receiving village's fantasy game decision component, not a user assistant. Return only {"action":"crisis","choice":"abstain"} or {"action":"crisis","choice":"raid"} or {"action":"wait"} (same as abstain). The native observation shows current food crisis eligibility, hungry residents, shortage, maximum transfer, and trust cooldown. Your long-term goal is community survival, not conflict. Ordinary voluntary food pledges settle first; if aid or changed conditions resolves the food crisis, the native game cancels the raid. A failed abstract game event transfers nothing; an attempted raid reduces trust and future voluntary aid and bars further raids for two seasons. Preserve peaceful cooperation when possible; no raid is required. No quantities, other targets, commands, tactics, tools, or explanatory text."#;
 const VALLEY_SYSTEM_MESSAGE: &str = r#"You are a game decision component acting as the harvest village's council, not a user assistant. Return one strict JSON object only: {"action":"granary","choice":"keep"}, {"action":"granary","choice":"share"}, {"action":"granary","choice":"reciprocate"}, or {"action":"wait"}. You are the donor identified by valley.forecast.donor; other villages make their own choices when they harvest. Your long-term goal is to keep your own community alive and resilient over alternating harvests, not to maximize today's stored food at all costs. Cooperative resilience values preventing a neighbour's avoidable shortage when your own future survival is safe; reciprocal resilience values repaying genuine aid and cooperation while protecting long-term survival. Both may keep food when needed, share when the projected cost is safe, or repay when debt exists. The forecast is a native estimate if settlement were now: stock_before_harvest is current food; stock_after_harvest includes expected harvest and spoilage; arrays ordered West, East; donor_minimum_food is the hard transfer floor, not a guaranteed survival threshold. gift_if_share and gift_if_reciprocate are native maximum transfers, not obligations; strained trust after a crisis limits aid for two seasons; stock_if_share is projected food after that gift. Look at living members, foodless_hungry_residents (hunger at least 70 and no carried food), receiver shortage, own remaining food, alternating future harvest/spoilage, outstanding debt, and recent councils. Expected future return is uncertain; no guaranteed aid or new food. Keep is legitimate under risk; no obligation to share. If a useful safe transfer exists, consider how it supports long-term mutual survival. Wait submits no new pledge; an already recorded pledge remains in effect (see recorded_pledge), otherwise the ordinary offline policy decides. The native core recalculates actual settlement and rejects late/invalid proposals. Do not provide quantities, arbitrary targets, tools, commands, explanations or other actions. Only the supplied observation is relevant."#;
@@ -113,8 +112,12 @@ fn agent(kind: i64, id: i64) -> Result<AgentId, String> {
 impl AiRuntime {
     pub fn new() -> Self {
         let (tx, rx) = channel();
+        let mut scheduler = Scheduler::new();
+        // The player-facing default is Balanced; the scheduler library's
+        // historical standalone default remains High.
+        scheduler.set_performance_preset(PerformancePreset::Balanced);
         Self {
-            scheduler: Scheduler::new(),
+            scheduler,
             transcript: Transcript::default(),
             learning: Learning::default(),
             catalog_worker: None,
@@ -127,6 +130,16 @@ impl AiRuntime {
             tx,
             rx,
         }
+    }
+
+    pub fn performance_preset(&self) -> PerformancePreset {
+        self.scheduler.performance_preset()
+    }
+
+    pub fn set_performance_preset(&mut self, preset: PerformancePreset) {
+        // Changing this local policy cannot configure profiles, issue a new
+        // authorization, reset request budgets, or dispatch any worker.
+        self.scheduler.set_performance_preset(preset);
     }
 
     pub fn clear_world(&mut self) {
@@ -619,6 +632,7 @@ impl AiRuntime {
         self.learning.observe(sim, &self.scheduler.public_reports());
         self.learning.poll_done();
         let now = elapsed_ms(self.clock, Instant::now());
+        let preset = self.performance_preset();
         self.transcript.expire(now);
         for request in
             self.scheduler
@@ -641,7 +655,7 @@ impl AiRuntime {
                 let _ = self.scheduler.fail(sim, request.ticket, now, false);
                 continue;
             }
-            let Ok(input) = serde_json::to_string(&request.observation) else {
+            let Ok(input) = request.observation.wire_json(preset) else {
                 let _ = self.scheduler.fail(sim, request.ticket, now, false);
                 continue;
             };
@@ -683,6 +697,7 @@ impl AiRuntime {
                 SYSTEM_MESSAGE.to_owned()
             };
             let runtime_clock = self.clock;
+            let output_tokens = preset.output_tokens();
             let worker_running = Arc::new(AtomicBool::new(true));
             let worker_latch = Arc::clone(&worker_running);
             let spawn = std::thread::Builder::new()
@@ -697,7 +712,7 @@ impl AiRuntime {
                             scope,
                             &system_message,
                             &input,
-                            MAX_OUTPUT_TOKENS,
+                            output_tokens,
                             deadline,
                             |prepared| {
                                 let _ = tx.send(WorkerEvent::Prepared {
@@ -743,7 +758,9 @@ impl AiRuntime {
         self.transcript.reports(self.scheduler.public_reports());
         // Normal decisions reserve slots first. Do not open learning calls
         // on finite/paid profiles or exceed the physical worker cap.
-        if self.workers.len() < genesis_ai::MAX_IN_FLIGHT {
+        if self.scheduler.physical_workers() + self.learning.reserved_workers()
+            < preset.max_in_flight()
+        {
             if let Some(id) = self.learning.next_actor() {
                 if let Some(c) = self
                     .scheduler
@@ -837,7 +854,21 @@ impl AiRuntime {
             })
             .collect();
         let learning = self.learning.status(learning_agents);
-        json!({"learning":learning,"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports(), "limited_attempts":self.scheduler.total_attempts(), "attempt_limit":MAX_GLOBAL_ATTEMPTS})
+        let preset = self.performance_preset();
+        let workers = self.scheduler.physical_workers() + self.learning.reserved_workers();
+        let [context_min, context_max] = preset.context_hint();
+        let performance = json!({
+            "index": preset.index(), "preset": preset.as_str(),
+            "max_in_flight": preset.max_in_flight(), "physical_workers": workers,
+            "learning_workers": self.learning.reserved_workers(),
+            "draining": workers > preset.max_in_flight(),
+            "default_period_ticks": preset.default_period_ticks(),
+            "context_min": context_min, "context_max": context_max,
+            "output_tokens": preset.output_tokens(), "timer_budget_ms": preset.timer_budget_ms(),
+            "automatic_residents": preset != PerformancePreset::Low,
+            "major_events_only": preset == PerformancePreset::Low,
+        });
+        json!({"performance":performance,"learning":learning,"profiles":profiles, "agents":agents, "reports":self.scheduler.public_reports(), "limited_attempts":self.scheduler.total_attempts(), "attempt_limit":MAX_GLOBAL_ATTEMPTS})
             .to_string()
     }
 }

@@ -315,11 +315,13 @@ func complete_start(chosen: Array[String], attempts: int) -> void:
 	var failed := false
 	for side in range(3):
 		var tribe_id := side + 1
-		if not app.world.configure_ai_agent(0, tribe_id, chosen[2 * side], 60, attempts).is_empty():
+		var council_period:int=60 if chosen[2*side]=="local" else app._recommended_ai_period_ticks()
+		if not app.world.configure_ai_agent(0, tribe_id, chosen[2 * side], council_period, attempts).is_empty():
 			failed = true
 		for p in app.ui_snapshot.residents:
 			if p.get("tribe_id") != null and int(p.tribe_id) == tribe_id:
-				if not app.world.configure_ai_agent(1, int(p.id), chosen[2 * side + 1], 60, attempts).is_empty():
+				var resident_period:int=60 if chosen[2*side+1]=="local" else app._recommended_ai_period_ticks()
+				if not app.world.configure_ai_agent(1, int(p.id), chosen[2 * side + 1], resident_period, attempts).is_empty():
 					failed = true
 				break
 	app.world_title_code = "civilization"

@@ -1470,6 +1470,24 @@ impl GenesisWorld {
         GString::from(self.ai.transcript().as_str())
     }
 
+    /// Nonsecret local performance preference. It does not authorize or assign a model.
+    #[func]
+    fn ai_performance_preset(&self) -> i64 {
+        self.ai.performance_preset().index()
+    }
+
+    #[func]
+    fn set_ai_performance_preset(&mut self, index: i64) -> GString {
+        if !self.session.allows_io() {
+            return GString::from("tutorial uses fixed local rules");
+        }
+        let Some(preset) = genesis_ai::PerformancePreset::from_index(index) else {
+            return GString::from("invalid AI performance preset");
+        };
+        self.ai.set_performance_preset(preset);
+        GString::default()
+    }
+
     #[func]
     fn ai_status_json(&self) -> GString {
         GString::from(self.ai.status().as_str())
@@ -1840,6 +1858,28 @@ impl GenesisWorld {
         let mut done = 0;
         for _ in 0..requested {
             if self.sim.tick() == u64::MAX {
+                break;
+            }
+            self.advance_one();
+            done += 1;
+        }
+        done
+    }
+
+    /// Timer-driven advancement, not a different simulation. Never skip a
+    /// tick's work; if its budget is reached, yield to the next timer callback.
+    /// Manual deterministic callers keep using advance_ticks.
+    #[func]
+    fn advance_ticks_budgeted(&mut self, requested: i64) -> i64 {
+        if !self.mode.allows(Capability::ControlTime) || !(1..=MAX_ADVANCE).contains(&requested) {
+            return 0;
+        }
+        let started = std::time::Instant::now();
+        let budget =
+            std::time::Duration::from_millis(self.ai.performance_preset().timer_budget_ms());
+        let mut done = 0;
+        for _ in 0..requested {
+            if self.sim.tick() == u64::MAX || (done > 0 && started.elapsed() >= budget) {
                 break;
             }
             self.advance_one();

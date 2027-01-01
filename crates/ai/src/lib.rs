@@ -19,6 +19,73 @@ pub const MIN_PERIOD_TICKS: u64 = 10;
 pub const MAX_PERIOD_TICKS: u64 = 3600;
 pub const MAX_PROFILE_LEN: usize = 32;
 pub const LOCAL_PROFILE: &str = "local";
+/// Local scheduling and request-size policy, not model-server configuration.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformancePreset {
+    Low,
+    Balanced,
+    #[default]
+    High,
+}
+impl PerformancePreset {
+    pub const fn from_index(index: i64) -> Option<Self> {
+        match index {
+            0 => Some(Self::Low),
+            1 => Some(Self::Balanced),
+            2 => Some(Self::High),
+            _ => None,
+        }
+    }
+    pub const fn index(self) -> i64 {
+        match self {
+            Self::Low => 0,
+            Self::Balanced => 1,
+            Self::High => 2,
+        }
+    }
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Balanced => "balanced",
+            Self::High => "high",
+        }
+    }
+    pub const fn max_in_flight(self) -> usize {
+        match self {
+            Self::Low => 1,
+            Self::Balanced => 2,
+            Self::High => MAX_IN_FLIGHT,
+        }
+    }
+    pub const fn timer_budget_ms(self) -> u64 {
+        match self {
+            Self::Low => 8,
+            Self::Balanced => 16,
+            Self::High => 32,
+        }
+    }
+    pub const fn default_period_ticks(self) -> u64 {
+        match self {
+            Self::Low => 120,
+            Self::Balanced => 60,
+            Self::High => 30,
+        }
+    }
+    pub const fn output_tokens(self) -> u32 {
+        match self {
+            Self::Low => 96,
+            Self::Balanced | Self::High => 128,
+        }
+    }
+    pub const fn context_hint(self) -> [u32; 2] {
+        match self {
+            Self::Low => [2048, 4096],
+            Self::Balanced => [4096, 8192],
+            Self::High => [8192, 16384],
+        }
+    }
+}
 /// Wall-clock limits are explicit policies, never values supplied by a model.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DecisionTiming {
@@ -202,6 +269,53 @@ pub struct ValleyNews {
     recent_crises: Vec<genesis_core::CrisisRecord>,
 }
 impl Observation {
+    /// Compact only bounded historical lists in the external wire view.
+    /// The authoritative observation and all action validation remain intact.
+    pub fn wire_json(&self, preset: PerformancePreset) -> Result<String, serde_json::Error> {
+        if preset == PerformancePreset::High {
+            return serde_json::to_string(self);
+        }
+        let mut wire = serde_json::to_value(self)?;
+        let (history, battles, memories, councils) = if preset == PerformancePreset::Low {
+            (4, 3, 3, 2)
+        } else {
+            (12, 6, 6, 3)
+        };
+        fn head(value: &mut serde_json::Value, n: usize) {
+            if let Some(a) = value.as_array_mut() {
+                a.truncate(n);
+            }
+        }
+        fn tail(value: &mut serde_json::Value, n: usize) {
+            if let Some(a) = value.as_array_mut() {
+                let excess = a.len().saturating_sub(n);
+                a.drain(..excess);
+            }
+        }
+        if let Some(civ) = wire.get_mut("civilization") {
+            if let Some(v) = civ.get_mut("recent_public_events") {
+                head(v, history);
+            }
+            if let Some(v) = civ
+                .get_mut("battle")
+                .and_then(|v| v.get_mut("recent_events"))
+            {
+                head(v, battles);
+            }
+            if let Some(v) = civ.get_mut("person").and_then(|v| v.get_mut("memories")) {
+                tail(v, memories);
+            }
+        }
+        if let Some(valley) = wire.get_mut("valley") {
+            for key in ["recent_councils", "recent_crises"] {
+                if let Some(v) = valley.get_mut(key) {
+                    head(v, councils);
+                }
+            }
+        }
+        serde_json::to_string(&wire)
+    }
+
     fn dispute_target(&self) -> Option<u64> {
         match self {
             Self::Tribe {
@@ -532,6 +646,10 @@ struct Slot {
     last_valley_round: Option<u64>,
     next_manual_ms: u64,
     followup: bool,
+    queued_automatic: bool,
+    followup_automatic: bool,
+    major_event: bool,
+    last_external_tick: Option<u64>,
     revision: u64,
     used: u32,
     total_used: u64,
@@ -561,6 +679,7 @@ impl PendingReceipt {
 
 #[derive(Default)]
 pub struct Scheduler {
+    performance: PerformancePreset,
     agents: BTreeMap<AgentId, Slot>,
     used_by_agent: BTreeMap<AgentId, u32>,
     total_by_agent: BTreeMap<AgentId, u64>,
@@ -580,6 +699,34 @@ pub struct Scheduler {
 impl Scheduler {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub fn performance_preset(&self) -> PerformancePreset {
+        self.performance
+    }
+    pub fn set_performance_preset(&mut self, preset: PerformancePreset) {
+        if self.performance == preset {
+            return;
+        }
+        self.performance = preset;
+        if preset == PerformancePreset::Low {
+            for slot in self
+                .agents
+                .values_mut()
+                .filter(|s| s.config.profile != LOCAL_PROFILE)
+            {
+                if slot.queued_automatic && matches!(slot.work, Work::Queued) {
+                    slot.work = Work::Idle;
+                }
+                if slot.followup_automatic {
+                    slot.followup = false;
+                }
+                slot.queued_automatic = false;
+                slot.followup_automatic = false;
+            }
+        }
+    }
+    pub fn physical_workers(&self) -> usize {
+        self.flights.len()
     }
     pub fn configure(&mut self, config: AgentConfig) -> Result<(), ScheduleError> {
         self.configure_with_timing(config, DecisionTiming::Standard)
@@ -644,6 +791,10 @@ impl Scheduler {
                 last_valley_round: None,
                 next_manual_ms: 0,
                 followup: false,
+                queued_automatic: false,
+                followup_automatic: false,
+                major_event: false,
+                last_external_tick: None,
                 revision,
                 used,
                 total_used,
@@ -663,10 +814,12 @@ impl Scheduler {
         if slot.paused {
             return Err(ScheduleError::Paused);
         }
-        if matches!(slot.work, Work::Idle) {
+        if matches!(slot.work, Work::Idle | Work::Queued) {
             slot.work = Work::Queued;
+            slot.queued_automatic = false;
         } else if matches!(slot.work, Work::Active(_) | Work::Retry { .. }) {
             slot.followup = true;
+            slot.followup_automatic = false;
         }
         Ok(())
     }
@@ -811,7 +964,24 @@ impl Scheduler {
                 if world.valley().is_some() && matches!(agent, AgentId::Tribe(1 | 2)) {
                     continue;
                 }
-                let _ = self.trigger(agent);
+                if let Some(slot) = self.agents.get_mut(&agent).filter(|s| !s.paused) {
+                    if matches!(event.kind, EventKind::TribeFounded { .. }) {
+                        slot.major_event = true;
+                    }
+                    if self.performance == PerformancePreset::Low
+                        && slot.config.profile != LOCAL_PROFILE
+                    {
+                        // Keep founding pending for the major-event gate.
+                    } else if matches!(slot.work, Work::Idle) {
+                        slot.work = Work::Queued;
+                        slot.queued_automatic = true;
+                    } else if matches!(slot.work, Work::Active(_) | Work::Retry { .. })
+                        && !slot.followup
+                    {
+                        slot.followup = true;
+                        slot.followup_automatic = true;
+                    }
+                }
             }
         }
     }
@@ -951,7 +1121,7 @@ impl Scheduler {
         now_ms: u64,
         reserved: usize,
     ) -> Vec<Request> {
-        let available = MAX_IN_FLIGHT.saturating_sub(reserved);
+        let available = self.performance.max_in_flight().saturating_sub(reserved);
         let now = self.now(now_ms);
         self.serial = self.serial.max(world.highest_pending_model_serial());
         let tick = world.tick();
@@ -1008,6 +1178,39 @@ impl Scheduler {
         let valley_round = world
             .valley()
             .map(|_| tick / genesis_core::COUNCIL_PERIOD + 1);
+        // Only real hunger with no carried food and deficient communal stock
+        // opens an automatic decision in low mode. Aggregate once, bounded
+        // by the native population cap, rather than repeat for each agent.
+        let mut pressure = std::collections::BTreeSet::new();
+        if self.performance == PerformancePreset::Low
+            && self.flights.len() < available
+            && self.agents.values().any(|s| {
+                s.config.profile != LOCAL_PROFILE
+                    && matches!(s.config.id, AgentId::Tribe(_))
+                    && !s.paused
+                    && matches!(s.work, Work::Idle)
+                    && tick >= s.next_tick
+                    && s.last_external_tick.is_none_or(|last| {
+                        tick.saturating_sub(last) >= PerformancePreset::Low.default_period_ticks()
+                    })
+            })
+        {
+            let mut needs = BTreeMap::<u64, (u32, bool)>::new();
+            for r in world.residents().iter().filter(|r| r.health > 0) {
+                if let Some(id) = r.tribe_id {
+                    let n = needs.entry(id).or_default();
+                    n.0 += 1;
+                    n.1 |= r.hunger >= 70 && r.food == 0;
+                }
+            }
+            for t in world.tribes() {
+                if needs.get(&t.id).is_some_and(|&(living, hungry)| {
+                    hungry && t.economy.stock.food < living.clamp(4, 12)
+                }) {
+                    pressure.insert(t.id);
+                }
+            }
+        }
         for id in order {
             if self.awaiting.values().any(|receipt| receipt.agent == id) {
                 continue;
@@ -1039,10 +1242,32 @@ impl Scheduler {
             }
             if slot.followup && matches!(slot.work, Work::Idle) {
                 slot.work = Work::Queued;
+                slot.queued_automatic = slot.followup_automatic;
                 slot.followup = false;
+                slot.followup_automatic = false;
             }
+            let low_external =
+                self.performance == PerformancePreset::Low && slot.config.profile != LOCAL_PROFILE;
+            let major = match id {
+                AgentId::Tribe(tribe) => {
+                    slot.major_event
+                        || pressure.contains(&tribe)
+                        || (council_round.is_some()
+                            && (pressure.contains(&1) || pressure.contains(&2)))
+                }
+                AgentId::Resident(_) => false,
+            };
             let eligible = match slot.work {
-                Work::Idle => crisis_role || tick >= slot.next_tick,
+                Work::Idle => {
+                    crisis_role
+                        || (tick >= slot.next_tick
+                            && (!low_external
+                                || (major
+                                    && slot.last_external_tick.is_none_or(|last| {
+                                        tick.saturating_sub(last)
+                                            >= PerformancePreset::Low.default_period_ticks()
+                                    }))))
+                }
                 Work::Queued => now >= slot.next_manual_ms,
                 Work::Retry { .. } => true,
                 Work::Active(_) => false,
@@ -1081,8 +1306,17 @@ impl Scheduler {
                 }
                 Work::Idle | Work::Queued => {
                     if !crisis_role {
-                        slot.next_tick = tick.saturating_add(slot.config.period_ticks);
+                        let period = if low_external {
+                            slot.config
+                                .period_ticks
+                                .max(PerformancePreset::Low.default_period_ticks())
+                        } else {
+                            slot.config.period_ticks
+                        };
+                        slot.next_tick = tick.saturating_add(period);
                     }
+                    slot.major_event = false;
+                    slot.queued_automatic = false;
                     slot.last_valley_round = council_round;
                     slot.next_manual_ms = now.saturating_add(RETRY_DELAY_MS);
                     let Some(observation) = Observation::current(world, id) else {
@@ -1162,6 +1396,7 @@ impl Scheduler {
                 attempt,
                 deadline_ms,
             };
+            slot.last_external_tick = Some(tick);
             slot.total_used = slot.total_used.saturating_add(1);
             self.total_by_agent.insert(id, slot.total_used);
             if !slot.unlimited {

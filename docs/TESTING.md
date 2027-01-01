@@ -107,3 +107,8 @@ python3 tools/run_client.py --fetch-engine --smoke
 - 標準 smoke 依修訂分段覆蓋 98 成功標記：最終 Rust SHA-256 確認版核心前段 43；穩定工具列版中段 34（至開局嚮導前）；最後取消復原版後段 21，另重跑工作區 1，exit 0。最後版實際主場景及兩程序存讀檔在工具列修正後另跑 34 標記 exit 0。未聲稱單次整套 exit 0；兩個舊快照故意遇到新增的 RED 斷言（存檔指紋／分頁／幾何／取消模式），修正後相關原生測試 GREEN。
 - 新增四組：wizard_flow（18 組繁中英文×720/1120/1920×12/22/32、快速兩情境全部離線、120 Tick 無外部模型請求、批次與個別分配）；event_flow（真實村落、文明紀事及水生事件座標、無證據拒絕、三尺寸字體與獨立窗原生通過）；player_flow（空槽、手動/自動、損壞、唯讀預覽、實際改變 payload 的 SHA-256 拒絕、取消原模式、原分頁及畫面幾何）；model_status_flow（原生公開狀態形狀與 assignment_id／actor 識別、雙語）。實際 catalog 5 GET/0 POST，開局 fixture 另測 4 GET/0 POST。
 - Rust 262 passed／0 failed／7 既有 ignored、fmt、Clippy -D warnings、Python 5/5、MCP 312 controls 及既有 11 tools，最後版 MCP exit 0。獨立複審發現並修正同秒更新、紀事原分頁、工具列換行、取消原角色，複審 GO。Mac 原生 1920×1050 實際四張流程畫面；存檔流程測試通過，但該截圖未成功捕捉設定層，不交付不可靠畫面。未測真人完成時間、未用真實外部模型，未觸發 Windows/Linux CI。
+
+### P07-T45-R01 三種 AI 效能預設
+- 最終快照單次完整 Godot 4.4.1 標準 smoke 102 個成功標記、exit 0；原生三模式各 180 Tick 離線快照一致，UI 99 個檢查（雙語、尺寸、字級、偏好、錯誤回饋），真實 localhost HTTP fixture 25 次請求，低配／平衡／高效能各峰值 1／2／4，從 4 降至 1 排空，503 後仍前進 100 Tick；沒有真實模型呼叫。
+- Rust workspace 269 passed／0 failed／7 既有 ignored，fmt、Clippy -D warnings、bridge build、Python 5/5、MCP E2E 313 controls 均通過；新增效能預設人工限定，既有 AI 授權不變。三位獨立審查均 GO。
+- Release benchmark：Mac M2 Max，固定種子、100／500／1,000 初始人口各 300 Tick，三模式完整快照一致、外部請求 0；1,000 人單 Tick P95 低配 1.085 ms／平衡 1.106 ms／高效能 1.071 ms。指標只涵蓋原生模擬與排程，不是 FPS 或模型推論速度；GTX 1050 Ti 尚未實測。Windows/Linux CI 未觸發，未打包。
