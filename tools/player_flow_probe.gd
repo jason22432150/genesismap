@@ -19,17 +19,18 @@ func run():
 	app._set_mode(app.Mode.GOD)
 	check(app.world.begin_valley_demo(),"valley fixture")
 	app._after_world_change()
+	var original_reason:String=app._pause_reason
 	var before:String=app.world.snapshot_json()
 	check(await HUD._press(app,"StartAIWorld") and app.ai_world_wizard.visible,"open wizard")
 	check(await HUD._press(app,"WizardCancel") and not app.ai_world_wizard.visible,"cancel wizard")
 	check(app.paused and app.world.snapshot_json()==before,"cancel must stay paused and preserve current world")
-	check(app.time_status_label.tooltip_text.contains("嚮導") or app.time_status_label.tooltip_text.contains("setup"),"cancel reason must be visible")
+	check(app._pause_reason==original_reason and not app.message.is_empty(),"cancel must retain prior pause reason and explain the outcome")
 	check(app.run_button.tooltip_text.contains("繼續") or app.run_button.tooltip_text.contains("resume"),"explicit resume should be explained")
 	app._set_mode(app.Mode.OBSERVER)
 	app._focus_detail(Vector2i(8,8))
 	var cancel_pose:Dictionary=app.world_atlas.capture_view_pose()
 	var cancel_selected:Vector2i=app.selected
-	check(await HUD._press(app,"StartAIWorld") and await HUD._press(app,"WizardCancel"),"observer wizard cancellation path")
+	check(await HUD._press(app,"StartAIWorld") and not app.ai_world_wizard.visible and not app.message.is_empty(),"observer wizard denial must be explained")
 	check(app.mode==app.Mode.OBSERVER and app.selected==cancel_selected and app.world_atlas.capture_view_pose().center==cancel_pose.center and app.paused,"cancel lost original observer mode or view")
 	app._set_mode(app.Mode.GOD)
 	var resume=app.find_child("ContinueLastWorld",true,false) as Button

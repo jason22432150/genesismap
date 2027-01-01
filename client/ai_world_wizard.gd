@@ -616,14 +616,14 @@ func _allowed() -> bool:
 func open() -> void:
 	if visible or app.tutorial_active or not app.debug_mcp.pending.is_empty():
 		return
+	if app.mode != app.Mode.GOD:
+		app.message = _tr("請手動切換到上帝模式後再開啟開局嚮導。","Select God mode manually before opening world setup.")
+		app._update_readout()
+		return
 	_localize()
 	_cancel_view=app._capture_wizard_view()
 	app.tutorial_panel.hide()
 	app._set_paused(true,"wizard")
-	app._set_mode(app.Mode.GOD)
-	if app.mode != app.Mode.GOD:
-		_cancel_view.clear()
-		return
 	_active_generation = app.debug_world_generation
 	scenario = 0
 	_quick_offline=false

@@ -176,7 +176,12 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert not action("get",id="HudExpand")["visible"] and action("get",id="TabObserve")["visible"]
                 action("get",False,id="AICredential");action("invoke",False,id="DebugMcpPair")
                 action("invoke",False,id="os.execute");action("set",False,id="Mode",value=True)
-                edit("Mode",1);button("TabMap");edit("Tool",2);edit("Terrain",1)
+                assert action("get",id="Mode")["value"]==2
+                action("set",False,id="Mode",value=1)
+                assert action("get",id="Mode")["value"]==2
+                human("human_editor")
+                assert action("get",id="Mode")["value"]==1
+                button("TabMap");edit("Tool",2);edit("Terrain",1)
                 action("map",action="edit",x=4,y=3)
                 assert action("map",action="focus",x=4,y=3)["terrain"]==1
                 edit("Radius",2)
@@ -187,7 +192,9 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 action("map",False,action="select",x=4,y=3)
                 edit("Tool",0);assert action("map",action="select",x=4,y=3)["state"]["selection"]==[4,3]
                 action("map",False,action="edit",x=-1,y=0)
-                edit("Mode",2)
+                action("set",False,id="Mode",value=2)
+                human("human_god")
+                assert action("get",id="Mode")["value"]==2
                 r=action("map",action="spawn",x=4,y=3,species="Human")
                 assert r["state"]["residents"]>=1
                 t=action("state")["tick"];button("Step");assert action("state")["tick"]==t+1

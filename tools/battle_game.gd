@@ -82,7 +82,7 @@ func _run() -> void:
 	panel.start.pressed.emit()
 	scene.timeline.stop()
 	await process_frame
-	if scene.paused or scene.mode != scene.Mode.OBSERVER:
+	if scene.paused or scene.mode != scene.Mode.GOD or scene.world.player_mode() != scene.Mode.GOD:
 		_fail("World does not run without player input")
 		return
 	var seen_battles := {}

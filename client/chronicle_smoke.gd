@@ -10,7 +10,7 @@ static func exercise(app: Control) -> String:
 	dock.start.pressed.emit()
 	app.timeline.stop()
 	await app.get_tree().process_frame
-	if app.mode != app.Mode.OBSERVER or app.ui_snapshot.tribes.size() != 3:
+	if app.mode != app.Mode.GOD or app.world.player_mode() != app.Mode.GOD or app.ui_snapshot.tribes.size() != 3:
 		return "Civilization setup did not create three independently living tribes"
 	if not dock.visible or not app.ui_snapshot.get("civilization") is Dictionary:
 		return "New scenario does not project its live state"

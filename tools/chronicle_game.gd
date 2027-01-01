@@ -70,8 +70,8 @@ func _run() -> void:
 	panel.start.pressed.emit()
 	scene.timeline.stop()
 	await process_frame
-	if scene.paused or scene.mode != scene.Mode.OBSERVER or scene.ui_snapshot.tribes.size() != 3:
-		_fail("Start must actually create living civilization and enter unattended Observer")
+	if scene.paused or scene.mode != scene.Mode.GOD or scene.world.player_mode() != scene.Mode.GOD or scene.ui_snapshot.tribes.size() != 3:
+		_fail("Start must actually create living civilization and preserve the player’s God mode")
 		return
 	var model_scopes := {}
 	var model_actions := {}

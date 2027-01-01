@@ -23,8 +23,8 @@ func _run() -> void:
 	for i in range(2):
 		panel.picks[i].select(panel.aliases.find(["granary-west", "granary-east"][i]))
 	panel.start.emit_signal("pressed")
-	if scene.paused or scene.mode != scene.Mode.OBSERVER or not panel.visible:
-		_fail("launch did not enter unattended observer mode")
+	if scene.paused or scene.mode != scene.Mode.GOD or scene.world.player_mode() != scene.Mode.GOD or not panel.visible:
+		_fail("launch did not preserve the real God role and start the simulation")
 		return
 	scene.timeline.stop() # drive the same UI timer callback at a reproducible rate
 	var west := false
@@ -81,7 +81,7 @@ func _run() -> void:
 					_fail("unknown choice must never resemble keep")
 					return
 
-				print("GENESIS_VALLEY_TWO_MODEL_OBSERVER_OK")
+				print("GENESIS_VALLEY_TWO_MODEL_HANDOFF_OK")
 				quit(0)
 				return
 		if i % 4 == 0:

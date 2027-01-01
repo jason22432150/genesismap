@@ -150,7 +150,7 @@ func setup(owner: Control) -> void:
 	panes.setup.add_child(budget)
 	_text(panes.setup, _tr("每 60 Tick 評估；有限模式每連線 40、工作階段 100 次。已確認的自架不限連線不受次數限制；無模型／逾限時繼續離線規則。", "Decision cadence: 60 ticks; limited mode 40 per profile, 100 per session. Confirmed self-hosted unlimited profiles are exempt; offline rules continue when unavailable or exhausted."), 14)
 	notice = _text(panes.setup, "", 14, Shell.GOLD)
-	start = app._button(_tr("建立新世界並旁觀", "Start new world and watch"), _start, "StartCivilization")
+	start = app._button(_tr("建立文明並開始模擬", "Start civilization"), _start, "StartCivilization")
 	start.tooltip_text = _tr("會離開目前未存檔世界。不覆寫任何存檔。", "Leaves the current unsaved world; never overwrites saves.")
 	panes.setup.add_child(start)
 	show_tab("history")
@@ -326,7 +326,6 @@ func complete_start(chosen: Array[String], attempts: int) -> void:
 				break
 	app.world_title_code = "civilization"
 	app._sync_autosave_note()
-	app._set_mode(app.Mode.OBSERVER)
 	app._show_hud_section("")
 	app._set_paused(false)
 	app.message = _tr("文明開始自主生活。部分指派失敗，將沿用離線規則。","Civilization is running. Failed assignments use offline rules.") if failed else _tr("文明已開始自主生活。","Civilization is now living autonomously.")

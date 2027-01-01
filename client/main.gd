@@ -233,6 +233,8 @@ var auto_last_tick := 0
 var auto_last_ms := 0
 var auto_note: Label
 var auto_notice := ""
+const PLAYER_MODE_IDS := ["observer", "editor", "god"]
+var _god_preferences_applied := false
 var mode := Mode.GOD
 var paused := true
 var _pause_reason := "initial"
@@ -296,14 +298,11 @@ func _ready() -> void:
 		if DisplayServer.get_name() == "headless":
 			get_tree().quit(2)
 		return
-	if local_ai_preset.is_empty(): local_ai_preset = LocalAIPreset.read_source()
+	mode = _read_hud_preferences() as Mode
 	world = ClassDB.instantiate("GenesisWorld")
 	world.begin_ecology_world(42, 512, 512)
 	world.set_player_mode(mode)
-	var startup_ai := LocalAIPreset.startup_settings(local_ai_preset)
-	world.set_ai_dialogue_mode(startup_ai.dialogue_enabled)
-	if world.has_method("set_ai_learning_defaults"):
-		world.set_ai_learning_defaults(startup_ai.learning_enabled, startup_ai.learning_limit)
+	if mode == Mode.EDITOR: _pause_reason = "editor"
 	timeline = Timer.new()
 	timeline.wait_time = BASE_SECONDS
 	timeline.one_shot=true
@@ -314,13 +313,9 @@ func _ready() -> void:
 	ai_poll.autostart = true
 	ai_poll.timeout.connect(_poll_ai_status)
 	add_child(ai_poll)
-	_read_hud_preferences()
 	_reset_pacing()
 	world.set_ai_performance_preset(_ai_performance_preset)
-	_restore_ai_thinking_global()
-	if world.has_method("set_ai_meeting_limit"):world.set_ai_meeting_limit(_ai_meeting_limit)
-	# Startup God mode enters the same finite, remembered-profile path as an explicit choice.
-	_restore_remembered_ai_profiles()
+	_apply_first_god_preferences()
 	_hud_text_settle = Timer.new()
 	_hud_text_settle.one_shot = true
 	_hud_text_settle.wait_time = 0.12
@@ -813,7 +808,24 @@ func _restyle_hud_navigation(font_scale: float) -> void:
 func _hud_path() -> String:
 	return HUD_PREFERENCES if hud_preferences_override.is_empty() else hud_preferences_override
 
-func _read_hud_preferences() -> void:
+func _apply_first_god_preferences() -> void:
+	if mode != Mode.GOD or tutorial_active or _god_preferences_applied: return
+	_god_preferences_applied = true
+	if local_ai_preset.is_empty():
+		var source_path := _env_source_path()
+		local_ai_preset = LocalAIPreset.read_file(source_path, OS.get_name()=="macOS") if not source_path.is_empty() else {"status":"missing"}
+	var startup_ai := LocalAIPreset.startup_settings(local_ai_preset)
+	world.set_ai_dialogue_mode(startup_ai.dialogue_enabled)
+	if world.has_method("set_ai_learning_defaults"):
+		world.set_ai_learning_defaults(startup_ai.learning_enabled, startup_ai.learning_limit)
+	_restore_ai_thinking_global()
+	if world.has_method("set_ai_meeting_limit"): world.set_ai_meeting_limit(_ai_meeting_limit)
+	_restore_remembered_ai_profiles()
+	# A lower-role launch built the panel before privileged sources were read.
+	if is_instance_valid(ai_panel): ai_panel.reload_env_sources()
+
+func _read_hud_preferences() -> int:
+	var role := Mode.GOD
 	hud_large_text = false
 	hud_text_size_policy = "auto"
 	hud_font_family = ""
@@ -824,6 +836,9 @@ func _read_hud_preferences() -> void:
 	_preferred_speed_index=SimulationPacing.AUTO
 	var config := ConfigFile.new()
 	if config.load(_hud_path()) == OK:
+		var stored: Variant = config.get_value("interface","player_mode","god")
+		var index := PLAYER_MODE_IDS.find(stored) if stored is String else -1
+		if index >= 0: role = index as Mode
 		_preferred_speed_index=SimulationPacing.index_for(config.get_value("pacing","speed","auto"))
 		var thinking_pref:=AIThinkingPreferences.normalize(config.get_value("thinking","global",{}))
 		if not thinking_pref.is_empty():_ai_thinking_global=thinking_pref
@@ -848,21 +863,29 @@ func _read_hud_preferences() -> void:
 			hud_font_size=0
 	speed_index=_preferred_speed_index
 	HudShell.set_font_family(hud_font_family)
+	return role
 
-func _save_hud_preferences() -> void:
+func _save_hud_preferences(selected_role: String = "") -> void:
 	var config := ConfigFile.new()
-	config.load(_hud_path())
-	config.set_value("interface", "large_text", hud_large_text)
-	config.set_value("interface", "text_size", hud_text_size_policy)
-	config.set_value("interface","font_family",hud_font_family)
-	config.set_value("interface","font_size",hud_font_size)
-	config.set_value("performance","ai_preset",_ai_performance_preset)
-	config.set_value("thinking","global",_ai_thinking_global)
-	config.set_value("meetings","max_dispatches",_ai_meeting_limit)
-	config.set_value("pacing","speed",SimulationPacing.IDS[_preferred_speed_index])
-	if is_instance_valid(observation_layout):
-		observation_layout.store(config)
-		config.set_value("workspace","focus",_workspace_focus)
+	var err := config.load(_hud_path())
+	if err not in [OK, ERR_FILE_NOT_FOUND]:
+		_hud_preferences_saved = false
+		_performance_pref_saved = false
+		return
+	if selected_role in PLAYER_MODE_IDS:
+		config.set_value("interface","player_mode",selected_role)
+	else:
+		config.set_value("interface", "large_text", hud_large_text)
+		config.set_value("interface", "text_size", hud_text_size_policy)
+		config.set_value("interface","font_family",hud_font_family)
+		config.set_value("interface","font_size",hud_font_size)
+		config.set_value("performance","ai_preset",_ai_performance_preset)
+		config.set_value("thinking","global",_ai_thinking_global)
+		config.set_value("meetings","max_dispatches",_ai_meeting_limit)
+		config.set_value("pacing","speed",SimulationPacing.IDS[_preferred_speed_index])
+		if is_instance_valid(observation_layout):
+			observation_layout.store(config)
+			config.set_value("workspace","focus",_workspace_focus)
 	var target := ProjectSettings.globalize_path(_hud_path())
 	var temp := target + "." + str(OS.get_process_id()) + ".tmp"
 	_hud_preferences_saved = config.save(temp) == OK and DirAccess.rename_absolute(temp, target) == OK
@@ -1137,7 +1160,7 @@ func _build_fixed_toolbar() -> void:
 	mode_select.custom_minimum_size = Vector2(116, 38)
 	mode_select.tooltip_text = _tr("玩家模式：觀察者可讀取，上帝模式可管理，地圖編輯時暫停。", "Modes: Observer reads, God manages, and Map Editor pauses time.")
 	mode_select.select(mode)
-	mode_select.item_selected.connect(_set_mode)
+	mode_select.item_selected.connect(_select_player_mode)
 	hud_settings = _button(_tr("設定", "Settings"), _on_hud_navigation.bind("settings"), "Settings")
 	hud_settings.custom_minimum_size = Vector2(77, 38)
 	hud_top.add_child(hud_settings)
@@ -2165,21 +2188,28 @@ func _toggle_language() -> void:
 	_tutorial_sync()
 	if reopen: settings_center.open(old_page,old_section)
 
-func _set_mode(next: int) -> void:
+# Only the live human selector writes the durable preference.
+func _select_player_mode(next: int) -> void:
+	if tutorial_active or not _set_mode(next): return
+	_save_hud_preferences(PLAYER_MODE_IDS[next])
+	if not _hud_preferences_saved:
+		message = _tr("已切換模式，但偏好未儲存；下次開啟可能回到舊模式。","Mode changed for this session, but the preference could not be saved.")
+		_update_readout()
+
+func _set_mode(next: int) -> bool:
 	_close_tile_context()
 	if tutorial_active and next == Mode.GOD:
 		mode_select.select(mode)
-		return
+		return false
 	if not world.set_player_mode(next):
 		mode_select.select(mode)
-		return
+		return false
 	var changed_mode:=mode!=next
 	mode = next
 	if changed_mode:_reset_pacing()
-	if mode == Mode.GOD and not tutorial_active:
-		_restore_remembered_ai_profiles()
+	_apply_first_god_preferences()
 	if mode != Mode.GOD and is_instance_valid(ai_world_wizard) and ai_world_wizard.visible:
-		ai_world_wizard.close()
+		ai_world_wizard._cancel()
 	mode_select.select(mode)
 	if mode == Mode.EDITOR:
 		_set_paused(true,"editor")
@@ -2190,6 +2220,7 @@ func _set_mode(next: int) -> void:
 	_update_mode_controls()
 	message = _tr("地圖編輯時會暫停模擬。", "Map editing pauses simulation.") if mode == Mode.EDITOR else ""
 	_refresh()
+	return true
 
 func _update_mode_controls() -> void:
 	var editor := mode == Mode.EDITOR
@@ -2243,11 +2274,10 @@ func _pause_reason_text() -> String:
 		_: return _tr("模擬已暫停，按「執行」繼續。","Simulation paused; click Run to resume.")
 
 func _capture_wizard_view() -> Dictionary:
-	return {"generation":debug_world_generation,"mode":mode,"pose":world_atlas.capture_view_pose(),"full_map":full_map,"selected":selected,"selection":selection,"region":region,"follow":follow_id,"follow_camera":follow_camera_enabled}
+	return {"generation":debug_world_generation,"paused":paused,"pause_reason":_pause_reason,"pose":world_atlas.capture_view_pose(),"full_map":full_map,"selected":selected,"selection":selection,"region":region,"follow":follow_id,"follow_camera":follow_camera_enabled}
 
 func _note_wizard_cancelled(prior:Dictionary={}) -> void:
 	if not prior.is_empty() and prior.generation==debug_world_generation and not tutorial_active:
-		_set_mode(int(prior.mode))
 		full_map=prior.full_map
 		selected=prior.selected
 		selection=prior.selection
@@ -2260,8 +2290,8 @@ func _note_wizard_cancelled(prior:Dictionary={}) -> void:
 		follow_id=int(prior.follow) if resident_ids.has(int(prior.follow)) else 0
 		_refresh_people()
 		follow_camera_enabled=prior.follow_camera
-	_set_paused(true,"wizard_cancel")
-	message=_pause_reason_text()
+	_set_paused(true,str(prior.pause_reason) if prior.get("paused",false) else "wizard_cancel")
+	message=_tr("已取消開局，原世界未變更。","Setup cancelled; the current world is unchanged.")
 	_update_readout()
 
 func _set_paused(value: bool, reason: String = "") -> void:
@@ -3881,7 +3911,7 @@ func _enter_tutorial() -> bool:
 	if practice == null or not practice.begin_tutorial() or not practice.set_player_mode(Mode.EDITOR):
 		return false
 	_practice_previous = {
-		"world": world, "mode": mode, "region": region, "selected": selected, "full_map": full_map,
+		"world": world, "mode": mode, "paused": paused, "pause_reason": _pause_reason, "region": region, "selected": selected, "full_map": full_map,
 		"selection": selection, "follow": follow_id, "follow_camera": follow_camera_enabled, "turn": atlas.turn,
 		"world_view_pose": world_atlas.capture_view_pose(),
 		"zoom": atlas.zoom, "grid": atlas.show_grid, "speed": speed_index,
@@ -3946,6 +3976,8 @@ func _leave_tutorial() -> void:
 	active_section = _practice_previous.hud_section
 	active_more = _practice_previous.hud_more
 	world_title_code = _practice_previous.world_title
+	var was_paused: bool = _practice_previous.paused
+	var original_pause: String = _practice_previous.pause_reason
 	var tools: Array = _practice_previous.tools
 	var world_view_pose: Dictionary = _practice_previous.world_view_pose
 	_practice_previous.clear()
@@ -3962,7 +3994,8 @@ func _leave_tutorial() -> void:
 	width_input.value = tools[9]
 	height_input.value = tools[10]
 	_update_tool(tool_select.selected)
-	message = _tr("已回到原本的世界，遊戲暫停中。", "Back in your original world. The game is paused.")
+	_set_paused(true,original_pause if was_paused else "manual")
+	message = _tr("已回到原本的世界與玩家模式；遊戲暫停中。", "Back in your original world and player mode. The game is paused.")
 	tutorial_panel.hide()
 	_refresh()
 	world_atlas.restore_view_pose(world_view_pose)

@@ -20,7 +20,7 @@ func setup(owner: Control, world_pane: Container) -> void:
 		var pick: OptionButton = app._options(row, [], "ValleyProfile%d" % side)
 		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		picks.append(pick)
-	start = app._button(app._tr("開新世界並旁觀", "Start a new world and watch"), _start, "StartValley")
+	start = app._button(app._tr("建立雙谷並開始模擬", "Start Two Valleys"), _start, "StartValley")
 	start.tooltip_text = app._tr("替換目前未儲存的世界；不覆蓋存檔。每個有限模式代理最多 8 次請求；已確認的不限自架連線不受次數限制。", "Replaces the unsaved world, not your saves. Up to 8 attempts per limited agent; confirmed unlimited self-hosted profiles are exempt.")
 	world_pane.add_child(start)
 	app._panel_heading(self, app._tr("雙谷糧約 · 概況", "Two-Valley overview"))
@@ -59,7 +59,6 @@ func complete_start(chosen: Array[String]) -> void:
 		failed = failed or not err.is_empty()
 	app.world_title_code = "valley"
 	app._sync_autosave_note()
-	app._set_mode(app.Mode.OBSERVER)
 	app._show_hud_section("observe")
 	var camps: Array = app.ui_snapshot.tribes
 	var center := Vector2i(roundi((float(camps[0].x) + float(camps[1].x)) / 2.0), roundi((float(camps[0].y) + float(camps[1].y)) / 2.0))

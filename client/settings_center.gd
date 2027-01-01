@@ -476,5 +476,8 @@ func _confirm() -> void:
 	callback.call()
 
 func _launch_wizard() -> void:
+	if app.mode != app.Mode.GOD:
+		app.ai_world_wizard.open() # Present the reason without discarding the active settings page.
+		return
 	close()
 	app.ai_world_wizard.open()

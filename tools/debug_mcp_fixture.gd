@@ -9,6 +9,8 @@ func _start() -> void:
 	dir = OS.get_environment("GENESIS_TEST_FIXTURE")
 	if dir.is_empty(): quit(2); return
 	scene = load("res://main.tscn").instantiate()
+	scene.hud_preferences_override=dir.path_join("hud.cfg")
+	scene.remembered_ai_profiles_override=dir.path_join("profiles.json")
 	root.add_child(scene)
 	await process_frame
 	if scene.debug_mcp.listener != null: quit(3); return
@@ -29,6 +31,10 @@ func _process(_dt: float) -> bool:
 	match cmd:
 		"allow": server.prompt.confirmed.emit()
 		"decline": server.prompt.canceled.emit()
+		"human_editor", "human_god":
+			var selected_role := 1 if cmd=="human_editor" else 2
+			scene.mode_select.select(selected_role)
+			scene.mode_select.item_selected.emit(selected_role)
 		"change_seed": scene.seed_input.text="123"
 		"wizard":
 			var wizard = scene.ai_world_wizard

@@ -77,7 +77,7 @@ func view(id: String, verbose: bool) -> Dictionary:
 	if n == null or t == "human_only":
 		return d
 	d.visible = n.is_visible_in_tree()
-	d.enabled = not n.disabled if n is BaseButton else n.editable
+	d.enabled = false if id=="Mode" else (not n.disabled if n is BaseButton else n.editable)
 	if n is BaseButton and not n is OptionButton:
 		d.label = n.text.left(100)
 	match t:
@@ -269,6 +269,7 @@ func run(tool: String, args: Dictionary, dry := false) -> Dictionary:
 	if n == null: return failure("Control unavailable")
 	var before := view(id,true)
 	if tool == "get": return success(before)
+	if id == "Mode": return failure("Player mode can only be changed by the player")
 	# During a primary settings modal, detached controls remain inert for
 	# MCP as well as human input; native pending approvals are separately
 	# guarded by the existing server. Do not block that approved action.

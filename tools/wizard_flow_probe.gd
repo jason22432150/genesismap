@@ -64,6 +64,7 @@ func _run():
 	app.tutorial_panel.hide()
 	app._set_paused(true)
 	app._set_mode(app.Mode.GOD)
+	var original_reason:String=app._pause_reason
 	var before:String=app.world.snapshot_json()
 	var wiz=app.ai_world_wizard
 	check(app.world.set_ai_profile("fixture-a","http://127.0.0.1:65534/v1/chat/completions","fixture-model-a",false).is_empty(),"fixture profile A failed")
@@ -119,7 +120,7 @@ func _run():
 	check(wiz.step==5 and app.world.snapshot_json()==before,"batch draft changed native world")
 	check(await HUD._press(app,"WizardCancel"),"cancel click failed")
 	check(app.paused and app.world.snapshot_json()==before,"cancel resumed or changed world")
-	check(app.get("_pause_reason")=="wizard_cancel","explicit cancel did not expose correct pause reason")
+	check(app.get("_pause_reason")==original_reason,"explicit cancel replaced the original pause reason")
 	wiz.open()
 	await settle()
 	wiz.scenario_pick.select(1)
@@ -130,6 +131,7 @@ func _run():
 	await settle()
 	var state:Dictionary=app._read_ai_status()
 	check(not wiz.visible and state.get("agents",[]).size()==6,"offline quick finish not native six roles")
+	check(app.mode==app.Mode.GOD and app.world.player_mode()==app.Mode.GOD,"civilization quick start changed player authority")
 	check_wild_food_start("Chronicle quick start")
 	for a:Dictionary in state.get("agents",[]): check(str(a.get("profile_id",a.get("profile","")))== "local","quick route external assignment: "+str(a.keys()))
 	app._set_paused(true)
@@ -146,6 +148,7 @@ func _run():
 	app.timeline.stop()
 	await settle()
 	check(not wiz.visible and app._read_ai_status().get("agents",[]).size()==2,"Two-Valley offline quick finish incorrect")
+	check(app.mode==app.Mode.GOD and app.world.player_mode()==app.Mode.GOD,"valley quick start changed player authority")
 	check_wild_food_start("Two-Valley quick start")
 	app._set_paused(true)
 	await responsive(wiz)

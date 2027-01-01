@@ -137,6 +137,11 @@ func _run() -> void:
 		return
 	await create_timer(0.4).timeout
 	start.pressed.emit()
+	if w.visible or app.mode!=app.Mode.OBSERVER:
+		fail("wizard elevated observer")
+		return
+	app._set_mode(app.Mode.GOD)
+	start.pressed.emit()
 	w.next.pressed.emit()
 	w.map_pick.select(0)
 	w.map_pick.item_selected.emit(0)
@@ -154,6 +159,11 @@ func _run() -> void:
 		fail("Mode change left modal or probe active")
 		return
 	await create_timer(0.4).timeout
+	start.pressed.emit()
+	if w.visible or app.mode!=app.Mode.OBSERVER:
+		fail("wizard elevated observer")
+		return
+	app._set_mode(app.Mode.GOD)
 	start.pressed.emit()
 	w.next.pressed.emit()
 	w.map_pick.select(0)

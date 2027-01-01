@@ -1852,6 +1852,15 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn player_mode(&self) -> i64 {
+        match self.mode {
+            Role::Observer => 0,
+            Role::Editor => 1,
+            Role::God => 2,
+        }
+    }
+
+    #[func]
     fn set_player_mode(&mut self, mode: i64) -> bool {
         let role = match mode {
             0 => Role::Observer,
