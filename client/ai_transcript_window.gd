@@ -206,6 +206,16 @@ func _status_text(raw: String) -> String:
 		"fallback","local","local_rules": return _tr("離線規則（非模型）","Offline rule (not model)")
 	return raw
 
+# Orthogonal to the native action receipt: even a missing/invalid public
+# utterance can accompany an action that the simulation actually executed.
+func _dialogue_outcome_text(row:Dictionary) -> String:
+	if row.get("actor_kind")!="resident":return ""
+	match row.get("dialogue_outcome"):
+		"no_speech":return _tr("缺少公開發言","Missing public speech")
+		"invalid_speech":return _tr("公開發言無效","Invalid public speech")
+		"speech_supplied":return _tr("已提供公開發言","Public speech supplied")
+	return ""
+
 func _scope_text(raw: String) -> String:
 	match raw:
 		"tribe":return _tr("部落","Tribe")
@@ -403,7 +413,10 @@ func _update_list() -> void:
 	_list.clear()
 	for i in _filtered.size():
 		var row: Dictionary=_filtered[i]
-		var label: String="%s #%d · T%d · %s · %s" % [_scope_text(str(row.get("actor_kind",""))),int(row.get("actor_id",0)),int(row.get("tick",0)),_status_text(str(row.get("status",""))),str(row.get("profile",""))]
+		var label: String="%s #%d · T%d · %s" % [_scope_text(str(row.get("actor_kind",""))),int(row.get("actor_id",0)),int(row.get("tick",0)),_status_text(str(row.get("status","")))]
+		var speech_outcome:=_dialogue_outcome_text(row)
+		if not speech_outcome.is_empty():label+=" · "+speech_outcome
+		label+=" · "+str(row.get("profile",""))
 		_list.add_item(label)
 		_list.set_item_tooltip(i,label+"\n"+_model_key(row))
 		if str(row.get("id",""))==_selection:chosen=i
@@ -453,6 +466,9 @@ func _select(index: int) -> void:
 	_selection=str(row.get("id",""))
 	_status.text="%s #%s  ·  Tick %d\n%s\n%s  ·  %s ms\n%s %s  /  %s %s" % [_scope_text(str(row.get("actor_kind",""))),str(int(row.get("actor_id",0))),int(row.get("tick",0)),_model_key(row),_status_text(str(row.get("status",""))),_value(row,"latency_ms"),_tr("輸入 token","Prompt tokens"),_value(row,"prompt_tokens"),_tr("輸出 token","Completion tokens"),_value(row,"completion_tokens")]
 	_status.text+="  ·  "+_tr("總 token","Total tokens")+" "+_value(row,"total_tokens")
+	var dialogue_outcome:=_dialogue_outcome_text(row)
+	if not dialogue_outcome.is_empty():
+		_status.text+="\n"+_tr("對話回覆：","Dialogue response: ")+dialogue_outcome
 	if row.get("response_received",false):
 		_status.text+="\n"+_tr("模型已回覆；不代表提案已採用。","Model replied; this does not mean the proposal was applied.")
 	if row.get("evaluated_tick")!=null:

@@ -503,3 +503,13 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 
 #### 最終實作
 原生議程每 3 Tick 推進，成功案例需 5 則交替公開發言；T83 開啟意向、T98 才產生原生結盟事件。模型雙邊議程固定議題、關係版本與票據，冷卻須達標才派發；單方模型若無資格領取，由原生重新以真實壓力檢核，不能借用模型宣戰授權。模型成功回應只表示意向已登記（diplomacy_proposed），不是關係已變更。既有敵對防衛、合法劫糧及人工直接控制保留。
+
+### P07-T48-R05｜真實居民多輪對話與行動紀錄分離（2027-01-01 使用者核准，本機驗證通過）
+
+- 根因：實機 29 組中多為模型只回合法行動（例如擔任守衛已執行）而沒有 `speech`；`ai_runtime.rs` 對話提示允許 bare action，`ai-provider/src/llama.rs` grammar 保留 bare action，`ai/src/dialogue_wire.rs` 允許無發言，`ai_dialogue.rs` 將空發言 placeholder 記入對話，使畫面充滿未完成及同人無對話。模型的同群組上下文僅含 speaker/tick/intent，沒有上一句文字，不可能有具體語意回應。
+- 分離一般行動與已成功 claim exact peer 的居民真人式對話（包含 chronicle resident）。真正要求對話時 prompt、LLM 結構化 schema 要求同一合法 action 加 speech_intent、非空短句 speech；可詢問、回應、不同意、拒絕或稍後再談；不強制同意，不保證對話永遠成功。非對話 action-only 邏輯、部落/雙谷策略格式保留。
+- 模型不遵守 schema 時，經本機驗證合法的行動仍可執行，不因缺 speech 取消守衛、食物、休息等；不偽造台詞，不空刷對話群組，不追加模型請求、更改額度或擴大並行。一句未說過的失敗不列為角色對話，留在 AI 決策監控台並標明「缺少公開發言」；已有有效對話的失敗顯示真實未回覆狀態，不插入假發言；同一對話 exact generation、交替 speaker、原生來源標示、結束與逾期保留。
+- 為讓對話真正接續，僅在同一已驗證 pair/generation 中提供對方最近一則已公開、已經既有 valid_speech 驗證的短句，作為不受信任的遊戲內容，不是指令；不給其他群組、私有推理、任意原始記錄、API key、任意工具。再驗證長度、控制字元及現有機密標記拒斥規則；禁止外部文字修改遊戲規則，原生動作白名單不變。修改舊「只傳意圖不傳發言」設計，僅此精確 scope 例外。
+- 驗收 RED→GREEN：真實 resident scope grammar 無 bare action、一般 action/tribe/valley 舊相容；synthetic HTTP 缺 speech 仍執行合法 action 而不新增空群／偽發言；真實雙方 speech 交替、上一句正確、跨 pair/代數/隱私拒絕測試、模型失敗/離開/過期保留實際原因、無追加 POST、無額度或授權變更。全套 Rust/Godot/MCP/Python，獨立審查，整合現有文件，`[P07-T48-R05]` 本機繁中 Commit，不推送或打包，T51 與 T50 衝突檔案依序完成。
+
+最終實作：同一已驗證居民對話 generation 的 `latest_peer_speech` 只包含對方最近一個既有公開、安全且驗證過的短句；一般 action-only 不帶該上下文。接收使用封閉 Proposal 驗證，獨立發言欄 `dialogue_outcome` 為 speech_supplied/no_speech/invalid_speech/null；無效發言不增加請求，既有合法傳輸失敗重試不變。未公開發言的預約最多 4 組，不會排擠 24 組公開歷史；真正發言或原生證據才使用既有公開歷史淘汰規則。原始模型監控台不顯示上一句文字，原生 action status 獨立。

@@ -425,7 +425,17 @@ impl ProposalScope {
                     action
                 })
                 .collect();
-            actions.extend(spoken);
+            if matches!(
+                self,
+                Self::DialogueResident | Self::DialogueChronicleResident
+            ) {
+                // These variants are selected only after an exact resident
+                // dialogue claim. The action-only response remains accepted
+                // by the host as noncompliant speech, never a fake utterance.
+                actions = spoken;
+            } else {
+                actions.extend(spoken);
+            }
         }
         ResponseFormat {
             format: "json_schema",
@@ -507,14 +517,50 @@ mod chronicles_tests {
 mod dialogue_schema_tests {
     use super::*;
     #[test]
+    fn exact_resident_dialogue_requires_spoken_action_in_every_narrowed_branch() {
+        for scope in [ProposalScope::Resident, ProposalScope::ChronicleResident] {
+            let mask = vec![
+                json!({"action":"rest"}),
+                json!({"action":"social","choice":"guard"}),
+            ];
+            let bare = serde_json::to_value(scope.response_format_narrowed(Some(&mask))).unwrap();
+            let rich = serde_json::to_value(scope.dialogue().response_format_narrowed(Some(&mask)))
+                .unwrap();
+            let actions = bare["json_schema"]["schema"]["anyOf"].as_array().unwrap();
+            let spoken = rich["json_schema"]["schema"]["anyOf"].as_array().unwrap();
+            assert_eq!(spoken.len(), actions.len());
+            for branch in spoken {
+                assert_eq!(branch["additionalProperties"], false);
+                let required = branch["required"].as_array().unwrap();
+                assert!(
+                    required.contains(&json!("speech"))
+                        && required.contains(&json!("speech_intent"))
+                );
+                let mut action = branch.clone();
+                action["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("speech");
+                action["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("speech_intent");
+                action["required"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|key| key != "speech" && key != "speech_intent");
+                assert!(actions.contains(&action));
+            }
+        }
+    }
+
+    #[test]
     fn dialogue_scope_has_exact_bare_and_closed_spoken_variants() {
         for scope in [
             ProposalScope::Tribe,
             ProposalScope::ValleyCouncil,
             ProposalScope::ValleyCrisis,
-            ProposalScope::Resident,
             ProposalScope::ChronicleTribe,
-            ProposalScope::ChronicleResident,
         ] {
             let bare = serde_json::to_value(scope.response_format()).unwrap();
             let rich = serde_json::to_value(scope.dialogue().response_format()).unwrap();

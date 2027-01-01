@@ -339,3 +339,12 @@
 - [x] 5. 全套 Rust fmt/test/clippy、Godot smoke、MCP/Python、獨立審查，文件整合至現有 DESIGN/ROADMAP/PROGRESS/TESTING，繁中 `[P07-T50-R06]` 本機 Commit，不推送或打包，不接真實模型做自動測試。設定同步 P07-T51-R02 先完成再開始衝突的程式碼修改，兩任務各自 commit。
 
 本機驗收完成，Rust 458/0/7、Godot 133 GENESIS_*_OK 成功行、UI 1129/1129、Python5/5、MCP350 與獨立複審 GO。必要 Windows/Linux CI 未觸發、真實模型品質未測，不計新增完整驗收任務，未推送或打包。
+
+#### P07-T48-R05 執行計畫（同 T48 修訂，2027-01-01 使用者核准）
+- [x] RED：實際合成 HTTP 中已 claim 的 resident schema 仍允許 action-only、缺發言產生 placeholder、對方只見語意標籤無上一句，保留 T50 議程與一般 action-only 回歸。
+- [x] Resident ledger 與 wire parser：exact pair/generation/ticket、單一 validated latest_peer_speech、空組與未發言不公開、已有歷史保留真實結束原因，跨群組、隱私、過期、授權與合法行動回歸。
+- [x] Provider/runtime/transcript：確切綁定的 resident scope 必須 speech_intent/speech，合法 action-only 仍可結算，獨立 dialogue_outcome，不新增額度/worker/請求、歷史 raw transcript 不暴露發言。普通／部落／雙谷 scope 保留。
+- [x] UI 分開實際 action status 與公開發言狀態，未開口不列為居民對話、已有真實對話顯示無回覆；繁英與尺寸、T50 議程回歸。
+- [x] 全套 Rust fmt/test/clippy、Python、Godot 完整 smoke、MCP、獨立審查，整合既有文件並 `[P07-T48-R05]` 本機繁中 Commit；不推送或打包，不呼叫真實模型。
+
+本機完整驗收通過：Rust 465/0/7、UI1199/1199、合成 wire15 次、標準 Godot smoke 134 GENESIS_*_OK 成功行、Clippy/Python/MCP/獨立審查 GO；跨平台 CI 尚未觸發，真實模型品質未測，修訂不重計任務。

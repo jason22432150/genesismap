@@ -100,7 +100,7 @@ impl Transcript {
             "observation":"", "observation_truncated":false, "system":"",
             "request_prepared":false,
             "response":"", "latency_ms":null,"prompt_tokens":null,"completion_tokens":null,
-            "total_tokens":null,"error_kind":null,"source":"model",
+            "total_tokens":null,"error_kind":null,"source":"model","dialogue_outcome":null,
             "deadline_ms":deadline
         }));
     }
@@ -136,6 +136,23 @@ impl Transcript {
         observation: &str,
     ) {
         if let Some(row) = self.current(ticket, revision) {
+            // The exact resident peer sentence is authorized for a single
+            // provider prompt, not for the diagnostic/raw transcript. Redact
+            // before clipping so an incomplete JSON fragment cannot leak it.
+            let redacted;
+            let observation = if observation.contains("\"latest_peer_speech\"") {
+                redacted = serde_json::from_str::<Value>(observation)
+                    .ok()
+                    .and_then(|mut value| {
+                        let context = value.get_mut("dialogue_context")?.as_object_mut()?;
+                        context.remove("latest_peer_speech")?;
+                        serde_json::to_string(&value).ok()
+                    })
+                    .unwrap_or_else(|| "[withheld: resident dialogue context]".to_owned());
+                redacted.as_str()
+            } else {
+                observation
+            };
             let (observation, truncated) = clip(observation, MAX_OBSERVATION_BYTES);
             row["profile"] = json!(profile.map_or("[withheld]", public_label));
             row["model"] = json!(public_label(model));
@@ -238,6 +255,22 @@ impl Transcript {
                 json!(row["tick"].as_u64().map(|sent| tick.saturating_sub(sent)));
             row["response_received"] = json!(received);
             self.touch();
+        }
+    }
+
+    /// Independent speech compliance receipt for the exact pending resident
+    /// response. Later native action receipts do not overwrite it.
+    pub(crate) fn resident_dialogue_outcome(
+        &mut self,
+        ticket: Ticket,
+        revision: u64,
+        outcome: genesis_ai::dialogue_wire::ResidentSpeechStatus,
+    ) {
+        if matches!(ticket.agent, AgentId::Resident(_)) {
+            if let Some(row) = self.current(ticket, revision) {
+                row["dialogue_outcome"] = json!(outcome.label());
+                self.touch();
+            }
         }
     }
 
@@ -363,7 +396,7 @@ impl Transcript {
                 "profile":"","model":"","tick":report.tick,"status":status,
                 "observation":"","system":"","response":"","latency_ms":null,
                 "prompt_tokens":null,"completion_tokens":null,"total_tokens":null,
-                "error_kind":report.reason.map(error_kind),"source":"local_rules"
+                "error_kind":report.reason.map(error_kind),"source":"local_rules","dialogue_outcome":null
             }));
         }
     }
@@ -565,5 +598,41 @@ mod tests {
             serde_json::from_str::<Value>(&ledger.view()).unwrap()["rows"],
             json!([])
         );
+    }
+}
+
+#[cfg(test)]
+mod resident_dialogue_tests {
+    use super::*;
+    #[test]
+    fn raw_monitor_never_exposes_exact_peer_speech() {
+        let mut transcript = Transcript::default();
+        let ticket = Ticket {
+            agent: AgentId::Resident(1),
+            serial: 11,
+            revision: 1,
+        };
+        transcript.dispatch(ticket, 1, 4, 1, 100);
+        let observation = json!({"id":1,"dialogue_context":{"actor":{"id":1},"peer":{"id":2},"latest_peer_speech":{"speaker_kind":"resident","speaker_id":2,"tick":3,"intent":"greet","speech":"PUBLIC_PEER_SENTENCE_CANARY"}}}).to_string();
+        transcript.prepared(
+            ticket,
+            1,
+            Some("fixture"),
+            "fixture",
+            "public prompt",
+            &observation,
+        );
+        let raw = transcript.view();
+        assert!(!raw.contains("PUBLIC_PEER_SENTENCE_CANARY"));
+        let rows: Value = serde_json::from_str(&raw).unwrap();
+        let stored: Value =
+            serde_json::from_str(rows["rows"][0]["observation"].as_str().unwrap()).unwrap();
+        assert_eq!(stored["dialogue_context"]["peer"]["id"], 2);
+        assert!(stored["dialogue_context"]
+            .get("latest_peer_speech")
+            .is_none());
+        assert!(rows["rows"][0]
+            .get("dialogue_outcome")
+            .is_some_and(Value::is_null));
     }
 }

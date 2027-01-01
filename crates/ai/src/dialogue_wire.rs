@@ -84,7 +84,70 @@ pub fn parse_turn(raw: &str) -> Result<DialogueTurn, ScheduleError> {
     })
 }
 
-fn valid_speech(text: &str) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResidentSpeechStatus {
+    Supplied,
+    Missing,
+    Invalid,
+}
+impl ResidentSpeechStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Supplied => "speech_supplied",
+            Self::Missing => "no_speech",
+            Self::Invalid => "invalid_speech",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResidentDialogueTurn {
+    pub proposal_json: String,
+    pub speech: Option<PublicSpeech>,
+    pub speech_status: ResidentSpeechStatus,
+}
+
+/// Exact host-bound resident dialogue is a public speech request, not an
+/// extension of native action authority. If the model omits or corrupts its
+/// speech, retain only a separately strict, closed native action. Never expose
+/// the rejected speech bytes or allow unknown/duplicate action fields.
+pub fn parse_resident_turn(raw: &str) -> Result<ResidentDialogueTurn, ScheduleError> {
+    let invalid = ScheduleError::InvalidProposal;
+    if raw.len() > MAX_RESPONSE_BYTES {
+        return Err(invalid);
+    }
+    let UniqueObject(mut object) =
+        serde_json::from_str::<UniqueObject>(raw).map_err(|_| invalid)?;
+    let (speech, speech_status) = match (object.remove("speech_intent"), object.remove("speech")) {
+        (Some(Value::String(intent)), Some(Value::String(text)))
+            if SPEECH_INTENTS.contains(&intent.as_str()) && valid_speech(&text) =>
+        {
+            (
+                Some(PublicSpeech { intent, text }),
+                ResidentSpeechStatus::Supplied,
+            )
+        }
+        (None, None) => (None, ResidentSpeechStatus::Missing),
+        (Some(Value::String(intent)), None) if SPEECH_INTENTS.contains(&intent.as_str()) => {
+            (None, ResidentSpeechStatus::Missing)
+        }
+        (None, Some(Value::String(text))) if valid_speech(&text) => {
+            (None, ResidentSpeechStatus::Missing)
+        }
+        _ => (None, ResidentSpeechStatus::Invalid),
+    };
+    let proposal_json = serde_json::to_string(&object).map_err(|_| invalid)?;
+    Proposal::parse(&proposal_json)?;
+    Ok(ResidentDialogueTurn {
+        proposal_json,
+        speech,
+        speech_status,
+    })
+}
+
+/// Recheck the identical public boundary before passing any prior in-world
+/// utterance back to a model. This validates data, never grants authority.
+pub fn valid_speech(text: &str) -> bool {
     if text.trim().is_empty() || text.len() > 240 || text.chars().count() > 80 {
         return false;
     }
@@ -196,6 +259,53 @@ fn valid_speech(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_resident_turn_separates_invalid_speech_from_valid_action() {
+        for (raw, status) in [
+            (r#"{"action":"wait"}"#, ResidentSpeechStatus::Missing),
+            (
+                r#"{"action":"wait","speech_intent":"greet"}"#,
+                ResidentSpeechStatus::Missing,
+            ),
+            (
+                r#"{"action":"wait","speech_intent":"greet","speech":"   "}"#,
+                ResidentSpeechStatus::Invalid,
+            ),
+            (
+                r#"{"action":"wait","speech_intent":"greet","speech":"api key: synthetic"}"#,
+                ResidentSpeechStatus::Invalid,
+            ),
+            (
+                r#"{"action":"wait","speech_intent":"greet","speech":"hello\nthere"}"#,
+                ResidentSpeechStatus::Invalid,
+            ),
+            (
+                r#"{"action":"wait","speech_intent":"unknown","speech":"hi"}"#,
+                ResidentSpeechStatus::Invalid,
+            ),
+        ] {
+            let t = parse_resident_turn(raw).unwrap();
+            assert_eq!(t.proposal_json, r#"{"action":"wait"}"#);
+            assert_eq!(t.speech_status, status);
+            assert!(t.speech.is_none());
+            assert!(!t.proposal_json.contains("speech"));
+        }
+        let t = parse_resident_turn(
+            r#"{"action":"wait","speech_intent":"discuss","speech":"一起找食物嗎？"}"#,
+        )
+        .unwrap();
+        assert_eq!(t.speech_status, ResidentSpeechStatus::Supplied);
+        assert_eq!(t.speech.unwrap().text, "一起找食物嗎？");
+        for invalid in [
+            r#"{"action":"wait","unknown":"hi"}"#,
+            r#"{"action":"wait","action":"rest"}"#,
+            r#"{"action":"wait","speech":"a","speech":"b"}"#,
+            r#"{"action":"craft","batches":9,"speech_intent":"greet","speech":"hi"}"#,
+        ] {
+            assert!(parse_resident_turn(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn bare_and_dialogue_keep_the_same_strict_native_action() {

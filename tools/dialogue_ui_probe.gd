@@ -456,14 +456,44 @@ func _run() -> void:
 		filter.select(0)
 		filter.item_selected.emit(0)
 		await settle()
-		for lifecycle in [["awaiting_native",null,"等待原生回覆","Awaiting native reply"],["awaiting_receipt",null,"等待原生結算","Awaiting native receipt"],["closed","departed","已離開","Departed"],["closed","expired","已逾期","Expired"],["closed","urgent","緊急狀態","Urgent situation"],["closed","revoked","授權撤銷","Authorization revoked"],["closed","model_failed","模型未完成回覆","Model reply incomplete"],["closed","no_speech","未提供公開發言","No public speech"],["closed","no_new_speech","沒有新的公開發言","No new public speech"],["closed","model_unavailable","模型無法回覆","Model unavailable"],["closed","not_dispatched","未派發模型請求","Model request not dispatched"],["closed","combat","戰鬥中止交談","Conversation interrupted by combat"],["closed","completed","已結束","Completed"]]:
+		for lifecycle in [["awaiting_native",null,"等待原生回覆","Awaiting native reply"],["awaiting_receipt",null,"等待原生結算","Awaiting native receipt"],["closed","departed","已離開","Departed"],["closed","expired","已逾期","Expired"],["closed","urgent","緊急狀態","Urgent situation"],["closed","revoked","授權撤銷","Authorization revoked"],["closed","model_failed","模型未完成回覆","Model reply incomplete"],["closed","no_speech","未提供公開發言","No public speech"],["closed","invalid_speech","公開發言無效","Invalid public speech"],["closed","no_new_speech","沒有新的公開發言","No new public speech"],["closed","model_unavailable","模型無法回覆","Model unavailable"],["closed","not_dispatched","未派發模型請求","Model request not dispatched"],["closed","combat","戰鬥中止交談","Conversation interrupted by combat"],["closed","completed","已結束","Completed"]]:
 			ordinary.conversation_state=lifecycle[0]
 			ordinary.conversation_end_reason=lifecycle[1]
 			panel.set_data({"enabled":true,"groups":[ordinary.duplicate(true)]},123)
 			await settle()
 			var expected_state:String=lifecycle[2] if zh else lifecycle[3]
-			check(list.item_count==1 and list.get_item_text(0).contains(expected_state) and panel.evidence_text().contains(expected_state),"ordinary state not visible "+str([zh,lifecycle[0],lifecycle[1]]))
-			check(panel.selected_turn().is_empty(),"ordinary lifecycle manufactured speech")
+			if lifecycle[0]=="closed":
+				check(list.item_count==0 and panel.selected_group().is_empty(),"closed resident without any speech listed as a conversation "+str([zh,lifecycle[1]]))
+				# A genuine previous utterance must survive terminal failures.
+				var spoken:Dictionary=ordinary.duplicate(true)
+				spoken.turns=fixture().groups[1].turns.duplicate(true)
+				panel.set_data({"enabled":true,"groups":[spoken]},123)
+				await settle()
+				check(list.item_count==1 and list.get_item_text(0).contains(expected_state) and panel.evidence_text().contains(expected_state),"actual speech lost terminal reason "+str([zh,lifecycle[1]]))
+				check(panel.selected_turn()=="b1" and node(panel,"DialogueTurn_b1")!=null,"actual resident speech lost on terminal state")
+			else:
+				check(list.item_count==1 and list.get_item_text(0).contains(expected_state) and panel.evidence_text().contains(expected_state),"ordinary state not visible "+str([zh,lifecycle[0],lifecycle[1]]))
+				check(panel.selected_turn().is_empty(),"ordinary lifecycle manufactured speech")
+		# Older synthetic status bubbles must not be mistaken for a resident utterance.
+		for fake_text in [["（模型未提供發言）","(No model speech supplied)"],["（模型決策未完成，沒有發言）","(Model decision did not complete; no speech)"],["",""]]:
+			var missing:Dictionary=ordinary.duplicate(true)
+			missing.conversation_state="closed"
+			missing.conversation_end_reason="no_speech"
+			missing.turns=[{"id":"fake-speech","source":"model","speaker_kind":"resident","speaker_id":4,"tick":92,"text_zh":fake_text[0],"text_en":fake_text[1],"intent":"","status":"executed"}]
+			panel.set_data({"enabled":true,"groups":[missing]},123)
+			await settle()
+			check(list.item_count==0 and panel.selected_group().is_empty(),"legacy no-speech placeholder listed as genuine conversation "+str([zh,fake_text]))
+			missing.turns.push_front(fixture().groups[1].turns[0].duplicate(true))
+			panel.set_data({"enabled":true,"groups":[missing]},123)
+			await settle()
+			check(list.item_count==1 and panel.selected_turn()=="b1" and node(panel,"DialogueTurn_fake-speech")==null and node(panel,"DialogueTurn_b1")!=null,"legacy marker rendered as speech or suppressed authentic history")
+			filter.select(1)
+			filter.item_selected.emit(1)
+			await settle()
+			check(list.item_count==0,"legacy placeholder invented model utterance through source filter")
+			filter.select(0)
+			filter.item_selected.emit(0)
+			await settle()
 		ordinary.turns=fixture().groups[1].turns.duplicate(true)
 		ordinary.outcome_kind="argument"
 		ordinary.outcome_tick=91
@@ -726,6 +756,25 @@ func _run() -> void:
 		win._select(0)
 		var pending_label:String="外交意向已登記（未結算）" if zh else "Diplomatic intent recorded, not settled"
 		check(win._status.text.contains(pending_label),"ordinary model diplomacy receipt mislabeled in raw monitor")
+		# Speech compliance is independent of the actual action receipt.
+		for item in [["no_speech","缺少公開發言","Missing public speech"],["invalid_speech","公開發言無效","Invalid public speech"],["speech_supplied","已提供公開發言","Public speech supplied"]]:
+			var resident_raw:Dictionary=raw_fixture.merged({"id":"resident-"+item[0],"actor_kind":"resident","status":"executed","error_kind":null,"dialogue_outcome":item[0],"response":"{\"action\":\"wait\"}"},true)
+			win._rows=[resident_raw]
+			win._update_filters()
+			win._scope_filter.select(0)
+			win._status_filter.select(0)
+			win._model_filter.select(0)
+			win._update_list()
+			var speech_label:String=item[1] if zh else item[2]
+			var action_label:String="已執行" if zh else "Applied"
+			check(win._status.text.contains(speech_label) and win._status.text.contains(action_label),"resident action and independent speech receipt not visible "+str([zh,item[0]]))
+			check(win._list.item_count==1 and win._list.get_item_text(0).contains(speech_label) and win._list.get_item_text(0).contains(action_label),"raw list obscures speech compliance or native action receipt")
+			check(win._response.text=="{\"action\":\"wait\"}","raw monitor changed actual public action or rendered speech")
+			resident_raw.dialogue_outcome=null
+			win._filtered=[resident_raw]
+			win._select(0)
+			check(not win._status.text.contains(speech_label),"ordinary action-only row fabricated dialogue status")
+
 		check(app.ai_panel._report({"outcome":"diplomacy_proposed","tick":100},"tribe",1).contains(pending_label),"ordinary diplomacy receipt mislabeled in agent status panel")
 		var talk:Dictionary=fixture().groups[0].duplicate(true)
 		talk.turns[1].status="diplomacy_proposed"

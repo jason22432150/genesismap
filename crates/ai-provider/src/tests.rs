@@ -994,13 +994,17 @@ fn tuned_scopes_intersect_exact_actions_and_discard_reasoning() {
         let branches = body["response_format"]["json_schema"]["schema"]["anyOf"]
             .as_array()
             .unwrap();
-        assert_eq!(branches.len(), 6); // wait + rest + guard; each with optional speech.
+        assert_eq!(branches.len(), 3);
+        assert!(branches.iter().all(|b| {
+            let required = b["required"].as_array().unwrap();
+            required.contains(&json!("speech")) && required.contains(&json!("speech_intent"))
+        })); // wait + rest + guard; each with required speech.
         assert!(branches.iter().all(|b| b["additionalProperties"] == false));
         let social: Vec<_> = branches
             .iter()
             .filter(|b| b["properties"]["action"]["enum"] == json!(["social"]))
             .collect();
-        assert_eq!(social.len(), 2);
+        assert_eq!(social.len(), 1);
         assert!(social
             .iter()
             .all(|b| b["properties"]["choice"]["enum"] == json!(["guard"])));

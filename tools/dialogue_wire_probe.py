@@ -24,6 +24,9 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
         "resident-native": {"action": "wait", "speech_intent": "request_help", "speech": "今天你有空幫忙嗎？"},
         "resident-first": {"action": "wait", "speech_intent": "greet", "speech": "你今天還好嗎？"},
         "resident-peer": {"action": "wait", "speech_intent": "argue", "speech": "我不同意，我有自己的安排。"},
+        "resident-missing-first": {"action": "social", "choice": "flee"},
+        "resident-missing-opener": {"action": "wait", "speech_intent": "greet", "speech": "今天忙完了嗎？"},
+        "resident-missing-peer": {"action": "wait"},
     }
 
     class Fixture(BaseHTTPRequestHandler):
@@ -42,18 +45,28 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
                 if model.startswith("resident-"):
                     with lock:
                         ordinal = seen[model]
-                    if model == "resident-first" and ordinal == 1:
+                    if model in ("resident-first", "resident-missing-opener") and ordinal == 1:
                         assert "dialogue_context" not in observation and "speech_intent" not in schema_text, "same speaker must not speak before the peer"
                     else:
                         assert "speech_intent" in schema_text and "speech" in schema_text
+                        if not schema["anyOf"] or not all({"speech_intent", "speech"} <= set(branch["required"]) for branch in schema["anyOf"]):
+                            # Record protocol failure while still delivering the fixture response;
+                            # independently prove missing-speech handling in the native receipt.
+                            with lock: errors.append("claimed resident schema still permits action-only")
                         ctx = observation["dialogue_context"]
                         assert ctx["group_id"].startswith("resident:") and ctx["actor"]["id"] == observation["id"]
                         assert ctx["actor"]["id"] != ctx["peer"]["id"]
                         for turn in ctx["previous_turns"]:
                             assert set(turn) == {"speaker_kind", "speaker_id", "tick", "intent"}, turn
-                        if model == "resident-peer":
+                        if model in ("resident-peer", "resident-missing-peer"):
                             assert any(t["speaker_id"] == ctx["peer"]["id"] and t["intent"] == "greet" for t in ctx["previous_turns"]), ctx
                             assert "argue" in schema_text
+                            latest = ctx.get("latest_peer_speech", {})
+                            expect = "你今天還好嗎？" if model == "resident-peer" else "今天忙完了嗎？"
+                            if not (set(latest) == {"speaker_kind", "speaker_id", "tick", "intent", "speech"} and latest["speaker_kind"] == "resident" and latest["speaker_id"] == ctx["peer"]["id"] and latest["intent"] == "greet" and latest["speech"] == expect):
+                                with lock: errors.append("actual same-generation previous sentence missing or wrong")
+                        else:
+                            assert "latest_peer_speech" not in ctx, "new conversation leaked earlier speech"
                 elif model == "dialogue-off":
                     assert "dialogue_context" not in observation and "speech_intent" not in schema_text
                 else:
@@ -75,7 +88,7 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
                 with lock:
                     seen[model] += 1
                     reply = replies[model]
-                    if model == "resident-first" and seen[model] == 2:
+                    if model in ("resident-first", "resident-missing-opener") and seen[model] == 2:
                         reply = {"action": "wait"}
                     if model == "dialogue-west" and seen[model] == 2:
                         reply = {"action":"civilization","choice":"peace","speech_intent":"accept","speech":"好，我們繼續照顧居民。"}
@@ -86,7 +99,7 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
                     # Verify exact dispatch rejection, not a guessed cooldown.
                     assert chosen not in observation["available_actions"]
                 else:
-                    assert chosen in observation["available_actions"]
+                    assert chosen in observation["available_actions"], (model, chosen, observation["available_actions"])
                 if model == "dialogue-revoked": time.sleep(0.20)
                 body = json.dumps({"choices": [{"message": {"role": "assistant", "content": json.dumps(reply, ensure_ascii=False)}, "finish_reason": "stop"}]}, ensure_ascii=False).encode()
                 self.send_response(200)
@@ -112,8 +125,8 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
             assert not errors, (seen, errors)
             result.check_returncode()
             assert "GENESIS_DIALOGUE_WIRE_OK" in result.stdout and "SCRIPT ERROR:" not in result.stdout
-            assert not errors and seen == Counter({key: (2 if key in ("dialogue-west", "resident-first") else 1) for key in replies}), (seen, errors)
-            print("GENESIS_DIALOGUE_WIRE_HTTP_OK requests=11 native_pact_and_rejection_exact_receipts_and_resident_reciprocity=verified")
+            assert not errors and seen == Counter({key: (2 if key in ("dialogue-west", "resident-first", "resident-missing-opener") else 1) for key in replies}), (seen, errors)
+            print("GENESIS_DIALOGUE_WIRE_HTTP_OK requests=15 native_pact_rejection_reciprocity_and_missing_speech=verified")
         finally:
             server.shutdown()
             worker.join(timeout=5)

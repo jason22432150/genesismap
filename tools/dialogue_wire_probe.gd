@@ -178,6 +178,61 @@ func reciprocal_residents(ep:String)->void:
 	if spoken.size()==2:
 		check(int(spoken[0].speaker_id)==p[0] and int(spoken[1].speaker_id)==p[1] and spoken[1].intent=="argue","peer did not genuinely reply")
 		check(g.get("outcome_kind")=="argument" and int(g.get("outcome_tick",-1))==int(spoken[1].tick),"typed argument result not produced by actual speech")
+func model_receipts(w:Object,profile_id:String)->Array:
+	var rows:Array=[]
+	for r:Dictionary in JSON.parse_string(w.ai_transcript_json()).rows:
+		if r.get("profile")==profile_id and r.get("source")=="model":rows.append(r)
+	return rows
+func assert_no_model_speech(w:Object,actor:int)->void:
+	for g:Dictionary in dialogue(w).groups:
+		if g.get("kind")!="resident":continue
+		check(not (g.get("turns",[]).is_empty() and g.get("events",[]).is_empty()),"empty reserved/failed resident group appeared publicly")
+		for t:Dictionary in g.get("turns",[]):
+			check(not (t.get("source")=="model" and int(t.get("speaker_id",0))==actor),"missing public speech fabricated a model turn")
+func missing_speech(ep:String)->void:
+	var blank=world(ep,true)
+	check(blank.set_ai_performance_preset(0).is_empty(),"missing speech fixture manual-only")
+	var pair:=stable_pair(blank,ep)
+	resident_profile(blank,ep,"resident-missing-first",pair[0],1)
+	check(blank.trigger_ai_agent(1,pair[0]).is_empty(),"claimed resident missing-speech request")
+	await drain_resident(blank,1)
+	blank.advance_ticks(2)
+	var rows:=model_receipts(blank,"resident-missing-first")
+	check(rows.size()==1,"missing speech action receipt absent")
+	if rows.size()==1:
+		var receipt:Dictionary=rows[0]
+		check(receipt.get("response_received")==true and receipt.get("dialogue_outcome")=="no_speech" and receipt.get("status")=="applied" and receipt.get("error_kind")==null and JSON.parse_string(str(receipt.get("response")))=={"action":"social","choice":"flee"},"legal withdrawal must apply independently of absent public speech")
+	check(JSON.parse_string(blank.snapshot_json()).civilization.history.any(func(row):return row.model and row.action=="flee" and int(row.actor)==pair[0]),"missing-speech withdrawal had no real native effect")
+	assert_no_model_speech(blank,pair[0])
+	check(request_count(blank)==1,"missing first sentence sent retry/extra HTTP")
+	var missed=world(ep,true)
+	check(missed.set_ai_performance_preset(0).is_empty(),"missing reply fixture manual-only")
+	pair=stable_pair(missed,ep)
+	resident_profile(missed,ep,"resident-missing-opener",pair[0],2)
+	resident_profile(missed,ep,"resident-missing-peer",pair[1],1)
+	check(missed.trigger_ai_agent(1,pair[0]).is_empty(),"genuine opening sentence request")
+	await drain_resident(missed,1)
+	var g:=first_resident_group(missed,pair[0],"greet")
+	check(exact_peer(g,pair[0])==pair[1],"missing-reply pair mismatch")
+	check(missed.trigger_ai_agent(1,pair[0]).is_empty(),"ordinary action independent of waiting")
+	await drain_resident(missed,2)
+	check(missed.trigger_ai_agent(1,pair[1]).is_empty(),"expected peer request without speech")
+	await drain_resident(missed,3)
+	g=first_resident_group(missed,pair[0],"greet")
+	var model_lines:=0
+	for t:Dictionary in g.get("turns",[]):
+		if t.get("source")=="model":
+			model_lines+=1
+			check(int(t.get("speaker_id",0))==pair[0] and t.get("text_zh")=="今天忙完了嗎？","fake peer line or earlier authentic sentence lost")
+	check(model_lines==1 and g.get("conversation_end_reason")=="no_speech","existing genuine conversation must end honestly without fabricated response")
+	rows=model_receipts(missed,"resident-missing-peer")
+	check(rows.size()==1 and rows[0].get("dialogue_outcome")=="no_speech" and rows[0].get("status")=="accepted" and rows[0].get("response_received")==true,"legal wait with missing reply was not separately recorded")
+	var opener_rows:=model_receipts(missed,"resident-missing-opener")
+	check(opener_rows.size()==2 and opener_rows[0].get("dialogue_outcome")=="speech_supplied" and opener_rows[1].get("dialogue_outcome")==null,"ordinary action classified as dialogue or successful speech not recorded")
+	assert_no_model_speech(missed,pair[1])
+	check(not missed.ai_transcript_json().contains("今天忙完了嗎？"),"raw transcript exposed same-generation quoted speech")
+	check(request_count(missed)==3,"missing peer sentence sent retry/extra HTTP")
+	if failures.is_empty():print("GENESIS_RESIDENT_REAL_SPEECH_BOUNDARY_OK")
 func run():
 	var args:=OS.get_cmdline_user_args()
 	if args.size() not in [1,2]:push_error("missing fixture port");quit(1);return
@@ -269,6 +324,7 @@ func run():
 	await drain(revoked,1)
 	check(model_turns(revoked).is_empty(),"old in-flight dialogue reappeared after disable/re-enable")
 	await reciprocal_residents(ep)
+	await missing_speech(ep)
 	# Optional native capture of the actual tribe fixture (not real LLM inference).
 	if args.size()==2 and DisplayServer.get_name()!="headless" and failures.is_empty():
 		root.size=Vector2i(1120,720)

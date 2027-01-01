@@ -631,3 +631,8 @@ cat >> docs/TESTING.md <<'EOF'
 - 依使用者核准，修正 T83 直接結盟、T84 才描述的因果錯置。原生文明、非文明、普通模型、legacy 與中立爭糧都以精確 pair/intent/關係版本／真實證據經唯一結算閘門。原生議程先交替討論；Pact/Peace 需同一提案雙方接受，宣戰／決裂先警告、對方回應或明確拒絕、發起方確認，不能因逾期或沉默自動開戰。保留人工直接操作及已敵對行動。
 - 新增原生／模型共同意向、冷卻預檢、epoch/撤權/失效／唯一結算保護；無模型仍持續模擬，模型降級原生不能沿用模型-only 宣戰授權。使用舊關係版本的模型票據不能重新解讀成背盟。公開介面顯示真實原因、證據、雙方台詞、確切結算／失敗；模型監控只標意向已提出，非立即關係改變。
 - 最終本機：Rust 458 通過、0 失敗、7 原有 ignored、fmt、Clippy -D warnings、Python5/5、MCP350/exit0、獨立複審 GO；完整 Godot smoke 重跑 exit0、133 GENESIS_*_OK 成功行（129 不同標記名）、0 ERROR/SCRIPT ERROR，UI1129/1129。11 次合成對話 HTTP（包括真正 5 輪原生通過／真實拒絕與既有雙向居民案例）、2 次監控台合成請求；原生回退沒有額外 POST。舊即時結盟假設 RED→GREEN，保留原失敗紀錄及所有隱私/授權/行動驗證。原生 dylib SHA256 460a5ab22a20fbaab680c0bb4bef7af36ba8fadca4f6987a670e65de2d66b3ca 與實際 client 相符。未用真實模型，使用者設定與存檔未修改，未推送/打包；Windows/Linux CI 尚未觸發。
+
+### P07-T48-R05 — 居民發言與合法決策分離（2027-01-02）
+- 修復使用者觀察 29 組中有大量已執行一般行動而沒有真正台詞的原因：原 schema 允許 bare action、ledger 新增空白 placeholder，模型未讀到對方實際上一句。現在只有 exact claimed resident dialogue 才要求合法 action + speech_intent + 公開短句，保留一般 action-only、部落、雙谷、外交原規則。實際對方前一句同 pair/generation 再驗安全性後作不可信遊戲資料，非指令；原始監控台移除該句。
+- 無發言/非法發言與原生 action 決策結果分離，合法動作仍原生驗證；不虛構台詞、不加入無話空組，已有真的對話保留實際結束原因。滿 24 組公開歷史時，至多四組隱藏 reservation 不淘汰既有真實歷史；真的新發言後才照原規則淘汰。無新增模型請求、額度、並行或授權。
+- 最終本機：Rust465/0/7 原有 ignored、fmt、Clippy -D warnings、Python5/5、MCP350/exit0、Godot 全套 smoke exit0（134 GENESIS_*_OK 成功行、130 不同標記名、0 ERROR/SCRIPT ERROR），UI1199/1199，核心 ledger26/26、Provider52/0/1、獨立複審 GO。15 次真實合成 loopback 驗證 exact 廢止守衛/撤離正常原生執行但無發言、同 pair 對話上一句及實際雙方交替、先前發言仍保留且真實 no_speech、普通行動獨立／失效 receipt、無額外 POST；外交 R06 真實議程及監控台 2 次合成請求保持。實際 client dylib SHA256 a4f2983b67dc43d52af341900174709a8544994b30838ac28abd24b8f24290fa。未推送、未打包，未修改使用者設定/存檔、不呼叫真實模型；Windows/Linux CI 未觸發、真實模型文字品質待使用者驗收。

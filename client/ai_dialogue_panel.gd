@@ -539,11 +539,21 @@ func selected_group() -> String:return _group_id
 func selected_turn() -> String:return _turn_id
 func evidence_text() -> String:return "\n".join(PackedStringArray([_decision.text,_intent.text,_proposal.text,_processing.text,_facts.text,_events.text]))
 
+# Legacy resident status markers were stored as turns. They are not public
+# speech and cannot supply a speaker, a source filter match or a chat bubble.
+func _resident_has_public_speech(row:Dictionary) -> bool:
+	var text:Variant=row.get("text_zh" if app.chinese else "text_en","")
+	if not text is String or text.strip_edges().is_empty():return false
+	if row.get("source")=="model" and str(row.get("intent","")).is_empty():
+		if text in ["（模型未提供發言）","(No model speech supplied)","（模型決策未完成，沒有發言）","(Model decision did not complete; no speech)"]:return false
+	return true
+
 func _filtered_turns(group: Dictionary) -> Array:
 	var result:Array=[]
 	var source:=_source.selected
 	for value in group.get("turns",[]):
 		if not value is Dictionary:continue
+		if group.get("kind")=="resident" and not _resident_has_public_speech(value):continue
 		if source==1 and value.get("source")!="model":continue
 		if source==2 and value.get("source")!="native":continue
 		result.append(value)
@@ -939,6 +949,7 @@ func _ordinary_lifecycle(group:Dictionary)->String:
 				"revoked":return _tr("授權撤銷","Authorization revoked")
 				"model_failed":return _tr("模型未完成回覆","Model reply incomplete")
 				"no_speech":return _tr("未提供公開發言","No public speech")
+				"invalid_speech":return _tr("公開發言無效","Invalid public speech")
 				"no_new_speech":return _tr("沒有新的公開發言","No new public speech")
 				"model_unavailable":return _tr("模型無法回覆","Model unavailable")
 				"not_dispatched":return _tr("未派發模型請求","Model request not dispatched")
@@ -977,7 +988,9 @@ func _show_ordinary_header(group:Dictionary)->void:
 
 func _ordinary_empty_visible(group:Dictionary)->bool:
 	# Status-only groups have no source yet. Never imply a model/native
-	# utterance merely because a request awaits its receipt.
+	# utterance merely because a request awaits its receipt. Once a resident
+	# session closes without speech, it is only a decision-monitor record.
+	if group.get("kind")=="resident" and group.get("conversation_state")=="closed":return false
 	return _source.selected==0 and str(group.get("kind","")) in ["resident","tribe"] and group.get("turns",[]) is Array and group.get("turns",[]).is_empty() and not _ordinary_lifecycle(group).is_empty()
 
 
