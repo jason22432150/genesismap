@@ -70,3 +70,36 @@ def exercise_remembered(engine, client, scratch):
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+def exercise_multi_env(engine, client, scratch):
+    """Two isolated local services; selecting/saving .env sources must not contact either."""
+    requests = []
+
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            requests.append((self.server.server_port, "GET"))
+            self.send_error(403)
+        def do_POST(self):
+            requests.append((self.server.server_port, "POST"))
+            self.send_error(403)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as a, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as b:
+        workers = [Thread(target=server.serve_forever, daemon=True) for server in (a,b)]
+        for worker in workers: worker.start()
+        try:
+            for name, marker in [("multi_ai_preset_advanced_probe.gd", "GENESIS_MULTI_AI_ADVANCED_OK"),
+                                 ("multi_ai_preset_wizard_probe.gd", "GENESIS_MULTI_ENV_WIZARD_OK")]:
+                with tempfile.TemporaryDirectory(dir=scratch, prefix="multiple-env-") as home:
+                    env = dict(os.environ, **{key: home for key in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA")})
+                    script = str(Path(__file__).with_name(name))
+                    result = subprocess.run([str(engine), "--headless", "--path", str(client), "--script", script, "--", str(a.server_port), str(b.server_port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
+                    print(result.stdout, end="")
+                    result.check_returncode()
+                    if marker not in result.stdout or "SCRIPT ERROR:" in result.stdout or requests:
+                        raise RuntimeError(f"Multi-source UI failed or contacted provider: {requests}")
+            print("GENESIS_MULTI_AI_ZERO_HTTP_OK")
+        finally:
+            for server in (a,b): server.shutdown()
+            for worker in workers: worker.join(timeout=5)

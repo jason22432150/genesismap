@@ -16,6 +16,8 @@ var feedback: Label
 var profile_status: Label
 var profile_feedback: Label
 var preset_hint: Label
+var _env_source_picker: OptionButton
+var _env_sources: Array[Dictionary]=[]
 var _preset_applied := false
 var tailnet_warning: Label
 var llama_cpp_help: Label
@@ -152,6 +154,14 @@ func setup(owner_app: Control) -> void:
 	preset_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	preset_hint.visible = not preset_hint.text.is_empty()
 	_identity_fields.add_child(preset_hint)
+	_env_sources=LocalAIPreset.sources(app.local_ai_preset)
+	var source_labels:Array=[app._tr("選擇 .env 來源／手動輸入","Select .env source / manual entry")]
+	for source:Dictionary in _env_sources:
+		source_labels.append(str(source.profile)+" · "+str(source.model))
+	_env_source_picker=app._options(_identity_fields,source_labels,"AIEnvSource")
+	_env_source_picker.tooltip_text=app._tr("選取來源只取代未儲存的連線草稿，不會儲存、連線或自動啟用不限次數。","Selecting a source replaces only the unsaved draft; no saving, connecting or unlimited consent.")
+	_env_source_picker.visible=_env_sources.size()>1
+	_env_source_picker.item_selected.connect(_choose_env_source)
 	profile_id = _field(_identity_fields, "AIProfileID", app._tr("連線 ID（英數、.、_、-）", "Profile ID (letters, digits, ., _, -)"), 32)
 	endpoint = _field(_identity_fields, "AIEndpoint", app._tr("完整 /v1/chat/completions URL", "Full /v1/chat/completions URL"), 512)
 	endpoint.tooltip_text = app._tr("請輸入完整的 Chat Completions 網址。預設使用 HTTPS；本機迴環與明確啟用的 Tailscale HTTP 另有規則。",
@@ -992,15 +1002,34 @@ func _show_config(show_settings: bool) -> void:
 	_refresh_unlimited()
 	if settings_box.visible and not _preset_applied and active_world == app.world:
 		_preset_applied = true
-		var preset: Dictionary = app.local_ai_preset
-		if preset.get("status") == "loaded" and profile_id.text.is_empty() and endpoint.text.is_empty() and model.text.is_empty():
-			profile_id.text = preset.profile
-			endpoint.text = app.world.wizard_chat_endpoint(preset.base)
-			model.text = preset.model
-			requires_key.set_pressed_no_signal(false)
-			llama_cpp_compatibility.set_pressed_no_signal(preset.llama)
-			if preset.llama: _toggle_llama_cpp(true)
-			_refresh_unlimited()
+		if not _env_sources.is_empty() and profile_id.text.is_empty() and endpoint.text.is_empty() and model.text.is_empty():
+			_load_env_source(0)
+	_env_source_picker.disabled=not configured or app.tutorial_active
+
+# Explicit source selection changes only the current draft. The native
+# profile save, transport consent and model request paths remain separate.
+func _choose_env_source(index: int) -> void:
+	if index==0:return
+	if not _is_god() or app.tutorial_active or not settings_box.visible or not app.debug_mcp.pending.is_empty() or app.ai_world_wizard.visible:
+		_env_source_picker.select(0)
+		return
+	_load_env_source(index-1)
+
+func _load_env_source(index: int) -> void:
+	if index<0 or index>=_env_sources.size():return
+	var source: Dictionary=_env_sources[index]
+	_discard_model_catalog()
+	_profile_draft_changed("")
+	profile_id.text=source.profile
+	endpoint.text=app.world.wizard_chat_endpoint(source.base)
+	model.text=source.model
+	requires_key.set_pressed_no_signal(false)
+	llama_cpp_compatibility.set_pressed_no_signal(source.llama)
+	if source.llama:_toggle_llama_cpp(true)
+	_refresh_tailnet_controls()
+	_refresh_unlimited()
+	_env_source_picker.select(index+1)
+	_preset_applied=true
 
 func refresh_controls() -> void:
 	config_toggle.visible = _is_god()
@@ -1159,6 +1188,7 @@ func _toggle_unlimited(enabled: bool) -> void:
 		_reset_unlimited()
 
 func _profile_draft_changed(_text: String) -> void:
+	if is_instance_valid(_env_source_picker):_env_source_picker.select(0)
 	_reset_tailnet_draft()
 	_reset_llama_cpp_draft()
 	_clear_credential()
@@ -1352,6 +1382,15 @@ func _save_profile(remember := false) -> void:
 	if not _is_god():
 		return
 	var fields := _draft_identity()
+	# A named source is an import draft, not authorization to replace a
+	# saved profile whose endpoint is intentionally not exposed to the UI.
+	# Selecting Manual or deliberately editing the draft returns to existing
+	# explicit profile editing behavior (legacy single-source remains unchanged).
+	if _env_sources.size()>1 and _env_source_picker.selected>0:
+		for existing:Dictionary in app._read_ai_status().get("profiles",[]):
+			if str(existing.get("id","")).to_lower()==fields[0].to_lower():
+				_profile_note(app._tr("已有此連線 ID，請直接使用既有連線；若確定要更新，先選手動輸入，再儲存。","This connection ID already exists. Use the existing profile, or explicitly select manual entry and save to update it."),"warning")
+				return
 	var tailnet := tailnet_http.button_pressed
 	var llama := llama_cpp_compatibility.button_pressed
 	var remembered := {"id":fields[0], "endpoint":fields[1], "model":fields[2], "tailnet":tailnet, "llama":llama}

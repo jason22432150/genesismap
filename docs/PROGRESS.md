@@ -519,3 +519,7 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 使用者核准三欄；Godot 獨立視窗新增角色對話／原始紀錄切換、頭像色塊、左右自然氣泡、搜尋/來源/停捲、窄窗分頁與公開意圖、繁中/英文提案及當時原生數據證據卡。已驗證命令與實際 engine 結果及相關世界觀察分開。原生對話採樣以實際健康、飢餓、距離、精力、存糧等 facts；語句自然且多種確定性變化，數字移到證據區。
 - Rust 有界世界內工作階段帳本，既有授權請求可選公開 speech+closed intent，下一位相同對話角色取得語意與 typed facts（不重新傳 raw speech 或私有推理）；模型可等待後續決策，沒有新增推論回合或 worker，保留原生玩法/snapshot、模型安全與學習隔離。近期 peer model intent 優先且 1/2/4 cap；實際 receipt，過期/取消/重啟隔離。God mode 手動開關預設關閉。
 - 最終 Rust 278/0/7 ignored、fmt、Clippy、Python 5/5、Godot 完整 107 標記 exit 0、UI 183/183、MCP 314、獨立複審 GO。1,000 人720 Tick 原生測試 deterministic 且不改遊戲；真實 mock HTTP 6 requests／兩模型三輪（兩次 executed，一次 engine rejected），全部無真實模型呼叫。兩張 1920×1080 原生截圖已交付；無正式打包／Windows/Linux CI 尚未觸發。
+
+### P07-T49-R01 — 單一 .env 多模型來源（2027-01-01）
+- 既有未編號四欄相容；來源 2–8 使用欄位後綴，亦可全部編號，整份嚴格驗證、排序、拒絕重複 ID/未知權限。設定及嚮導選取來源僅填草稿、清除舊未儲存金鑰與 Tailscale／不限次數；逐一人工儲存、角色分配可選不同連線，多來源不自動指派。既有同 ID 防止意外替換、明確手動修改仍允許。兩選擇器 MCP human_only。
+- Godot 111 標記／exit 0、Parser 35/35、Wizard 57/57、進階與 collision RED→GREEN、實際兩 fixture 0 GET／0 POST、Rust 278/0/7 ignored、fmt、Clippy、Python 5/5、MCP 316，獨立複審 GO。使用者指定第一來源已更新本機忽略的 `.env`，第二組原設定保留；真實模型未呼叫。跨平台 CI 未觸發、未打包。

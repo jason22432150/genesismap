@@ -123,3 +123,7 @@ python3 tools/run_client.py --fetch-engine --smoke
 - 原生 Rust 278 passed／0 failed／7 既有 ignored；fmt、Clippy -D warnings、bridge build、Python 5/5。新增嚴格 public speech/schema（裸 action/reflection 不變）、最近同組意圖、1/2/4 上限保留對方模型意圖、原生自然語句與實際數據分離、精確 serial 收據等 RED→GREEN。1,000 初始居民、720 Tick 的兩獨立觀察帳本一致，遊戲 snapshot 不變；兩組實際原生世界 72 Tick 開啟與關閉對話結果一致。獨立原生、wire、UI 複審 GO。
 - 最終 Godot 單次完整標準 smoke 107 個成功標記／exit 0；UI 183/183（繁中/英文、720/1120/1920、12/22/32，窄窗三頁、選取、搜尋及暫停捲動、提案名稱、實際觀察）。實際 native 72 Tick、7 對話組、0 外部連線；原生真實 Metal/OpenGL 截圖 1920×1080 有自然原生對話及右側實際數據。
 - 原生 Godot→Rust→真實隔離 localhost HTTP fixture 共 6 requests，兩模型三輪的後續角色實際收到前一位同組語意，首兩合法提案 executed、第三提案 native rejected（精確 decision serial），畫面真實呈現。測試無對話模式舊 schema、非法欄位／URL 拒絕、停用重啟後在途 speech 不復活、當時 actor/peer facts 與 worker cap。不是對真實 LLM 的品質驗證；無真實模型呼叫。MCP 314 controls、AIDialogueMode human-only、對話內容不登錄。未觸發 Windows/Linux CI、未打包。
+
+### P07-T49-R01 單一 .env 多模型來源
+- Parser RED→GREEN 35/35；舊未編號與最多 8 組編號、跳號、格式/ID/權限等拒絕、相容舊草稿。進階 AI 與嚮導真實 UI 兩組獨立連線、明確儲存、不同角色指派、切換來源撤銷舊草稿授權、語言/大小回歸；進階同 ID 覆寫 RED→GREEN，明確手動更新仍可用。Wizard 57/57。
+- 最終 Godot 標準 smoke 111 成功標記／exit 0，兩個隔離 HTTP 來源皆 0 GET／0 POST；Rust 278 passed／0 failed／7 既有 ignored，fmt、Clippy、Python 5/5、MCP E2E 316 controls、獨立複審 GO。原生核心不變。依使用者授權更新本機被忽略 `.env` 並使用同一原生 Godot loader 只讀驗證兩組有效、指定模型優先且原來源保留；沒有呼叫實際模型、沒有把真實設定寫入 Git。Windows/Linux CI 未觸發。

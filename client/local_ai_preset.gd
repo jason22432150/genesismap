@@ -7,37 +7,106 @@ static func _matches(pattern: String, value: String) -> bool:
 	var regex := RegEx.new()
 	return regex.compile(pattern) == OK and regex.search(value) != null
 
+const MAX_SOURCES := 8
+
 static func parse(raw: String, allow_mac_tailnet: bool = false) -> Dictionary:
 	var invalid := {"status": "invalid"}
 	if raw.to_utf8_buffer().size() > MAX_BYTES: return invalid
-	var fields := {}
+	var groups := {}
+	var legacy := false
+	var explicit_first := false
 	for line in raw.split("\n"):
 		var text := line.strip_edges()
 		if text.is_empty() or text.begins_with("#"): continue
 		var parts := text.split("=", true, 1)
 		if parts.size() != 2: return invalid
 		var key := parts[0].strip_edges()
-		if not key in KEYS or fields.has(key): return invalid
-		fields[key] = parts[1].strip_edges()
-	if fields.size() != KEYS.size(): return invalid
+		var field := ""
+		var number := 0
+		for candidate: String in KEYS:
+			if key == candidate:
+				field = candidate
+				number = 1
+				legacy = true
+				break
+			if key.begins_with(candidate + "_"):
+				var suffix := key.trim_prefix(candidate + "_")
+				if suffix.length() != 1 or not suffix.is_valid_int(): return invalid
+				number = int(suffix)
+				if number < 1 or number > MAX_SOURCES or str(number) != suffix: return invalid
+				field = candidate
+				if number == 1: explicit_first = true
+				break
+		if field.is_empty() or (legacy and explicit_first): return invalid
+		if not groups.has(number): groups[number] = {}
+		var fields: Dictionary = groups[number]
+		if fields.has(field): return invalid
+		fields[field] = parts[1].strip_edges()
+	var aliases := {}
+	var rows: Array[Dictionary] = []
+	for number in range(1, MAX_SOURCES + 1):
+		if not groups.has(number): continue
+		var fields: Dictionary = groups[number]
+		if fields.size() != KEYS.size(): return invalid
+		var row := _validate_fields(fields, allow_mac_tailnet)
+		if row.is_empty() or aliases.has(row.profile.to_lower()): return invalid
+		aliases[row.profile.to_lower()] = true
+		rows.append(row)
+	if rows.is_empty(): return invalid
+	var result: Dictionary = rows[0].duplicate()
+	result["sources"] = rows
+	return result
+
+static func _validate_fields(fields: Dictionary, allow_mac_tailnet: bool) -> Dictionary:
 	var alias: String = fields.GENESIS_AI_PROFILE
 	var base: String = fields.GENESIS_AI_BASE_URL
 	var model: String = fields.GENESIS_AI_MODEL
 	var compatibility: String = fields.GENESIS_AI_LLAMA_CPP
-	if alias.to_lower() == "local" or not _matches("^[A-Za-z0-9_.-]{1,32}$", alias): return invalid
-	if not _matches("^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$", model): return invalid
+	for value in [alias, base, model, compatibility]:
+		if _matches("[\\s\\x00-\\x1f\\x7f]", value): return {}
+	if alias.to_lower() == "local" or not _matches("^[A-Za-z0-9_.-]{1,32}$", alias): return {}
+	if not _matches("^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$", model): return {}
 	# Literal loopback or a macOS-only canonical Tailnet draft. No userinfo, query, fragment, arbitrary
 	# path, escaped host, shell/interpolation syntax, credentials or Tailnet opt-in.
 	var url := RegEx.new()
-	if url.compile("^https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::([0-9]{1,5}))?(?:/v1(?:/chat/completions)?)?/?$") != OK: return invalid
+	if url.compile("^https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::([0-9]{1,5}))?(?:/v1(?:/chat/completions)?)?/?$") != OK: return {}
 	var matched := url.search(base)
 	if matched == null:
-		if not allow_mac_tailnet or not _valid_tailnet_draft(base): return invalid
+		if not allow_mac_tailnet or not _valid_tailnet_draft(base): return {}
 	else:
 		var port := matched.get_string(1)
-		if not port.is_empty() and (int(port) < 1 or int(port) > 65535): return invalid
-	if compatibility not in ["true", "false"]: return invalid
+		if not port.is_empty() and (int(port) < 1 or int(port) > 65535): return {}
+	if compatibility not in ["true", "false"]: return {}
 	return {"status": "loaded", "profile": alias, "base": base, "model": model, "llama": compatibility == "true"}
+
+
+# Normalize the old injected single draft and the new multi-source payload.
+# Do not let arbitrary dictionaries introduce credentials, authority or unknown statuses.
+static func sources(preset: Dictionary) -> Array[Dictionary]:
+	var empty: Array[Dictionary] = []
+	if preset.get("status") != "loaded": return empty
+	var top := preset.duplicate()
+	top.erase("sources")
+	var candidates: Variant = preset.get("sources", [top])
+	if not candidates is Array or candidates.is_empty() or candidates.size() > MAX_SOURCES: return empty
+	var rows: Array[Dictionary] = []
+	var aliases := {}
+	for candidate: Variant in candidates:
+		if not candidate is Dictionary: return empty
+		var row := _normalize_row(candidate)
+		if row.is_empty() or aliases.has(row.profile.to_lower()): return empty
+		aliases[row.profile.to_lower()] = true
+		rows.append(row)
+	if top.size() > 1:
+		var first := _normalize_row(top)
+		if first.is_empty() or first != rows[0]: return empty
+	return rows
+
+static func _normalize_row(row: Dictionary) -> Dictionary:
+	for key in row:
+		if key not in ["status", "profile", "base", "model", "llama"]: return {}
+	if row.get("status", "loaded") != "loaded" or not row.get("profile") is String or not row.get("base") is String or not row.get("model") is String or not row.get("llama") is bool: return {}
+	return _validate_fields({"GENESIS_AI_PROFILE": row.profile, "GENESIS_AI_BASE_URL": row.base, "GENESIS_AI_MODEL": row.model, "GENESIS_AI_LLAMA_CPP": str(row.llama)}, OS.get_name() == "macOS")
 
 # Draft only; native provider still requires explicit consent and a bound verified route.
 static func _valid_tailnet_draft(base: String) -> bool:
@@ -78,7 +147,11 @@ static func read_checkout(path: String) -> Dictionary:
 
 static func hint(app: Control, preset: Dictionary) -> String:
 	match preset.get("status", "missing"):
-		"loaded": return app._tr("初始草稿來自專案根 .env；請確認並儲存。Tailscale 仍須明確勾選許可；不會自動連線或啟用不限次數。", "Initial draft from project .env; review and save. Tailscale still requires explicit consent; no automatic connection or unlimited attempts.")
+		"loaded":
+			var rows := sources(preset)
+			if rows.size() > 1:
+				return app._tr("專案根 .env 提供 %d 組來源草稿；請逐一確認並儲存。Tailscale 仍須明確勾選許可；不會自動連線或啟用不限次數。", "Project .env provides %d source drafts; review and save each one. Tailscale still requires explicit consent; no automatic connection or unlimited attempts.") % rows.size()
+			return app._tr("初始草稿來自專案根 .env；請確認並儲存。Tailscale 仍須明確勾選許可；不會自動連線或啟用不限次數。", "Initial draft from project .env; review and save. Tailscale still requires explicit consent; no automatic connection or unlimited attempts.")
 		"invalid": return app._tr("專案 .env 設定不合規則，已忽略。請核對 .env.example 或手動填寫。", "Invalid project .env ignored. Check .env.example or enter manually.")
 		_: return ""
 

@@ -12,6 +12,9 @@ var scroll: ScrollContainer
 var heading: Label
 var feedback: Label
 var preset_hint: Label
+var env_source: OptionButton
+var _env_source_label: Label
+var _env_sources: Array[Dictionary]=[]
 var _preset_roles_id := ""
 var summary: Label
 var scenario_pick: OptionButton
@@ -225,7 +228,7 @@ func _translate_controls(node: Node) -> void:
 	if node is OptionButton:
 		# The catalog and role list may contain arbitrary model identifiers;
 		# never translate those. Role captions are rebuilt from role IDs.
-		if node not in [catalog,existing_pick,batch_profile] and not role_picks.has(node):
+		if node not in [catalog,existing_pick,batch_profile,env_source] and not role_picks.has(node):
 			for i in range(node.item_count):
 				node.set_item_text(i, _translated_label(node.get_item_text(i)))
 	elif node is Label or node is Button:
@@ -431,6 +434,13 @@ func _build_connections() -> void:
 	page.add_child(HSeparator.new())
 	_hint(page,_tr("新增連線","Add a connection"))
 	preset_hint = _hint(page, "")
+	_env_source_label=_hint(page,_tr("選擇 .env 模型來源（只填草稿）","Select .env model source (draft only)"))
+	env_source=app._options(page,[],"WizardEnvSource")
+	env_source.clip_text=true
+	env_source.fit_to_longest_item=false
+	env_source.item_selected.connect(_select_env_source)
+	_env_source_label.hide()
+	env_source.hide()
 	alias = _field(page, _tr("連線名稱（英數、-、_）", "Connection alias"), 32)
 	alias.name = "WizardAlias"
 	address = _field(page, _tr("服務位址（本機 URL 或 Tailscale IP:port）", "Service base (local URL or Tailnet IP:port)"), 384)
@@ -500,6 +510,30 @@ func _build_connections() -> void:
 			key.editable = false
 			_clear_key()
 		_changed())
+
+# Source selection copies a validated nonsecret draft only. It cannot create
+# a profile, contact a provider or grant reusable transport/budget consent.
+func _prefill_env_source(row: Dictionary) -> void:
+	if _busy:_discard_probe()
+	_clear_key()
+	requires_key.set_pressed_no_signal(false)
+	key.editable=false
+	tailnet.set_pressed_no_signal(false)
+	alias.text=str(row.profile)
+	address.text=str(row.base)
+	model.text=str(row.model)
+	llama.set_pressed_no_signal(bool(row.llama))
+	_created_id=""
+	_created_endpoint=""
+	_created_model=""
+	_key_needed=false
+	_changed()
+
+func _select_env_source(index: int) -> void:
+	if not _allowed() or step!=CONNECTION_STEP or index<0 or index>=_env_sources.size():return
+	_preset_roles_id=""
+	_prefill_env_source(_env_sources[index])
+	feedback.text=_tr("已填入所選來源的草稿；請確認、儲存，或自行修改。尚未連線。","Selected source copied into draft; review, save or edit manually. Not connected.")
 
 func _refresh_existing_profiles(force := false) -> void:
 	var options:=_profile_options(app._read_ai_status())
@@ -617,12 +651,18 @@ func open() -> void:
 	_key_needed = false
 	_preset_roles_id = ""
 	var preset: Dictionary = app.local_ai_preset
-	if preset.get("status") == "loaded":
-		alias.text = preset.profile
-		address.text = preset.base
-		model.text = preset.model
-		llama.set_pressed_no_signal(preset.llama)
-	_changed()
+	_env_sources=LocalAIPreset.sources(preset)
+	env_source.clear()
+	for row:Dictionary in _env_sources:
+		env_source.add_item(str(row.profile)+" · "+str(row.model))
+		env_source.set_item_metadata(env_source.item_count-1,row.profile)
+	env_source.visible=_env_sources.size()>=2
+	_env_source_label.visible=env_source.visible
+	if not _env_sources.is_empty():
+		env_source.select(0)
+		_prefill_env_source(_env_sources[0])
+	else:
+		_changed()
 	preset_hint.text = LocalAIPreset.hint(app, preset)
 	preset_hint.visible = not preset_hint.text.is_empty()
 	if not preset_hint.text.is_empty(): feedback.text = preset_hint.text
@@ -789,9 +829,12 @@ func _save(remember := false) -> void:
 	app.ai_panel.refresh()
 	app._refresh_ai_profile_choices(app._read_ai_status())
 	_refresh_existing_profiles()
-	var preset: Dictionary = app.local_ai_preset
-	if preset.get("status") == "loaded" and id == preset.profile and address.text.strip_edges() == preset.base and model_name == preset.model and not requires_key.button_pressed and not tailnet.button_pressed:
-		_preset_roles_id = id
+	# Legacy single-source Two-Valley convenience only. A bundle must never
+	# silently assign both councils to the same selected/saved model.
+	if _env_sources.size()==1:
+		var preset:Dictionary=_env_sources[0]
+		if id == preset.profile and address.text.strip_edges() == preset.base and model_name == preset.model and not requires_key.button_pressed and not tailnet.button_pressed:
+			_preset_roles_id = id
 	var tested := model_name in _tested_models
 	Shell.feedback_color(feedback,"success")
 	feedback.text = _tr("連線已設定；%s；尚未送出推論。", "Connection configured; %s; no inference sent.") % (_tr("API／模型清單已測試", "API/catalog tested") if tested else _tr("API 未測試", "API not tested"))

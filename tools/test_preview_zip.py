@@ -70,7 +70,7 @@ class PreviewArchiveTests(unittest.TestCase):
         # must not silently convert any existing human-only operation to an
         # executable MCP control. Future legitimate additions are permitted.
         required_human = {
-            "AIDialogueMode", "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
+            "AIEnvSource", "WizardEnvSource", "AIDialogueMode", "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
             "AIProfileRemember", "AIProfileForget", "WizardRememberProfile",
             "DebugMcpToggle", "DebugMcpPair", "AIUnlimitedLocal", "WizardUnlimitedLocal",
             "StartAIWorld", "WizardCancel", "WizardBack", "WizardNext", "WizardFinish",
