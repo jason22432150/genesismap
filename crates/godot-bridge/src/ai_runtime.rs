@@ -541,8 +541,8 @@ impl AiRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn set_profile(
-        &mut self,
+    fn validate_profile(
+        &self,
         id: &str,
         endpoint: &str,
         model: &str,
@@ -550,7 +550,7 @@ impl AiRuntime {
         allow_tailscale_http: bool,
         llama_cpp_compatibility: bool,
         unlimited: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(Profile, u64), String> {
         if id.eq_ignore_ascii_case("local")
             || id.is_empty()
             || id.len() > 32
@@ -620,7 +620,29 @@ impl AiRuntime {
             .profile_revision
             .checked_add(1)
             .ok_or("profile revision limit reached")?;
-        self.profile_revision = revision;
+        Ok((profile, revision))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_profile(
+        &mut self,
+        id: &str,
+        endpoint: &str,
+        model: &str,
+        require_key: bool,
+        allow_tailscale_http: bool,
+        llama_cpp_compatibility: bool,
+        unlimited: bool,
+    ) -> Result<(), String> {
+        let (profile, revision) = self.validate_profile(
+            id,
+            endpoint,
+            model,
+            require_key,
+            allow_tailscale_http,
+            llama_cpp_compatibility,
+            unlimited,
+        )?;
         if self.profiles.contains_key(id) {
             self.scheduler.set_profile_thinking_mode(id, None);
             self.thinking.profile_overrides.remove(id);
@@ -640,6 +662,54 @@ impl AiRuntime {
                 usage.last_response_received_ms = None;
             }
         }
+        self.install_profile(id, model, profile, revision, unlimited);
+        Ok(())
+    }
+
+    /// Validate the new identity and exact prior authorization before mutating.
+    /// Revocation affects only the selected profile; no request or assignment
+    /// is created by the replacement, and no fallible work follows removal.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_profile_exact(
+        &mut self,
+        sim: &mut Simulation,
+        id: &str,
+        endpoint: &str,
+        model: &str,
+        require_key: bool,
+        allow_tailscale_http: bool,
+        llama_cpp_compatibility: bool,
+        unlimited: bool,
+        expected: &str,
+    ) -> Result<(), String> {
+        let (profile, revision) = self.validate_profile(
+            id,
+            endpoint,
+            model,
+            require_key,
+            allow_tailscale_http,
+            llama_cpp_compatibility,
+            unlimited,
+        )?;
+        if self.profile_removal_preview(sim, id) != expected {
+            return Err("profile_preview_changed".into());
+        }
+        if self.profiles.contains_key(id) {
+            self.remove_profile(sim, id, expected)?;
+        }
+        self.install_profile(id, model, profile, revision, unlimited);
+        Ok(())
+    }
+
+    fn install_profile(
+        &mut self,
+        id: &str,
+        model: &str,
+        profile: Profile,
+        revision: u64,
+        unlimited: bool,
+    ) {
+        self.profile_revision = revision;
         let backend = profile.backend_key();
         // Conservative default until the human explicitly probes the saved
         // trusted service. No  inference, metadata lookup or slot probing on save.
@@ -662,7 +732,6 @@ impl AiRuntime {
                 .values()
                 .any(|p| p.profile.backend_key() == *key)
         });
-        Ok(())
     }
 
     /// Stable, non-secret confirmation snapshot. Work ownership follows
@@ -742,6 +811,33 @@ impl AiRuntime {
         if canonical != expected_preview {
             return Err("profile_preview_changed".into());
         }
+        self.remove_validated_profile(sim, id);
+        Ok(())
+    }
+
+    /// Validate every exact snapshot before revoking any profile. The
+    /// synchronous commit cannot fail after validating the whole batch.
+    pub fn remove_profiles_exact(
+        &mut self,
+        sim: &mut Simulation,
+        expected: BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        if expected.len() > MAX_PROFILES {
+            return Err("invalid_profile_batch".into());
+        }
+        for (id, preview) in &expected {
+            let canonical = self.removal_preview(sim, id)?.to_string();
+            if canonical.as_str() != preview.as_str() {
+                return Err("profile_preview_changed".into());
+            }
+        }
+        for id in expected.keys() {
+            self.remove_validated_profile(sim, id);
+        }
+        Ok(())
+    }
+
+    fn remove_validated_profile(&mut self, sim: &mut Simulation, id: &str) {
         let p = self.profiles.get(id).expect("verified by removal_preview");
         let revision = p.revision;
         let scope = self.scheduler.profile_removal_snapshot(id);
@@ -813,7 +909,6 @@ impl AiRuntime {
         let authorized = self.meeting_authorized(now);
         let blocked = self.meeting_blocked(sim, now, &authorized);
         self.scheduler.set_meeting_blocked(&blocked);
-        Ok(())
     }
 
     pub fn discard_capacity_probe(&mut self) {
@@ -2519,6 +2614,84 @@ mod tests {
 
     fn preview_value(runtime: &AiRuntime, sim: &Simulation, id: &str) -> serde_json::Value {
         serde_json::from_str(&runtime.profile_removal_preview(sim, id)).unwrap()
+    }
+
+    #[test]
+    fn profile_batch_exact_rejects_stale_member_before_any_revoke() {
+        let mut runtime = AiRuntime::new();
+        let mut world = Simulation::civilization_demo().unwrap();
+        let endpoint = "http://localhost:54321/v1/chat/completions";
+        for alias in ["a", "b", "c"] {
+            runtime
+                .set_profile(alias, endpoint, "fixture", false, false, true, false)
+                .unwrap();
+        }
+        runtime.configure(&world, 0, 1, "a", 60, 5, false).unwrap();
+        runtime.configure(&world, 0, 2, "b", 60, 5, false).unwrap();
+        let a = runtime.profile_removal_preview(&world, "a");
+        let b = runtime.profile_removal_preview(&world, "b");
+        let c = runtime.profile_removal_preview(&world, "c");
+        assert!(runtime
+            .remove_profiles_exact(
+                &mut world,
+                BTreeMap::from([("a".into(), a.clone()), ("b".into(), "stale".into())])
+            )
+            .is_err());
+        assert_eq!(runtime.profile_removal_preview(&world, "a"), a);
+        assert_eq!(runtime.profile_removal_preview(&world, "b"), b);
+        runtime
+            .remove_profiles_exact(
+                &mut world,
+                BTreeMap::from([("a".into(), a), ("b".into(), b)]),
+            )
+            .unwrap();
+        assert!(!runtime.profiles.contains_key("a") && !runtime.profiles.contains_key("b"));
+        assert_eq!(runtime.profile_removal_preview(&world, "c"), c);
+    }
+
+    #[test]
+    fn profile_exact_replacement_is_atomic_and_keeps_other_assignments() {
+        let mut runtime = AiRuntime::new();
+        let mut world = Simulation::civilization_demo().unwrap();
+        let endpoint = "http://localhost:54321/v1/chat/completions";
+        for alias in ["a", "b"] {
+            runtime
+                .set_profile(alias, endpoint, "fixture", false, false, true, false)
+                .unwrap();
+        }
+        runtime.configure(&world, 0, 1, "a", 60, 5, false).unwrap();
+        runtime.configure(&world, 0, 2, "b", 60, 5, false).unwrap();
+        let preview = runtime.profile_removal_preview(&world, "a");
+        let other = runtime.profile_removal_preview(&world, "b");
+        assert!(runtime
+            .replace_profile_exact(
+                &mut world,
+                "a",
+                "http://example.org/v1/chat/completions",
+                "bad",
+                false,
+                false,
+                true,
+                false,
+                &preview
+            )
+            .is_err());
+        assert_eq!(runtime.profile_removal_preview(&world, "a"), preview);
+        assert_eq!(runtime.profile_removal_preview(&world, "b"), other);
+        runtime
+            .replace_profile_exact(
+                &mut world, "a", endpoint, "edited", false, false, true, false, &preview,
+            )
+            .unwrap();
+        assert_eq!(runtime.profiles["a"].public_model, "edited");
+        assert_eq!(preview_value(&runtime, &world, "a")["assigned"], 0);
+        assert_eq!(runtime.profile_removal_preview(&world, "b"), other);
+        assert!(runtime
+            .replace_profile_exact(
+                &mut world, "a", endpoint, "stale", false, false, true, false, &preview
+            )
+            .is_err());
+        assert_eq!(runtime.profiles["a"].public_model, "edited");
     }
 
     #[test]

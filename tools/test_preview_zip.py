@@ -72,7 +72,7 @@ class PreviewArchiveTests(unittest.TestCase):
         required_human = {
             "AIWorkspaceThinking", "AIThinkingOpen", "AIThinkingMode", "AIThinkingPreset", "AIThinkingTokens", "AIThinkingTimeout", "AIThinkingTemperature", "AIThinkingHistory", "AIThinkingEnabled", "AIThinkingReasoningBudget", "AIThinkingApply", "AIThinkingReset", "AIThinkingProfile", "AIThinkingProfileMode", "AIThinkingProfileApply", "AIThinkingActor", "AIThinkingActorMode", "AIThinkingActorApply", "AIThinkingProbe", "AIThinkingProbeConfirm", "AIThinkingProbeCancel",
             "AICapacityProbe", "AIMeetingPeer", "AIMeetingStart", "AIMeetingLimit", "AIEnvSource", "WizardEnvSource", "AIDialogueMode", "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
-            "AIProfileRemember", "AIProfileForget", "AIProfileSelection", "AIProfileEdit", "AIProfileRemoveConfirm", "AIProfileRemoveCancel", "WizardRememberProfile",
+            "AIProfileRemember", "AIProfileForget", "AIProfileSelection", "AIProfileEdit", "AIProfileRemoveConfirm", "AIProfileRemoveCancel", "AIProfileEditConfirm", "AIProfileEditCancel", "AIProfileRefreshSources", "AIProfileRefreshConfirm", "AIProfileRefreshCancel", "WizardRememberProfile",
             "DebugMcpToggle", "DebugMcpPair", "AIUnlimitedLocal", "WizardUnlimitedLocal",
             "StartAIWorld", "WizardCancel", "WizardBack", "WizardNext", "WizardFinish",
             "WizardScenario", "WizardMapPreset", "WizardMapSize", "WizardMapSeed", "WizardMapReroll",

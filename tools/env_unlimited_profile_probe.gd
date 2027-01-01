@@ -56,7 +56,7 @@ func _run() -> void:
 			selector.item_selected.emit(1)
 			wizard.save_button.pressed.emit()
 			var stored := Preset.read_remembered(args[1])
-			if not check(app._read_ai_status().profiles.size() == 2 and stored.profiles.any(func(row): return row.id == "second" and not row.has("unlimited")), "wizard ordinary save revokes stale grant"): return
+			if not check(app._read_ai_status().profiles.size() == 2 and not stored.profiles.any(func(row): return row.id == "second"), "changed source stale remembered grant is removed; session-only save does not persist"): return
 			wizard.close()
 	else:
 		if not check(profiles.size() == 2, "both restored"): return

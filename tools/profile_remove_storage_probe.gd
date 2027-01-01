@@ -53,7 +53,9 @@ func _run() -> void:
 		var grant:=a.duplicate()
 		grant.unlimited=true
 		check(p.update_remembered(f,a.id,grant),"legacy matching grant fixture")
-		check(app.preview_managed_ai_profile_removal(a.id).has("error") and p.read_remembered(f).profiles.size()==2 and p.read_remembered(f).profiles.has(grant) and p.read_remembered(f).profiles.has(b),"missing .env does not revoke old grant")
+		check(p.read_remembered(f).profiles.size()==2 and p.read_remembered(f).profiles.has(grant),"missing .env does not silently delete old grant")
+		var former:Dictionary=app.preview_managed_ai_profile_removal(a.id)
+		check(not former.has("error") and app.confirm_managed_ai_profile_removal(former).is_empty() and p.read_remembered(f).profiles==[b],"explicit removal of former source even if .env missing")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(f))
 	print("PROFILE_REMOVE_STORAGE failures=",failures)
 	quit(1 if failures else 0)

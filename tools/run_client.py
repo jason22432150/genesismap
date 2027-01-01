@@ -18,7 +18,7 @@ from valley_probe import exercise_valley
 from chronicle_probe import exercise_chronicle
 from battle_probe import exercise_battle
 from wizard_probe import exercise_wizard
-from local_ai_preset_probe import exercise_preset, exercise_remembered, exercise_multi_env, exercise_env_unlimited
+from local_ai_preset_probe import exercise_preset, exercise_remembered, exercise_multi_env, exercise_env_unlimited, exercise_env_sync
 from thinking_settings_fixture import exercise_thinking_settings
 from transcript_window_probe import exercise_transcript
 from resident_ai_activity_probe import run_resident_ai_activity_probe
@@ -218,8 +218,14 @@ def main():
             subprocess.run(base, env=env, check=True)
             return
         def assert_process(arguments, marker, *, additional_markers=()):
-            result = subprocess.run(base + arguments, env=env, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, errors="replace", timeout=90)
+            try:
+                result = subprocess.run(base + arguments, env=env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, errors="replace", timeout=90)
+            except subprocess.TimeoutExpired as error:
+                # Preserve markers already observed during a genuine timeout.
+                partial = error.stdout or ""
+                print(partial.decode(errors="replace") if isinstance(partial, bytes) else partial, end="")
+                raise
             print(result.stdout, end="")
             result.check_returncode()
             lines = set(result.stdout.splitlines())
@@ -331,6 +337,7 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "multi_ai_preset_parser_probe.gd")], "GENESIS_MULTI_AI_PARSER_OK")
         exercise_multi_env(engine, CLIENT, tmp)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "profile_remove_storage_probe.gd")], "PROFILE_REMOVE_STORAGE failures=0")
+        exercise_env_sync(engine, CLIENT, tmp)
         exercise_remembered(engine, CLIENT, tmp)
         exercise_thinking_settings(engine, CLIENT, tmp)
         meeting_prefs = str(tmp / "meeting-limit.cfg")

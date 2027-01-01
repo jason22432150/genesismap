@@ -26,6 +26,16 @@ var _management_impact: Label
 var _management_ticket: Dictionary = {}
 var _management_rows: Dictionary = {}
 var _management_id := ""
+var _managed_edit_id := ""
+var _managed_edit_ticket:Dictionary={}
+var _managed_edit_payload:Dictionary={}
+var _managed_edit_box:VBoxContainer
+var _managed_edit_summary:Label
+var _managed_edit_abort:Button
+var _refresh_env_ticket:Dictionary={}
+var _refresh_env_button:Button
+var _refresh_env_box:VBoxContainer
+var _refresh_env_summary:Label
 var profile_feedback: Label
 var preset_hint: Label
 var _env_source_picker: OptionButton
@@ -1071,6 +1081,8 @@ func _show_config(show_settings: bool) -> void:
 	_sync_workspace_visibility(configured)
 	if not configured:
 		_cancel_profile_removal()
+		_cancel_managed_edit()
+		_cancel_env_refresh()
 		_discard_model_catalog()
 		_clear_credential()
 		_reset_tailnet_draft()
@@ -1096,6 +1108,7 @@ func _show_config(show_settings: bool) -> void:
 # Explicit source selection changes only the current draft. The native
 # profile save, transport consent and model request paths remain separate.
 func _choose_env_source(index: int) -> void:
+	_cancel_managed_edit()
 	if index==0:return
 	if not _is_god() or app.tutorial_active or not settings_box.visible or not app.debug_mcp.pending.is_empty() or app.ai_world_wizard.visible:
 		_env_source_picker.select(0)
@@ -1127,6 +1140,8 @@ func refresh(public_state: Variant = null) -> void:
 	refresh_controls()
 	if active_world != app.world:
 		_cancel_profile_removal()
+		_cancel_managed_edit()
+		_cancel_env_refresh()
 		_management_id=""
 		_discard_model_catalog()
 		active_world = app.world
@@ -1213,7 +1228,7 @@ func refresh(public_state: Variant = null) -> void:
 		for id: String in _management_rows:
 			if not native_rows.has(id):
 				var row: Dictionary = _management_rows[id]
-				model_rows.append("%s：%s\n%s · %s · %s" % [id,str(row.get("model","")), _management_source(row),app._tr("不限次數（記憶）","Unlimited (remembered)") if row.get("unlimited",false) else app._tr("有限","Limited"),app._tr("尚未註冊；指派 0／在途 0；無推論","Not registered; assigned 0 / in flight 0; no inference")])
+				model_rows.append("%s：%s\n%s · %s · %s" % [id,str(row.get("model","")), _management_source(row),app._tr("不限次數（記憶）","Unlimited (remembered)") if row.get("unlimited",false) else app._tr("有限","Limited"),app._tr("待確認；指派 0／在途 0；無推論","Awaiting confirmation; assigned 0 / in flight 0; no inference")])
 		_refresh_tailnet_controls()
 		_refresh_capacity_button()
 		if settings_box.visible:
@@ -1524,7 +1539,9 @@ func _process(_delta: float) -> void:
 
 func _select_catalog_model(index: int) -> void:
 	if not _catalog_allowed() or _catalog_identity!=_catalog_signature() or index<0 or index>=_catalog_picker.item_count: return
-	model.text=_catalog_picker.get_item_text(index)
+	var selected_model:=_catalog_picker.get_item_text(index)
+	if selected_model==model.text: return
+	model.text=selected_model
 	# Existing model-specific grants are cleared exactly as for manual edits.
 	_profile_draft_changed(model.text)
 	if _catalog_identity!=_catalog_signature():
@@ -1672,12 +1689,31 @@ func _setup_profile_management() -> void:
 		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		confirm_actions.add_child(button)
 	_management_confirm_box.hide()
+	_managed_edit_abort=app._button(app._tr("取消編輯","Cancel edit"),_cancel_managed_edit,"AIProfileEditCancel")
+	manager.add_child(_managed_edit_abort)
+	_managed_edit_abort.hide()
+	_managed_edit_box=app._column(manager)
+	_managed_edit_summary=app._label("",13,app.MUTED)
+	_managed_edit_summary.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_managed_edit_box.add_child(_managed_edit_summary)
+	_managed_edit_box.add_child(app._button(app._tr("確認儲存更新","Confirm update"),_confirm_managed_edit,"AIProfileEditConfirm"))
+	_managed_edit_box.hide()
+	_refresh_env_button=app._button(app._tr("重新載入 .env","Reload .env"),_preview_env_refresh,"AIProfileRefreshSources")
+	manager.add_child(_refresh_env_button)
+	_refresh_env_box=app._column(manager)
+	_refresh_env_summary=app._label("",13,app.MUTED)
+	_refresh_env_summary.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_refresh_env_box.add_child(_refresh_env_summary)
+	_refresh_env_box.add_child(app._button(app._tr("確認同步","Confirm synchronization"),_confirm_env_refresh,"AIProfileRefreshConfirm"))
+	_refresh_env_box.add_child(app._button(app._tr("取消同步","Cancel synchronization"),_cancel_env_refresh,"AIProfileRefreshCancel"))
+	_refresh_env_box.hide()
 	profile_status.reparent(manager,false)
 
 func _management_source(row: Dictionary) -> String:
 	match row.get("source","session"):
-		"env": return app._tr(".env 來源（受保護）",".env source (protected)")
-		"remembered": return app._tr("手動記住","Remembered manually")
+		"env": return app._tr(".env 管理來源",".env-managed source")
+		"stale_env": return app._tr("舊來源 · 授權已失效","Former source · authorization inactive")
+		"remembered": return app._tr("已記住（手動或舊版）","Remembered (manual or legacy)")
 		"unknown": return app._tr("記憶來源無法驗證","Remembered source unverified")
 		_: return app._tr("僅本次工作階段","Session only")
 
@@ -1685,11 +1721,13 @@ func _refresh_management(native: Dictionary, metadata: Dictionary) -> void:
 	var next: Dictionary={}
 	for id: String in native:
 		next[id]={"source":"unknown" if metadata.status=="invalid" else "session","model":str(native[id].get("model","")),"unlimited":bool(native[id].get("unlimited",false)),"registered":true}
-		if metadata.rows.has(id): next[id].source=metadata.rows[id].source
+		if metadata.rows.has(id):
+			next[id].source=metadata.rows[id].source
+			next[id].source_editable=metadata.rows[id].get("source_editable",true)
 	# A .env draft by itself is not a saved connection. Show persisted rows and
 	# current runtime profiles; merely loading .env doesn't create an alias.
 	for id: String in metadata.rows:
-		if not next.has(id) and metadata.rows[id].get("remembered",false):
+		if not next.has(id):
 			next[id]=metadata.rows[id].duplicate()
 	if next != _management_rows:
 		_management_rows=next
@@ -1711,18 +1749,23 @@ func _refresh_management(native: Dictionary, metadata: Dictionary) -> void:
 
 func _select_managed_profile(index: int) -> void:
 	_cancel_profile_removal()
+	_cancel_managed_edit()
+	_cancel_env_refresh()
 	_management_id=str(_management_select.get_item_metadata(index))
 	_refresh_management_actions(app.ai_profile_management_metadata().status)
 
 func _refresh_management_actions(memory_status: String) -> void:
 	var row: Dictionary=_management_rows.get(_management_id,{})
-	var locked: bool=row.get("source","")=="env"
+	var locked: bool=row.get("source","")=="env" and not row.get("source_editable",false)
 	var allowed: bool=_is_god() and not app.tutorial_active and not row.is_empty()
-	_management_edit.disabled=not allowed or locked
+	_management_edit.disabled=not allowed or locked or memory_status in ["invalid","env_invalid"]
 	_management_remove.disabled=not allowed or locked or memory_status in ["invalid","env_invalid"] or not app.world.has_method("ai_profile_remove_preview_json")
 	_management_hint.text=app._tr("以所選 ID 為準，與編輯表單無關。","Actions use the selected ID, independently of the edit form.")
+	if is_instance_valid(_refresh_env_button):_refresh_env_button.disabled=not _is_god() or app.tutorial_active or app._env_source_path().is_empty()
 	if locked:
-		_management_hint.text=app._tr(".env 來源受保護；請在專案 .env 修改，程式不會直接移除。",".env sources are protected. Edit the project .env; the app will not remove them.")
+		_management_hint.text=app._tr("此來源無可寫入的開發設定檔；請在原專案修改。","No writable checkout source file. Edit the original project.")
+	elif row.get("source","")=="env":
+		_management_hint.text=app._tr("編輯或移除此筆將同步修改專案 .env；先預覽並確認。","Editing/removing this source updates the project .env after confirmation.")
 	elif memory_status=="invalid":
 		_management_hint.text=app._tr("記憶設定無效，無法安全移除；請先修復設定檔。","Remembered settings are invalid; repair the preference file before removal.")
 	elif memory_status=="env_invalid":
@@ -1730,29 +1773,158 @@ func _refresh_management_actions(memory_status: String) -> void:
 
 func _edit_managed_profile() -> void:
 	if _management_edit.disabled or not _is_god() or app.tutorial_active: return
-	var row: Dictionary=_management_rows.get(_management_id,{})
-	if row.is_empty(): return
+	var row:Dictionary=_management_rows.get(_management_id,{})
+	if row.is_empty():return
 	_cancel_profile_removal()
+	_cancel_managed_edit()
+	_cancel_env_refresh()
 	_discard_model_catalog()
 	_clear_credential()
 	_reset_tailnet_draft()
 	_reset_llama_cpp_draft()
 	_reset_unlimited()
 	_env_source_picker.select(0)
-	profile_id.text=_management_id
-	model.text=str(row.get("model",""))
-	endpoint.text=""
-	requires_key.set_pressed_no_signal(true)
-	_profile_note(app._tr("已載入 ID 和模型；安全起見，請重新輸入網址及必要授權。尚未儲存。","Loaded ID and model; re-enter the URL and required authorization. Not saved."))
-	if workspace_active: _workspace_scroll.ensure_control_visible(profile_id)
-	profile_id.grab_focus()
+	var fields:Dictionary=app.managed_profile_edit_fields(_management_id)
+	_managed_edit_id=_management_id
+	profile_id.text=_managed_edit_id
+	profile_id.editable=false
+	model.text=str(fields.get("model",row.get("model","")))
+	endpoint.text=str(fields.get("endpoint",""))
+	requires_key.set_pressed_no_signal(fields.is_empty())
+	llama_cpp_compatibility.set_pressed_no_signal(bool(fields.get("llama",false)))
+	if llama_cpp_compatibility.button_pressed:_toggle_llama_cpp(true)
+	_refresh_tailnet_controls()
+	_refresh_unlimited()
+	_managed_edit_abort.show()
+	_profile_note(app._tr("已載入選定連線；變更身份後請重新確認授權，再儲存更新。","Selected connection loaded; reauthorize any changed identity, then save the update."))
+	if workspace_active: _workspace_scroll.ensure_control_visible(endpoint)
+	endpoint.grab_focus()
+
+func reload_env_sources()->void:
+	var prior:Dictionary={}
+	for source:Dictionary in _env_sources:
+		if source.profile==profile_id.text.strip_edges():prior=source
+	_env_sources=LocalAIPreset.sources(app.local_ai_preset)
+	_env_source_picker.clear()
+	_env_source_picker.add_item(app._tr("選擇 .env 來源／手動輸入","Select .env source / manual entry"))
+	for source:Dictionary in _env_sources:
+		_env_source_picker.add_item(source.profile+" · "+source.model)
+	_env_source_picker.select(0)
+	_env_source_picker.visible=_env_sources.size()>1
+	preset_hint.text=LocalAIPreset.hint(app,app.local_ai_preset)
+	preset_hint.visible=not preset_hint.text.is_empty()
+	if _managed_edit_id.is_empty() and not prior.is_empty() and prior!=app._env_source_row(prior.profile):
+		_discard_model_catalog()
+		_clear_credential()
+		_reset_tailnet_draft()
+		_reset_llama_cpp_draft()
+		profile_id.text=""
+		endpoint.text=""
+		model.text=""
+		if not _env_sources.is_empty():_load_env_source(0)
+
+func _cancel_managed_edit()->void:
+	var was_editing:=not _managed_edit_id.is_empty()
+	_managed_edit_id=""
+	_managed_edit_ticket.clear()
+	_managed_edit_payload.clear()
+	if is_instance_valid(profile_id):
+		profile_id.editable=true
+		if was_editing:
+			_discard_model_catalog()
+			_clear_credential()
+			_reset_tailnet_draft()
+			_reset_llama_cpp_draft()
+			profile_id.text=""
+			endpoint.text=""
+			model.text=""
+	if is_instance_valid(_managed_edit_abort):_managed_edit_abort.hide()
+	if is_instance_valid(_managed_edit_box):_managed_edit_box.hide()
+
+func _preview_managed_edit(row:Dictionary, require_key:bool, unlimited:bool, remember:bool)->void:
+	var ticket:Dictionary=app.preview_managed_ai_profile_removal(_managed_edit_id)
+	if ticket.has("error") or row.id!=_managed_edit_id:
+		_profile_note(app._tr("來源或連線狀態已變更，請先同步來源並重新選取。","Source or connection changed. Synchronize and select again."),"error")
+		return
+	_managed_edit_ticket=ticket
+	_managed_edit_payload={"row":row,"key":require_key,"unlimited":unlimited,"remember":remember}
+	var p:Dictionary=ticket.preview
+	_managed_edit_summary.text=app._tr("確認更新 %s → %s？ 指派 %d／在途 %d；原指派回到離線，保留其他連線。%s", "Update %s → %s? %d assigned / %d in flight; affected assignments go offline, other profiles retained. %s")%[row.id,row.model,int(p.get("assigned",0)),int(p.get("inflight",0)),app._tr("將寫回 .env。","Writes to .env.") if not ticket.memory.source.is_empty() else ""]
+	if not remember and not ticket.memory.row.is_empty():
+		_managed_edit_summary.text+="\n"+app._tr("本次工作階段儲存會移除原記憶；重啟需重新確認。","Session-only save removes prior memory; confirmation is needed after restart.")
+	_managed_edit_box.show()
+	_profile_note(app._tr("請確認左側更新摘要；尚未寫入。","Confirm the update summary on the left; nothing saved yet."),"warning")
+
+func _managed_transaction_error(error:String)->String:
+	match error:
+		"env_edit_required":return app._tr("此 ID 已有連線或舊記憶，請從管理清單選取並確認編輯。","This ID already has a profile or remembered record. Select it in management and confirm Edit.")
+		"env_changed","preview_changed":return app._tr("來源或確認預覽已變更；重新同步及預覽。","Source or confirmation preview changed; reload and review again.")
+		"source_write_failed":return app._tr(".env 寫入失敗，原連線保留。",".env write failed; previous profile retained.")
+		"memory_write_failed":return app._tr("記憶設定寫入失敗，操作未完成。","Remembered settings write failed; action not completed.")
+		"rollback_failed":return app._tr("操作失敗且自動復原未完整；請檢查 .env 與記憶設定。","Action failed and could not fully roll back; inspect .env and remembered settings.")
+		"native_failed":return app._tr("原生更新失敗，記憶已復原。","Native update failed; memory was restored.")
+		"invalid_profile":return app._tr("來源格式、網址、模型或授權不符規則。","Source identity, address, model or authorization is invalid.")
+	var tail_error:=_tailnet_error(error)
+	return tail_error if not tail_error.is_empty() else app._tr("無法完成連線更新（%s）。","Could not update connection (%s).")%error
+
+func _confirm_managed_edit()->void:
+	if not _is_god() or app.tutorial_active or _managed_edit_ticket.is_empty() or not _managed_edit_box.is_visible_in_tree():return
+	var payload:=_managed_edit_payload.duplicate(true)
+	var row:Dictionary=payload.row
+	if _draft_identity()!=[row.id,row.endpoint,row.model] or payload.key!=requires_key.button_pressed or payload.unlimited!=unlimited_local.button_pressed or row.llama!=llama_cpp_compatibility.button_pressed or row.tailnet!=tailnet_http.button_pressed:
+		_managed_edit_box.hide()
+		_managed_edit_ticket.clear()
+		_profile_note(app._tr("草稿已修改，請重新儲存與確認。","Draft changed; save and confirm again."),"warning")
+		return
+	if (row.tailnet and _draft_identity()!=_tailnet_draft_identity) or (row.llama and _draft_identity()!=_llama_cpp_draft_identity) or (payload.unlimited and _unlimited_signature()!=_unlimited_identity):
+		_managed_edit_box.hide()
+		_managed_edit_ticket.clear()
+		_profile_note(app._tr("授權已變更，請重新確認。","Authorization changed; reconfirm."),"warning")
+		return
+	var error:String=app.confirm_managed_ai_profile_edit(_managed_edit_ticket,row,payload.key,payload.unlimited,payload.remember)
+	_managed_edit_box.hide()
+	_managed_edit_ticket.clear()
+	if error.is_empty():
+		_cancel_managed_edit()
+		_profile_note(app._tr("已更新連線及對應來源；未發送推論。","Connection and source updated; no inference sent."),"success")
+	else:
+		_profile_note(_managed_transaction_error(error),"error")
+	refresh()
+	app._refresh_ai_profile_choices(app._read_ai_status())
+
+func _cancel_env_refresh()->void:
+	_refresh_env_ticket.clear()
+	if is_instance_valid(_refresh_env_box):_refresh_env_box.hide()
+
+func _preview_env_refresh()->void:
+	if not _is_god() or app.tutorial_active:return
+	_cancel_managed_edit()
+	_cancel_profile_removal()
+	var ticket:Dictionary=app.preview_env_refresh()
+	if ticket.has("error"):
+		_profile_note(app._tr(".env 無效或不可讀；已保留先前設定。",".env is invalid or unreadable; previous settings retained."),"error")
+		return
+	_refresh_env_ticket=ticket
+	_refresh_env_summary.text=app._tr("重新載入來源：%d 筆舊連線撤銷；受影響的代理回到離線，不主動連線。","Reload sources: %d stale live profiles revoked; affected agents go offline, no automatic connection.")%ticket.remove.size()
+	if ticket.snapshot.status=="missing":_refresh_env_summary.text+="\n"+app._tr(".env 目前不存在；保留舊記憶，可個別確認移除。",".env is missing; old remembered records are retained and can be removed individually.")
+	_refresh_env_box.show()
+
+func _confirm_env_refresh()->void:
+	if not _is_god() or app.tutorial_active or _refresh_env_ticket.is_empty() or not _refresh_env_box.is_visible_in_tree():return
+	var ticket:=_refresh_env_ticket.duplicate(true)
+	_cancel_env_refresh()
+	var error:String=app.confirm_env_refresh(ticket)
+	_profile_note(app._tr("來源已同步；新增來源待確認。","Sources synchronized; new sources await confirmation.") if error.is_empty() else _managed_transaction_error(error),"success" if error.is_empty() else "error")
+	refresh()
 
 func _preview_profile_removal() -> void:
 	if _management_remove.disabled or not _is_god() or app.tutorial_active or _management_id.is_empty() or not _management_ticket.is_empty(): return
+	_cancel_managed_edit()
+	_cancel_env_refresh()
 	var ticket: Dictionary=app.preview_managed_ai_profile_removal(_management_id)
 	if ticket.has("error"):
 		var note: String=app._tr("無法安全預覽移除，未做變更。","Could not safely preview removal; nothing changed.")
-		if ticket.error=="env_locked": note=app._tr(".env 來源受保護、無效或已變更；請重新啟動後再核對。",".env source is protected, invalid, or changed; restart to review sources.")
+		if ticket.error=="env_locked": note=app._tr(".env 來源不可寫入、無效或已變更；請重新同步後確認。",".env source is unavailable, invalid, or changed; synchronize and confirm again.")
 		_profile_note(note,"error")
 		return
 	_management_ticket=ticket
@@ -1763,6 +1935,7 @@ func _preview_profile_removal() -> void:
 		affected.append((app._tr("部落","Tribe") if actor.kind=="tribe" else app._tr("居民","Resident"))+" #"+str(int(actor.id)))
 	if not affected.is_empty(): summary+="\n"+", ".join(affected)
 	if not ticket.memory.row.is_empty(): summary+="\n"+app._tr("下次啟動也不會載入這筆記憶。","This remembered record will also be removed for next launch.")
+	if not ticket.memory.source.is_empty():summary+="\n"+app._tr("此筆亦會從 .env 移除。","This source will also be removed from .env.")
 	_management_impact.text=summary
 	_management_confirm_box.show()
 
@@ -1787,6 +1960,7 @@ func _confirm_profile_removal() -> void:
 				endpoint.text=""
 				model.text=""
 			_profile_note(app._tr("已移除 %s；其他連線保留。","Removed %s; other connections retained.")%ticket.id,"success")
+		"source_write_failed": _profile_note(app._tr(".env 寫入失敗，未移除連線。",".env write failed; connection was not removed."),"error")
 		"memory_write_failed": _profile_note(app._tr("記憶寫入失敗，未移除連線。","Preference write failed; connection was not removed."),"error")
 		"rollback_failed": _profile_note(app._tr("原生移除失敗，且記憶復原失敗；連線仍在，請檢查設定檔。","Native removal failed and preference restoration failed; connection remains. Check preferences."),"error")
 		"native_failed": _profile_note(app._tr("原生移除未完成；記憶已復原。","Native removal was not completed; remembered record restored."),"error")
@@ -1800,7 +1974,7 @@ func _save_profile(remember := false) -> void:
 	# saved profile whose endpoint is intentionally not exposed to the UI.
 	# Selecting Manual or deliberately editing the draft returns to existing
 	# explicit profile editing behavior (legacy single-source remains unchanged).
-	if _env_sources.size()>1 and _env_source_picker.selected>0:
+	if _managed_edit_id.is_empty() and _env_sources.size()>1 and _env_source_picker.selected>0:
 		for existing:Dictionary in app._read_ai_status().get("profiles",[]):
 			if str(existing.get("id","")).to_lower()==fields[0].to_lower():
 				_profile_note(app._tr("已有此連線 ID，請直接使用既有連線；若確定要更新，先選手動輸入，再儲存。","This connection ID already exists. Use the existing profile, or explicitly select manual entry and save to update it."),"warning")
@@ -1827,8 +2001,21 @@ func _save_profile(remember := false) -> void:
 		_reset_unlimited()
 		_profile_note(BudgetDisplay.consent(app),"warning")
 		return
+	if not _managed_edit_id.is_empty():
+		_preview_managed_edit(remembered,requires_key.button_pressed,unlimited,remember)
+		return
+	# A regular source save is an exact, current first registration;
+	# changed or existing source aliases must use the confirmed Edit flow.
+	var source:Dictionary=app._env_source_row(fields[0])
+	var source_error:String=app.env_registration_error(remembered,requires_key.button_pressed)
+	if not source_error.is_empty():
+		_profile_note(app._tr("來源已變更或與 .env 不符，請先同步並使用左側編輯。","Source changed or does not match .env. Synchronize, then use Edit."),"warning")
+		return
+	var managed_registration:bool=not source.is_empty() and not app._env_source_path().is_empty()
 	var error: String
-	if unlimited:
+	if managed_registration:
+		error=app.register_managed_source(remembered,unlimited,remember)
+	elif unlimited:
 		error = app.world.set_ai_profile_with_budget_mode(fields[0], fields[1], fields[2], requires_key.button_pressed, tailnet, llama, true)
 	elif llama:
 		error = app.world.set_ai_profile_with_options(fields[0], fields[1], fields[2],
@@ -1836,7 +2023,7 @@ func _save_profile(remember := false) -> void:
 	else:
 		error = app.world.set_ai_profile_with_transport(fields[0], fields[1], fields[2],
 			requires_key.button_pressed, tailnet)
-	var translated := _tailnet_error(error)
+	var translated := _managed_transaction_error(error) if managed_registration and not error.is_empty() else _tailnet_error(error)
 	var tone:="success" if error.is_empty() else "error"
 	if error.is_empty():
 		if tailnet:
@@ -1860,7 +2047,9 @@ func _save_profile(remember := false) -> void:
 			# Keep explicit consent for the unchanged draft. Changing identity or
 			# leaving the authorized editor still clears consent; Tailscale clears
 			# its draft above. Re-saving the same local profile must not downgrade it.
-		if remember:
+		if managed_registration:
+			translated += app._tr(" · 來源已確認並記住。"," · Source confirmed and remembered.") if remember else ""
+		elif remember:
 			var remembered_ok: bool=app.remember_ai_profile(remembered, unlimited)
 			translated += " · " + (app._tr("已記住；相符 .env 的不限次數許可會一併還原。", "Remembered for next launch; matching .env unlimited consent is restored.") if remembered_ok else app._tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
 			if not remembered_ok: tone="warning"

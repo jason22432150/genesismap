@@ -91,6 +91,7 @@ var debug_world_generation := 0
 var world: Object
 var local_ai_preset: Dictionary = {} # Non-secret source draft; injectable only by native isolated probes.
 var remembered_ai_profiles_override := "" # Isolated tests only.
+var env_source_path_override := "" # Isolated tests only; never supplied by MCP.
 var remembered_ai_load_note := ""
 var tutorial_panel: TutorialPanel
 var tutorial_active := false
@@ -2782,20 +2783,82 @@ func _remembered_ai_path() -> String:
 	if DisplayServer.get_name() == "headless" or "--script" in OS.get_cmdline_args(): return ""
 	return "user://ai-local-profiles-v1.json"
 
-# A preference is not a grant. Match the entire canonical identity, including route.
-func _env_record_match(row: Dictionary) -> Dictionary:
-	for source: Dictionary in LocalAIPreset.sources(local_ai_preset):
-		var canonical: String = world.wizard_chat_endpoint(source.base)
-		var tailnet := LocalAIPreset._valid_tailnet_draft(source.base)
-		if source.profile == row.id and canonical == row.endpoint and source.model == row.model and source.llama == row.llama and tailnet == row.tailnet:
-			return source
+# A source is a non-secret preference, never an authorization. All
+# file mutation uses a fixed checkout path or isolated headless fixture.
+func _env_source_path() -> String:
+	if DisplayServer.get_name()=="headless" or "--script" in OS.get_cmdline_args():
+		return env_source_path_override
+	if not OS.has_feature("editor"):return ""
+	return LocalAIPreset.checkout_env_path(ProjectSettings.globalize_path("res://"))
+
+func _env_source_row(id:String, preset:Dictionary={}) -> Dictionary:
+	for source:Dictionary in LocalAIPreset.sources(local_ai_preset if preset.is_empty() else preset):
+		if source.profile==id:return source
 	return {}
+
+func _env_record_match(row: Dictionary, preset:Dictionary={}) -> Dictionary:
+	var source:=_env_source_row(row.id,preset)
+	if source.is_empty():return {}
+	var canonical:String=world.wizard_chat_endpoint(source.base)
+	var tailnet:=LocalAIPreset._valid_tailnet_draft(source.base)
+	if canonical==row.endpoint and source.model==row.model and source.llama==row.llama and tailnet==row.tailnet:return source
+	return {}
+
+func _known_env_record(row:Dictionary)->bool:
+	# In v2, only an exact .env grant could ever persist unlimited.
+	return row.get("source","")=="env" or row.get("unlimited",false)
+
+func _synchronized_env_rows(rows:Array,preset:Dictionary)->Array:
+	if preset.get("status")!="loaded":return rows.duplicate(true)
+	var result:Array=[]
+	for row:Dictionary in rows:
+		var source:=_env_record_match(row,preset)
+		if _known_env_record(row) and source.is_empty():continue
+		var updated:=row.duplicate()
+		if not source.is_empty() and _known_env_record(row):
+			updated.source="env"
+			if not source.get("unlimited_requested",false):updated.erase("unlimited")
+		result.append(updated)
+	return result
+
+func _saved_ai_records()->Dictionary:
+	var path:=_remembered_ai_path()
+	return LocalAIPreset.read_remembered(path) if not path.is_empty() else {"status":"missing","profiles":[]}
+
+func _remembered_row(id:String,saved:Dictionary)->Dictionary:
+	for row:Dictionary in saved.profiles:
+		if row.id==id:return row.duplicate()
+	return {}
+
+# Every ordinary registration checks the current source file, not only the
+# startup draft. Changed managed identities must use the human Edit workflow.
+func env_registration_error(row:Dictionary, require_key:bool)->String:
+	var path:=_env_source_path()
+	if path.is_empty():return ""
+	var snapshot:=LocalAIPreset.source_snapshot(path)
+	var source:=_env_source_row(row.id)
+	var current_source:=_env_source_row(row.id,snapshot.get("preset",{"status":snapshot.status}))
+	if source.is_empty() and current_source.is_empty():return ""
+	if snapshot.status!="loaded" or source.is_empty() or current_source!=source or LocalAIPreset.source_identity(snapshot.preset)!=LocalAIPreset.source_identity(local_ai_preset):return "env_changed"
+	if require_key or _env_record_match(row).is_empty():return "env_edit_required"
+	return ""
+
+func register_managed_source(row:Dictionary,unlimited:bool,remember:bool)->String:
+	var error:=env_registration_error(row,false)
+	if not error.is_empty():return error
+	var ticket:=preview_managed_ai_profile_removal(row.id)
+	if ticket.has("error"):return "preview_changed"
+	if ticket.preview.get("ok",false):return "env_edit_required"
+	if remember and not ticket.memory.row.is_empty() and not _known_env_record(ticket.memory.row):return "env_edit_required"
+	return confirm_managed_ai_profile_edit(ticket,row,false,unlimited,remember,false)
 
 func remember_ai_profile(row: Dictionary, unlimited := false) -> bool:
 	var path := _remembered_ai_path()
-	if mode != Mode.GOD or tutorial_active or path.is_empty(): return false
+	if mode != Mode.GOD or tutorial_active or path.is_empty() or not env_registration_error(row,false).is_empty(): return false
 	var record := row.duplicate()
-	if unlimited and _env_record_match(row).get("unlimited_requested", false):
+	var source:=_env_record_match(row)
+	if not source.is_empty():record.source="env"
+	if unlimited and source.get("unlimited_requested", false):
 		# Only persist a successful native unlimited registration.
 		var confirmed := false
 		for profile: Dictionary in _read_ai_status().get("profiles", []):
@@ -2807,72 +2870,79 @@ func remember_ai_profile(row: Dictionary, unlimited := false) -> bool:
 	return LocalAIPreset.update_remembered(path, row.id, record)
 
 func has_remembered_unlimited(id: String) -> bool:
-	var path := _remembered_ai_path()
-	if path.is_empty(): return false
-	for row: Dictionary in LocalAIPreset.read_remembered(path).profiles:
-		if row.id == id and row.get("unlimited", false): return true
-	return false
+	return bool(_remembered_row(id,_saved_ai_records()).get("unlimited",false))
 
-# Every successful ordinary save must invalidate a stale or declined grant.
 func reconcile_remembered_unlimited(row: Dictionary, unlimited: bool) -> bool:
-	var path := _remembered_ai_path()
-	if path.is_empty(): return true
-	if unlimited and _env_record_match(row).get("unlimited_requested", false):
-		for previous: Dictionary in LocalAIPreset.read_remembered(path).profiles:
-			if previous.id != row.id or not previous.get("unlimited", false): continue
-			var identity := previous.duplicate()
-			identity.erase("unlimited")
-			if identity == row: return true
+	var path:=_remembered_ai_path()
+	if path.is_empty():return true
+	var saved:=_saved_ai_records()
+	if saved.status=="invalid":return false
+	var previous:=_remembered_row(row.id,saved)
+	if previous.is_empty():return true
+	if unlimited and _env_record_match(row).get("unlimited_requested",false):
+		var identity:=previous.duplicate()
+		identity.erase("unlimited")
+		identity.erase("source")
+		if identity==row:return true
 	return revoke_remembered_unlimited(row.id)
 
 func revoke_remembered_unlimited(id: String) -> bool:
 	var path := _remembered_ai_path()
 	if mode != Mode.GOD or tutorial_active: return false
 	if path.is_empty(): return true
-	var saved := LocalAIPreset.read_remembered(path)
-	if saved.status == "invalid": return false
-	for row: Dictionary in saved.profiles:
-		if row.id == id and row.get("unlimited", false):
-			var finite := row.duplicate()
-			finite.erase("unlimited")
-			return LocalAIPreset.update_remembered(path, id, finite)
-	return true
+	var saved:=_saved_ai_records()
+	if saved.status=="invalid":return false
+	var row:=_remembered_row(id,saved)
+	if not row.get("unlimited",false):return true
+	var finite:=row.duplicate()
+	finite.erase("unlimited")
+	return LocalAIPreset.conditional_remembered_replace(path,id,row,finite)
 
-# Return only metadata to the panel: never a remembered endpoint or grant.
+# Return only metadata (no endpoint/grant) to the public list. The human-only
+# edit path has a separate exact keyless form view.
 func ai_profile_management_metadata() -> Dictionary:
-	var path := _remembered_ai_path()
-	var saved := LocalAIPreset.read_remembered(path) if not path.is_empty() else {"status":"missing","profiles":[]}
-	var rows := {}
-	for source: Dictionary in LocalAIPreset.sources(local_ai_preset):
-		rows[source.profile] = {"source":"env","model":source.model,"unlimited":false}
-	for row: Dictionary in saved.profiles:
-		var locked: bool = rows.has(row.id) or row.get("unlimited",false)
-		rows[row.id] = {"source":"env" if locked else "remembered","model":row.model,"unlimited":bool(row.get("unlimited",false)),"remembered":true}
+	var saved:=_saved_ai_records()
+	var rows:Dictionary={}
+	var editable:=not _env_source_path().is_empty()
+	for source:Dictionary in LocalAIPreset.sources(local_ai_preset):
+		rows[source.profile]={"source":"env","model":source.model,"unlimited":false,"source_editable":editable}
+	for row:Dictionary in saved.profiles:
+		var source:=_env_source_row(row.id)
+		if not source.is_empty():
+			# The source model is authoritative even if a stale/unknown record
+			# with the same ID exists; never project its old grant onto a draft.
+			rows[row.id].remembered=true
+			if not _env_record_match(row).is_empty():
+				rows[row.id].unlimited=bool(row.get("unlimited",false)) and source.get("unlimited_requested",false)
+			continue
+		rows[row.id]={"source":"stale_env" if _known_env_record(row) else "remembered","model":row.model,"unlimited":false,"remembered":true,"source_editable":true}
 	return {"status":"env_invalid" if local_ai_preset.get("status")=="invalid" else saved.status,"rows":rows}
 
-func _profile_remove_memory_snapshot(id: String) -> Dictionary:
-	var path := _remembered_ai_path()
-	var saved := LocalAIPreset.read_remembered(path) if not path.is_empty() else {"status":"missing","profiles":[]}
-	var row: Dictionary = {}
-	for record: Dictionary in saved.profiles:
-		if record.id == id:
-			row = record.duplicate()
-			break
-	var locked := bool(row.get("unlimited",false))
-	# Keep startup source IDs protected even if the file is edited later.
-	for source: Dictionary in LocalAIPreset.sources(local_ai_preset):
-		if source.profile == id: locked = true
-	var source_changed: bool = local_ai_preset.get("status") == "invalid"
-	var source_identity := LocalAIPreset.source_identity(local_ai_preset)
-	if DisplayServer.get_name() != "headless" and "--script" not in OS.get_cmdline_args():
-		var current_source := LocalAIPreset.read_source()
-		source_changed = source_changed or LocalAIPreset.source_identity(current_source) != source_identity or current_source.get("status") == "invalid"
-		for source: Dictionary in LocalAIPreset.sources(current_source):
-			if source.profile == id: locked = true
-	return {"path":path,"status":saved.status,"row":row,"locked":locked,"source_changed":source_changed,"source_stamp":JSON.stringify(source_identity).sha256_text()}
+func managed_profile_edit_fields(id:String)->Dictionary:
+	if mode!=Mode.GOD or tutorial_active:return {}
+	var source:=_env_source_row(id)
+	if not source.is_empty():
+		if _env_source_path().is_empty():return {}
+		return {"id":id,"endpoint":world.wizard_chat_endpoint(source.base),"model":source.model,"llama":source.llama,"tailnet":LocalAIPreset._valid_tailnet_draft(source.base)}
+	var row:=_remembered_row(id,_saved_ai_records())
+	if row.is_empty():return {}
+	row.erase("unlimited")
+	row.erase("source")
+	return row
 
-# Preview/confirm both capture the native canonical payload and exact memory row.
-# Stored row remains internal; no endpoint is rendered/read through MCP.
+func _profile_remove_memory_snapshot(id: String) -> Dictionary:
+	var path:=_remembered_ai_path()
+	var saved:=_saved_ai_records()
+	var env_path:=_env_source_path()
+	var snapshot:=LocalAIPreset.source_snapshot(env_path)
+	var source:=_env_source_row(id)
+	var source_changed:bool=local_ai_preset.get("status")=="invalid" or snapshot.get("status")=="invalid"
+	if not env_path.is_empty():
+		var current:Dictionary=snapshot.get("preset",{"status":snapshot.status})
+		source_changed=source_changed or current.get("status")!=local_ai_preset.get("status") or LocalAIPreset.source_identity(current)!=LocalAIPreset.source_identity(local_ai_preset)
+	var locked:=not source.is_empty() and env_path.is_empty()
+	return {"path":path,"status":saved.status,"row":_remembered_row(id,saved),"locked":locked,"source_changed":source_changed,"env_path":env_path,"source":source,"snapshot":snapshot}
+
 func preview_managed_ai_profile_removal(id: String) -> Dictionary:
 	if mode != Mode.GOD or tutorial_active or id.is_empty() or id == "local" or not world.has_method("ai_profile_remove_preview_json"):
 		return {"error":"unavailable"}
@@ -2883,27 +2953,127 @@ func preview_managed_ai_profile_removal(id: String) -> Dictionary:
 	var preview: Variant = JSON.parse_string(native)
 	if not preview is Dictionary or preview.get("id") != id: return {"error":"unavailable"}
 	if not preview.get("ok",false):
-		if preview.get("error") != "profile_not_found" or memory.row.is_empty(): return {"error":"unavailable"}
+		if preview.get("error") != "profile_not_found" or (memory.row.is_empty() and memory.source.is_empty()): return {"error":"unavailable"}
 	return {"id":id,"native":native,"memory":memory,"world":world.get_instance_id(),"preview":preview}
 
-func confirm_managed_ai_profile_removal(ticket: Dictionary) -> String:
-	var id := str(ticket.get("id",""))
-	var current := preview_managed_ai_profile_removal(id)
-	if current.has("error") or current != ticket: return "preview_changed"
-	var memory: Dictionary = current.memory
-	var row: Dictionary = memory.row
-	if not row.is_empty() and not LocalAIPreset.conditional_remembered_replace(memory.path,id,row,{}):
+# File transactions precede native exact mutation. If either write or the
+# native validation fails, roll back only the exact changed records/bytes.
+func _managed_profile_files(ticket:Dictionary, record:Dictionary, source_update:Dictionary)->String:
+	var memory:Dictionary=ticket.memory
+	var source_changed:bool=not source_update.is_empty() and source_update.raw!=memory.snapshot.raw
+	if source_changed and not LocalAIPreset.conditional_source_replace(memory.env_path,memory.snapshot.raw,source_update.raw):
+		return "source_write_failed"
+	if memory.row!=record and not LocalAIPreset.conditional_remembered_replace(memory.path,ticket.id,memory.row,record):
+		if source_changed and not LocalAIPreset.conditional_source_replace(memory.env_path,source_update.raw,memory.snapshot.raw):return "rollback_failed"
 		return "memory_write_failed"
-	var error := ""
-	if current.preview.get("ok",false):
-		error = world.remove_ai_profile(id,current.native)
-	elif world.ai_profile_remove_preview_json(id) != current.native:
-		error = "preview_changed"
-	if not error.is_empty():
-		if not row.is_empty() and not LocalAIPreset.conditional_remembered_replace(memory.path,id,{},row):
-			return "rollback_failed"
-		return "native_failed"
+	return ""
+
+func _rollback_profile_files(ticket:Dictionary, record:Dictionary, source_update:Dictionary)->bool:
+	var memory:Dictionary=ticket.memory
+	var ok:=true
+	if memory.row!=record:ok=LocalAIPreset.conditional_remembered_replace(memory.path,ticket.id,record,memory.row)
+	if not source_update.is_empty() and source_update.raw!=memory.snapshot.raw:
+		ok=LocalAIPreset.conditional_source_replace(memory.env_path,source_update.raw,memory.snapshot.raw) and ok
+	return ok
+
+func _accept_source_update(update:Dictionary)->void:
+	if not update.is_empty():
+		local_ai_preset=update.preset
+		if is_instance_valid(ai_panel):ai_panel.reload_env_sources()
 	_poll_ai_status()
+
+func confirm_managed_ai_profile_removal(ticket: Dictionary) -> String:
+	var id:=str(ticket.get("id",""))
+	var current:=preview_managed_ai_profile_removal(id)
+	if current.has("error") or current!=ticket:return "preview_changed"
+	var memory:Dictionary=current.memory
+	var update:Dictionary={}
+	if not memory.source.is_empty():
+		update=LocalAIPreset.source_replacement(memory.snapshot.raw,id)
+		if update.is_empty():return "source_write_failed"
+	var error:=_managed_profile_files(current,{},update)
+	if not error.is_empty():return error
+	if not update.is_empty() and LocalAIPreset.source_snapshot(memory.env_path).get("raw")!=update.raw:
+		return "preview_changed" if _rollback_profile_files(current,{},update) else "rollback_failed"
+	if current.preview.get("ok",false):error=world.remove_ai_profile(id,current.native)
+	elif world.ai_profile_remove_preview_json(id)!=current.native:error="preview_changed"
+	if not error.is_empty():
+		return "native_failed" if _rollback_profile_files(current,{},update) else "rollback_failed"
+	_accept_source_update(update)
+	return ""
+
+func confirm_managed_ai_profile_edit(ticket:Dictionary,row:Dictionary,require_key:bool,unlimited:bool,remember:bool,update_source:=true)->String:
+	var id:=str(ticket.get("id",""))
+	var current:=preview_managed_ai_profile_removal(id)
+	if current.has("error") or current!=ticket or row.get("id")!=id:return "preview_changed"
+	var memory:Dictionary=current.memory
+	var record:Dictionary={}
+	var update:Dictionary={}
+	var is_env:bool=not memory.source.is_empty()
+	if (is_env or remember) and (require_key or not LocalAIPreset.valid_remembered(row)):return "invalid_profile"
+	if is_env and not update_source and not env_registration_error(row,require_key).is_empty():return "preview_changed"
+	if is_env and update_source:
+		var source_row:=row.duplicate()
+		if unlimited:source_row.unlimited=true
+		update=LocalAIPreset.source_replacement(memory.snapshot.raw,id,source_row)
+		if update.is_empty():return "invalid_profile"
+	if not update_source and not remember and not memory.row.is_empty():
+		# Session-only registration never discards an ambiguous/manual
+		# remembered alias. A known exact env grant can be downgraded.
+		record=memory.row.duplicate()
+		if _known_env_record(record) and not unlimited:record.erase("unlimited")
+	elif remember:
+		record=row.duplicate()
+		if is_env:
+			record.source="env"
+			if unlimited and (update_source or memory.source.get("unlimited_requested",false)):record.unlimited=true
+	var error:=_managed_profile_files(current,record,update)
+	if not error.is_empty():return error
+	if is_env and ((not update_source and LocalAIPreset.source_snapshot(memory.env_path)!=memory.snapshot) or (update_source and LocalAIPreset.source_snapshot(memory.env_path).get("raw")!=update.raw)):
+		return "preview_changed" if _rollback_profile_files(current,record,update) else "rollback_failed"
+	error=world.replace_ai_profile_exact(id,row.endpoint,row.model,require_key,row.tailnet,row.llama,unlimited,current.native)
+	if not error.is_empty():
+		return error if _rollback_profile_files(current,record,update) else "rollback_failed"
+	_accept_source_update(update)
+	return ""
+
+# Reload after a human requests it. Capture every affected native alias and
+# the exact persisted rows before presenting confirmation. No new authorization.
+func preview_env_refresh()->Dictionary:
+	if mode!=Mode.GOD or tutorial_active:return {"error":"unavailable"}
+	var path:=_env_source_path()
+	var snapshot:=LocalAIPreset.source_snapshot(path)
+	if path.is_empty() or snapshot.status=="invalid":return {"error":"env_invalid"}
+	var saved:=_saved_ai_records()
+	if saved.status=="invalid":return {"error":"memory_invalid"}
+	var next:Dictionary=snapshot.get("preset",{"status":"missing"})
+	var rows:=_synchronized_env_rows(saved.profiles,next)
+	var remove:Dictionary={}
+	for profile:Dictionary in _read_ai_status().get("profiles",[]):
+		var id:=str(profile.id)
+		var former:=_env_source_row(id)
+		var record:=_remembered_row(id,saved)
+		var affected:=former!=_env_source_row(id,next)
+		if _known_env_record(record) and _env_record_match(record,next).is_empty():affected=true
+		if affected:
+			var raw:String=world.ai_profile_remove_preview_json(id)
+			var preview:Variant=JSON.parse_string(raw)
+			if not preview is Dictionary or not preview.get("ok",false):return {"error":"unavailable"}
+			remove[id]=raw
+	return {"world":world.get_instance_id(),"snapshot":snapshot,"next":next,"saved":saved,"rows":rows,"remove":remove,"prior":local_ai_preset}
+
+func confirm_env_refresh(ticket:Dictionary)->String:
+	var current:=preview_env_refresh()
+	if current.has("error") or current!=ticket:return "preview_changed"
+	var path:=_remembered_ai_path()
+	if current.saved.profiles!=current.rows and not LocalAIPreset.conditional_remembered_rows(path,current.saved,current.rows):return "memory_write_failed"
+	# Check every exact preview before revoking any alias. Native batch is
+	# synchronous and no fallible operation follows its comparison.
+	var error:String="preview_changed" if LocalAIPreset.source_snapshot(_env_source_path())!=current.snapshot else world.remove_ai_profiles_exact(JSON.stringify(current.remove))
+	if not error.is_empty():
+		if current.saved.profiles!=current.rows and not LocalAIPreset.conditional_remembered_rows(path,{"status":"loaded","profiles":current.rows},current.saved.profiles):return "rollback_failed"
+		return "native_failed"
+	_accept_source_update({"preset":current.next})
 	return ""
 
 func _restore_remembered_ai_profiles() -> void:
@@ -2914,24 +3084,41 @@ func _restore_remembered_ai_profiles() -> void:
 	if saved.status == "invalid":
 		remembered_ai_load_note = _tr("已記住的連線檔案無效，未載入。", "Remembered profile file is invalid; not loaded.")
 		return
+	var source_path:=_env_source_path()
+	var current:=LocalAIPreset.source_snapshot(source_path)
+	# At startup both views must agree. Missing/invalid/racing source never
+	# deletes prior records; old grants remain inert and manually removable.
+	var can_sync:bool=local_ai_preset.get("status")=="loaded" and (source_path.is_empty() or (current.status=="loaded" and current.preset==local_ai_preset))
+	if can_sync:
+		var next:=_synchronized_env_rows(saved.profiles,local_ai_preset)
+		if next!=saved.profiles:
+			if not source_path.is_empty() and LocalAIPreset.source_snapshot(source_path)!=current:
+				can_sync=false
+			elif LocalAIPreset.conditional_remembered_rows(path,saved,next):
+				if not source_path.is_empty() and LocalAIPreset.source_snapshot(source_path)!=current:
+					can_sync=false
+					if not LocalAIPreset.conditional_remembered_rows(path,{"status":"loaded","profiles":next},saved.profiles):
+						remembered_ai_load_note=_tr(".env 已變更且原記憶復原失敗；來源已阻擋。",".env changed, and memory rollback failed; source blocked.")
+				saved=LocalAIPreset.read_remembered(path)
+			else:
+				can_sync=false
+				remembered_ai_load_note=_tr("無法同步記憶設定；已阻擋不相符的來源。","Could not synchronize memory; mismatched sources are blocked.")
 	var existing := {}
 	for profile in _read_ai_status().get("profiles", []):
 		existing[profile.id] = true
 	var failed := 0
 	for row: Dictionary in saved.profiles:
 		if existing.has(row.id): continue
-		# Only an exact previously confirmed source may restore unlimited.
-		var unlimited := false
-		if row.get("unlimited", false):
-			var source := _env_record_match(row)
-			if source.is_empty():
-				failed += 1
-				continue
-			unlimited = source.get("unlimited_requested", false)
+		var source:=_env_record_match(row)
+		if can_sync and not source_path.is_empty() and LocalAIPreset.source_snapshot(source_path)!=current:can_sync=false
+		if (_known_env_record(row) or not _env_source_row(row.id).is_empty()) and (source.is_empty() or not can_sync):
+			failed+=1
+			continue
+		var unlimited:bool=bool(row.get("unlimited",false)) and source.get("unlimited_requested",false)
 		var error: String = world.set_ai_profile_with_budget_mode(row.id, row.endpoint, row.model, false, row.tailnet, row.llama, unlimited)
 		if not error.is_empty(): failed += 1
 	if failed > 0:
-		remembered_ai_load_note = _tr("%d 個已記住的連線未載入；請確認模型來源及 Tailscale 路由後重新進入上帝模式。", "%d remembered connections could not load; check the source identity and Tailscale route and re-enter God mode.") % failed
+		remembered_ai_load_note = _tr("%d 個已記住的連線未載入；請確認模型來源及 Tailscale 路由。", "%d remembered connections could not load; check the source identity and Tailscale route.") % failed
 
 func _read_ai_status() -> Dictionary:
 	var raw: Variant = JSON.parse_string(world.ai_status_json())

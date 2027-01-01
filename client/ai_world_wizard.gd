@@ -699,6 +699,8 @@ func _discard_probe() -> void:
 
 func _probe_error(code: String, status := 0) -> String:
 	match code:
+		"env_edit_required": return _tr("已有此 ID 的記憶或連線；請至進階設定確認編輯。","This ID has an existing profile or memory; confirm Edit in advanced settings.")
+		"env_changed", "preview_changed": return _tr("來源已變更，請在進階設定重新同步。","Source changed; reload it in advanced settings.")
 		"unlimited_local_llama_required": return BudgetDisplay.consent(app)
 		"catalog_pending": return _tr("上一個測試尚未完成。", "Previous test still running.")
 		"invalid_profile": return _tr("位址或授權不符規則。僅允許需要 API Key 的遠端 HTTPS、本機迴圈或明確驗證的 Windows／macOS Tailscale HTTP。", "Invalid address or permissions. Use remote HTTPS with API key, loopback or explicitly verified Windows/macOS Tailnet HTTP.")
@@ -788,6 +790,12 @@ func _save(remember := false) -> void:
 		Shell.feedback_color(feedback,"error")
 		feedback.text = _tr("只能記住格式有效的本機或 Tailscale 無金鑰連線。", "Only valid keyless loopback or Tailscale connections can be remembered.")
 		return
+	var source_error:String=app.env_registration_error(remembered,requires_key.button_pressed)
+	if not source_error.is_empty():
+		Shell.feedback_color(feedback,"error")
+		feedback.text=_tr("來源已變更或與 .env 不符；請在進階設定同步及編輯。","Source changed or does not match .env; synchronize and edit in advanced settings.")
+		return
+	var managed_registration:bool=not app._env_source_path().is_empty() and not app._env_source_row(id).is_empty()
 	var existing: Array = app._read_ai_status().get("profiles", [])
 	var retry_key := _key_needed and id == _created_id and endpoint == _created_endpoint and model_name == _created_model and requires_key.button_pressed and not tailnet.button_pressed
 	if not retry_key:
@@ -806,7 +814,10 @@ func _save(remember := false) -> void:
 			Shell.feedback_color(feedback,"warning")
 			feedback.text = BudgetDisplay.consent(app)
 			return
-		var error: String = app.world.set_ai_profile_with_budget_mode(id, endpoint, model_name, requires_key.button_pressed, tailnet.button_pressed, llama.button_pressed, true) if unlimited else app.world.set_ai_profile_with_options(id, endpoint, model_name, requires_key.button_pressed, tailnet.button_pressed, llama.button_pressed)
+		var error:String
+		if managed_registration:error=app.register_managed_source(remembered,unlimited,remember)
+		elif unlimited:error=app.world.set_ai_profile_with_budget_mode(id,endpoint,model_name,requires_key.button_pressed,tailnet.button_pressed,llama.button_pressed,true)
+		else:error=app.world.set_ai_profile_with_options(id,endpoint,model_name,requires_key.button_pressed,tailnet.button_pressed,llama.button_pressed)
 		if not error.is_empty():
 			Shell.feedback_color(feedback,"error")
 			feedback.text = _probe_error(error)
@@ -841,7 +852,9 @@ func _save(remember := false) -> void:
 	if unlimited_local.button_pressed:
 		feedback.text += " · " + BudgetDisplay.unlimited_label(app)
 		# Reflect the saved session consent until the draft changes or the wizard closes.
-	if remember:
+	if managed_registration:
+		if remember:feedback.text+=" · "+_tr("來源已確認並記住。","Source confirmed and remembered.")
+	elif remember:
 		var remembered_ok: bool=app.remember_ai_profile(remembered, unlimited_local.button_pressed)
 		feedback.text += " · " + (_tr("已記住；相符 .env 的不限次數許可會一併還原。", "Remembered for next launch; matching .env unlimited consent is restored.") if remembered_ok else _tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
 		if not remembered_ok: Shell.feedback_color(feedback,"warning")

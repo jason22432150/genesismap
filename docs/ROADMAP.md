@@ -321,3 +321,11 @@
 - [x] Ledger/runtime：議題固定、資料真實、第一輪雙方討論後移除 discuss、單一釐清對、有限反提案及同意 token；候選與票據 immutable、冷卻和失效保護、無共識不假造事件。先測重複話術不可再循環、同條款反方向不可重提、真正貿易結果、缺貨拒絕、雙方獨立接受、跨世界與撤銷、舊票據/限額。
 - [x] UI：議題/條款/反提案、原生 trade 守恆結果、具體失敗理由及繁英/窄畫面；既有正式外交、居民 725 介面檢查保留。
 - [x] 合成 HTTP 完整議程與真正庫存交換，建置實際原生橋接、Rust 全套 fmt/test/clippy、Godot 原生/完整 smoke、Python/MCP；獨立審查、文件、本機 Commit；Windows/Linux CI 尚未觸發不得冒稱成功。
+
+#### P07-T51-R02 執行計畫（同 T51 修訂，不增加任務數；使用者已核准）
+
+- [x] 查核現有來源解析、v1/v2 記憶、native 移除預覽、UI／嚮導和 MCP 路徑；建立隔離的來源檔及記憶重現 fixture，先 RED（舊來源殘留、草稿隱藏、按鈕不可用）。
+- [x] 來源資料層：`client/local_ai_preset.gd` 新增來源來源標記及有效空清單行為；明確 legacy migration；選定來源的 compare-and-replace 原子編輯／刪除，保存非目標欄位與註解，新增針對 symlink／無效／競態／寫失敗／最後來源的測試。
+- [x] 連線同步層：`client/main.gd` 以有效來源清單同步記憶及受影響 native 授權，避免舊別名復活、精確身份授權／手動連線保留；編輯和移除預覽/確認、失敗復原，使用隔離記憶及 native 真實測試。
+- [x] `client/ai_panel.gd`／必要嚮導入口：顯示所有有效來源，選定與編輯 ID 固定，正確帶入非敏感欄位，啟用編輯／移除，確認後持久同步、重新載入、反映實際結果；確認 MCP 無檔案修改權。更新既有真實 UI/來源、保存／移除測試，新增對應 RED→GREEN 與零 HTTP 證據。
+- [x] 本機驗證：來源/記憶與 UI 專項、完整 Godot smoke、MCP/Python、Rust workspace 必要回歸，檢視差異、更新進度與 AI 指南，依 `[P07-T51-R02]` 繁中 Commit；Windows/Linux CI 尚未觸發，未推送或打包。

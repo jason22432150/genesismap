@@ -164,9 +164,9 @@ static func _valid_tailnet_draft(base: String) -> bool:
 	return octets[0] == "100" and int(octets[1]) >= 64 and int(octets[1]) <= 127 and _matches("^[0-9]{1,5}$", port) and str(int(port)) == port and int(port) > 0 and int(port) <= 65535
 
 static func read_file(path: String, allow_mac_tailnet: bool = false) -> Dictionary:
-	if not FileAccess.file_exists(path): return {"status": "missing"}
 	var dir := DirAccess.open(path.get_base_dir())
-	if dir == null or dir.is_link(path.get_file()): return {"status": "invalid"}
+	if dir == null or dir.is_link(path.get_file()) or dir.dir_exists(path.get_file()): return {"status": "invalid"}
+	if not FileAccess.file_exists(path): return {"status": "missing"}
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null or file.get_length() > MAX_BYTES: return {"status": "invalid"}
 	return parse(file.get_as_text(), allow_mac_tailnet)
@@ -174,16 +174,20 @@ static func read_file(path: String, allow_mac_tailnet: bool = false) -> Dictiona
 static func read_source() -> Dictionary:
 	# QA launches native scenes with --headless or --script. Never read real
 	# local values from an automated probe, even with a graphical renderer.
-	if DisplayServer.get_name() == "headless" or "--script" in OS.get_cmdline_args(): return {"status": "missing"}
+	if not OS.has_feature("editor") or DisplayServer.get_name() == "headless" or "--script" in OS.get_cmdline_args(): return {"status": "missing"}
 	return read_checkout(ProjectSettings.globalize_path("res://"))
 
-static func read_checkout(path: String) -> Dictionary:
-	# Source checkout only, never current working directory or packaged game.
+static func checkout_env_path(path: String) -> String:
+	# Never derive from CWD, never use a packaged executable.
 	var resource_root := path.trim_suffix("/").trim_suffix("\\").simplify_path()
-	if resource_root.get_file() != "client": return {"status": "missing"}
+	if resource_root.get_file() != "client": return ""
 	var repo := resource_root.get_base_dir()
-	if not DirAccess.dir_exists_absolute(repo.path_join(".git")) or not FileAccess.file_exists(repo.path_join("Cargo.toml")): return {"status": "missing"}
-	return read_file(repo.path_join(".env"), OS.get_name() == "macOS")
+	if not DirAccess.dir_exists_absolute(repo.path_join(".git")) or not FileAccess.file_exists(repo.path_join("Cargo.toml")): return ""
+	return repo.path_join(".env")
+
+static func read_checkout(path: String) -> Dictionary:
+	var env_path:=checkout_env_path(path)
+	return {"status":"missing"} if env_path.is_empty() else read_file(env_path, OS.get_name()=="macOS")
 
 static func hint(app: Control, preset: Dictionary) -> String:
 	match preset.get("status", "missing"):
@@ -203,9 +207,10 @@ const REMEMBERED_MAX_BYTES := 16384
 const REMEMBERED_MAX_PROFILES := 8
 const REMEMBERED_FIELDS := ["id", "endpoint", "model", "tailnet", "llama"]
 
-static func valid_remembered(row: Variant, allow_unlimited := false) -> bool:
+static func valid_remembered(row: Variant, allow_unlimited := false, allow_source := false) -> bool:
 	if not row is Dictionary: return false
-	if row.size() != REMEMBERED_FIELDS.size() + (1 if row.has("unlimited") else 0): return false
+	if row.size() != REMEMBERED_FIELDS.size() + (1 if row.has("unlimited") else 0) + (1 if row.has("source") else 0): return false
+	if row.has("source") and (not allow_source or row.source != "env"): return false
 	if row.has("unlimited") and (not allow_unlimited or not row.unlimited is bool or not row.unlimited or not row.get("llama", false)): return false
 	for field in REMEMBERED_FIELDS:
 		if not row.has(field): return false
@@ -230,11 +235,11 @@ static func read_remembered(path: String) -> Dictionary:
 	file.close()
 	if error != OK: return invalid
 	var value: Variant = parser.data
-	if not value is Dictionary or value.size() != 2 or (value.get("version") != 1 and value.get("version") != 2) or not value.get("profiles") is Array: return invalid
+	if not value is Dictionary or value.size() != 2 or (value.get("version") != 1 and value.get("version") != 2 and value.get("version") != 3) or not value.get("profiles") is Array: return invalid
 	if value.profiles.size() > REMEMBERED_MAX_PROFILES: return invalid
 	var ids := {}
 	for row: Variant in value.profiles:
-		if not valid_remembered(row, value.version == 2) or ids.has(row.id): return invalid
+		if not valid_remembered(row, value.version >= 2, value.version == 3) or ids.has(row.id): return invalid
 		ids[row.id] = true
 	return {"status":"loaded","profiles":value.profiles}
 
@@ -244,7 +249,7 @@ static func update_remembered(path: String, id: String, row: Dictionary = {}) ->
 	var profiles: Array = state.profiles.filter(func(value): return value.id != id)
 	if row.is_empty() and profiles.size() == state.profiles.size(): return false
 	if not row.is_empty():
-		if not valid_remembered(row, true) or row.id != id or profiles.size() >= REMEMBERED_MAX_PROFILES: return false
+		if not valid_remembered(row, true, true) or row.id != id or profiles.size() >= REMEMBERED_MAX_PROFILES: return false
 		profiles.append(row)
 	return _write_remembered(path, state, profiles)
 
@@ -264,7 +269,7 @@ static func conditional_remembered_replace(path: String, id: String, expected: D
 	if replacement.is_empty():
 		profiles.remove_at(index)
 	else:
-		if not valid_remembered(replacement, true) or replacement.id != id: return false
+		if not valid_remembered(replacement, true, true) or replacement.id != id: return false
 		if index >= 0: profiles[index] = replacement
 		else:
 			if profiles.size() >= REMEMBERED_MAX_PROFILES: return false
@@ -274,16 +279,112 @@ static func conditional_remembered_replace(path: String, id: String, expected: D
 static func _write_remembered(path: String, state: Dictionary, profiles: Array) -> bool:
 	var dir := DirAccess.open(path.get_base_dir())
 	if dir == null or dir.is_link(path.get_file()): return false
+	var permissions:=FileAccess.get_unix_permissions(path) if OS.get_name()!="Windows" and FileAccess.file_exists(path) else FileAccess.UNIX_READ_OWNER|FileAccess.UNIX_WRITE_OWNER
 	var temp := path + ".%s-%s.tmp" % [OS.get_process_id(), Time.get_ticks_usec()]
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null: return false
-	file.store_string(JSON.stringify({"version":2 if profiles.any(func(item): return item.has("unlimited")) else 1,"profiles":profiles}))
+	file.store_string(JSON.stringify({"version":3 if profiles.any(func(item): return item.has("source")) else (2 if profiles.any(func(item): return item.has("unlimited")) else 1),"profiles":profiles}))
 	file.flush()
 	var success := file.get_error() == OK
 	file.close()
+	if OS.get_name()!="Windows":success=success and FileAccess.set_unix_permissions(temp,permissions)==OK
 	if success and not dir.is_link(path.get_file()) and read_remembered(path) == state:
 		success = DirAccess.rename_absolute(ProjectSettings.globalize_path(temp), ProjectSettings.globalize_path(path)) == OK
 	else:
 		success = false
 	if not success: DirAccess.remove_absolute(ProjectSettings.globalize_path(temp))
 	return success
+
+# Explicit local source maintenance. All callers use a fixed checkout path or
+# isolated test fixture. Exact raw compares preserve non-target bytes and reject
+# stale/invalid files. An empty whitelist is a valid authoritative source set.
+static func source_snapshot(path: String) -> Dictionary:
+	if path.is_empty(): return {"status":"missing"}
+	var dir:=DirAccess.open(path.get_base_dir())
+	if dir==null or dir.is_link(path.get_file()) or dir.dir_exists(path.get_file()):return {"status":"invalid"}
+	if not FileAccess.file_exists(path):return {"status":"missing"}
+	var f:=FileAccess.open(path,FileAccess.READ)
+	if f==null or f.get_length()>MAX_BYTES:return {"status":"invalid"}
+	var data:=f.get_buffer(MAX_BYTES+1)
+	f.close()
+	var raw:=data.get_string_from_utf8()
+	if data.size()>MAX_BYTES or raw.to_utf8_buffer()!=data:return {"status":"invalid"}
+	var preset:=parse(raw,OS.get_name()=="macOS")
+	return {"status":"loaded","raw":raw,"preset":preset} if preset.status=="loaded" else {"status":"invalid"}
+
+static func source_replacement(raw: String, id: String, row: Dictionary = {}) -> Dictionary:
+	var parsed := parse(raw, OS.get_name()=="macOS")
+	if parsed.status!="loaded":return {}
+	var suffix := ""
+	var found := false
+	var fields:=KEYS + [UNLIMITED_KEY]
+	for line in raw.split("\n"):
+		var t:=line.strip_edges()
+		if t.begins_with("#"):continue
+		var parts:=t.split("=",true,1)
+		if parts.size()!=2:continue
+		var key:=parts[0].strip_edges()
+		if (key==KEYS[0] or key.begins_with(KEYS[0]+"_")) and parts[1].strip_edges()==id:
+			suffix=key.trim_prefix(KEYS[0])
+			found=true
+			break
+	if not found:return {}
+	if not row.is_empty() and (row.get("id")!=id or not valid_remembered(row,true,true)):return {}
+	var replacements:Dictionary={}
+	if not row.is_empty():
+		replacements={KEYS[0]:id,KEYS[1]:row.endpoint,KEYS[2]:row.model,KEYS[3]:str(row.llama),UNLIMITED_KEY:str(row.get("unlimited",false))}
+	var lines:=raw.split("\n")
+	var out:=PackedStringArray()
+	var optional_exists:=false
+	for original in lines:
+		if original.strip_edges().split("=",true,1)[0].strip_edges()==UNLIMITED_KEY+suffix:optional_exists=true
+	for line in lines:
+		var t:=line.strip_edges()
+		var parts:=t.split("=",true,1)
+		var key:=parts[0].strip_edges() if parts.size()==2 and not t.begins_with("#") else ""
+		var target:=""
+		for field:String in fields:
+			if key==field+suffix:target=field;break
+		if target.is_empty():
+			out.append(line)
+		elif not row.is_empty():
+			out.append(key+"="+str(replacements[target])+("\r" if line.ends_with("\r") else ""))
+			if target==KEYS[3] and not optional_exists and row.get("unlimited",false):
+				out.append(UNLIMITED_KEY+suffix+"=true"+("\r" if line.ends_with("\r") else ""))
+	var next_raw:="\n".join(out)
+	var next:=parse(next_raw, OS.get_name()=="macOS")
+	if next.status=="invalid" and row.is_empty():
+		# Last source with no globals: explicit empty marker, same default.
+		# A transient bare/zero-byte file is never authoritative.
+		next_raw += ("" if next_raw.ends_with("\n") or next_raw.is_empty() else "\n")+"GENESIS_AI_DIALOGUE_MODE=true\n"
+		next=parse(next_raw,OS.get_name()=="macOS")
+	return {"raw":next_raw,"preset":next} if next.status=="loaded" else {}
+
+static func conditional_source_replace(path: String, expected: String, replacement: String) -> bool:
+	var current:=source_snapshot(path)
+	if current.status!="loaded" or current.raw!=expected or parse(replacement,OS.get_name()=="macOS").status!="loaded":return false
+	var dir:=DirAccess.open(path.get_base_dir())
+	if dir==null or dir.is_link(path.get_file()):return false
+	var permissions:=FileAccess.get_unix_permissions(path) if OS.get_name()!="Windows" else 0
+	var temp:=path+".%s-%s.tmp"%[OS.get_process_id(),Time.get_ticks_usec()]
+	var file:=FileAccess.open(temp,FileAccess.WRITE)
+	if file==null:return false
+	file.store_string(replacement)
+	file.flush()
+	var ok:=file.get_error()==OK
+	file.close()
+	if OS.get_name()!="Windows":
+		ok=ok and FileAccess.set_unix_permissions(temp,permissions)==OK
+	if ok and source_snapshot(path)==current:
+		ok=DirAccess.rename_absolute(ProjectSettings.globalize_path(temp),ProjectSettings.globalize_path(path))==OK
+	else:ok=false
+	if not ok:DirAccess.remove_absolute(ProjectSettings.globalize_path(temp))
+	return ok
+
+static func conditional_remembered_rows(path:String, expected:Dictionary, replacement:Array)->bool:
+	if read_remembered(path)!=expected or expected.status=="invalid" or replacement.size()>REMEMBERED_MAX_PROFILES:return false
+	var ids:Dictionary={}
+	for row in replacement:
+		if not valid_remembered(row,true,true) or ids.has(row.id):return false
+		ids[row.id]=true
+	return _write_remembered(path,expected,replacement)

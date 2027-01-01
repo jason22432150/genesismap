@@ -1616,6 +1616,51 @@ impl GenesisWorld {
     }
 
     #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn replace_ai_profile_exact(
+        &mut self,
+        id: GString,
+        endpoint: GString,
+        model: GString,
+        require_key: bool,
+        allow_tailscale_http: bool,
+        llama_cpp_compatibility: bool,
+        unlimited: bool,
+        expected: GString,
+    ) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        ai_runtime::message(self.ai.replace_profile_exact(
+            &mut self.sim,
+            &id.to_string(),
+            &endpoint.to_string(),
+            &model.to_string(),
+            require_key,
+            allow_tailscale_http,
+            llama_cpp_compatibility,
+            unlimited,
+            &expected.to_string(),
+        ))
+    }
+
+    #[func]
+    fn remove_ai_profiles_exact(&mut self, expected: GString) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        if expected.to_string().len() > 262_144 {
+            return GString::from("invalid_profile_batch");
+        }
+        let Ok(previews) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(
+            &expected.to_string(),
+        ) else {
+            return GString::from("invalid_profile_batch");
+        };
+        ai_runtime::message(self.ai.remove_profiles_exact(&mut self.sim, previews))
+    }
+
+    #[func]
     fn remove_ai_profile(&mut self, id: GString, expected_preview: GString) -> GString {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
             return GString::from("unauthorized");
