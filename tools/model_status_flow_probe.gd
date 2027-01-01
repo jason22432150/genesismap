@@ -66,7 +66,7 @@ func _run():
 		check(rows.contains("11551 ms"),"actual response latency missing")
 		var cap=app.find_child("AICapacityProbe",true,false)
 		check(cap!=null and app.debug_mcp.reg.types.get("AICapacityProbe")=="human_only" and not app.debug_mcp.reg.run("invoke",{"id":"AICapacityProbe"}).ok,"capacity control missing or not human-only")
-		for manual_id in ["AIMeetingPeer","AIMeetingStart"]:
+		for manual_id in ["AIMeetingPeer","AIMeetingStart","AIMeetingLimit"]:
 			check(app.find_child(manual_id,true,false)!=null and app.debug_mcp.reg.types.get(manual_id)=="human_only" and not app.debug_mcp.reg.run("invoke",{"id":manual_id}).ok,"meeting control missing or not human-only "+manual_id)
 
 		panel.refresh({"profiles":[],"agents":[],"reports":[]})

@@ -249,6 +249,7 @@ var _pacing_interval := BASE_SECONDS
 # Local nonsecret preference; not part of the saved simulation or model authorization.
 var _ai_performance_preset := 1
 var _ai_thinking_global: Dictionary=AIThinkingPreferences.defaults()
+var _ai_meeting_limit := 24
 var _effective_ticks_per_callback := 1
 var _performance_pref_saved := true
 var follow_id := 0
@@ -312,6 +313,7 @@ func _ready() -> void:
 	_reset_pacing()
 	world.set_ai_performance_preset(_ai_performance_preset)
 	_restore_ai_thinking_global()
+	if world.has_method("set_ai_meeting_limit"):world.set_ai_meeting_limit(_ai_meeting_limit)
 	# Startup God mode enters the same finite, remembered-profile path as an explicit choice.
 	_restore_remembered_ai_profiles()
 	_hud_text_settle = Timer.new()
@@ -813,12 +815,15 @@ func _read_hud_preferences() -> void:
 	hud_font_size = HUD_DEFAULT_FONT_SIZE
 	_ai_performance_preset=1
 	_ai_thinking_global=AIThinkingPreferences.defaults()
+	_ai_meeting_limit=24
 	_preferred_speed_index=SimulationPacing.AUTO
 	var config := ConfigFile.new()
 	if config.load(_hud_path()) == OK:
 		_preferred_speed_index=SimulationPacing.index_for(config.get_value("pacing","speed","auto"))
 		var thinking_pref:=AIThinkingPreferences.normalize(config.get_value("thinking","global",{}))
 		if not thinking_pref.is_empty():_ai_thinking_global=thinking_pref
+		var meeting_limit:Variant=config.get_value("meetings","max_dispatches",24)
+		if typeof(meeting_limit)==TYPE_INT and meeting_limit in [12,24,36,48]:_ai_meeting_limit=int(meeting_limit)
 		var perf:Variant=config.get_value("performance","ai_preset",1)
 		if typeof(perf)==TYPE_INT and perf in [0,1,2]: _ai_performance_preset=int(perf)
 		var large: Variant = config.get_value("interface", "large_text", false)
@@ -848,6 +853,7 @@ func _save_hud_preferences() -> void:
 	config.set_value("interface","font_size",hud_font_size)
 	config.set_value("performance","ai_preset",_ai_performance_preset)
 	config.set_value("thinking","global",_ai_thinking_global)
+	config.set_value("meetings","max_dispatches",_ai_meeting_limit)
 	config.set_value("pacing","speed",SimulationPacing.IDS[_preferred_speed_index])
 	if is_instance_valid(observation_layout):
 		observation_layout.store(config)
@@ -1172,6 +1178,24 @@ func apply_ai_thinking_global(value:Dictionary) -> String:
 	_ai_thinking_global=clean
 	_save_hud_preferences()
 	return "" if _hud_preferences_saved else "preference_write_failed"
+
+# This is a local preference for future manual and automatic meetings.
+# Native active/queued meetings retain their already captured bounds.
+func apply_ai_meeting_limit(limit:int) -> String:
+	if mode!=Mode.GOD or tutorial_active or not debug_mcp.pending.is_empty() or ai_world_wizard.visible or not world.has_method("set_ai_meeting_limit") or not world.has_method("ai_meeting_limit"):return "unauthorized"
+	if not limit in [12,24,36,48]:return "invalid_meeting_limit"
+	var previous:int=world.ai_meeting_limit()
+	var previous_preference:int=_ai_meeting_limit
+	if limit==previous and limit==previous_preference:return ""
+	var error:String=world.set_ai_meeting_limit(limit)
+	if not error.is_empty():return error
+	_ai_meeting_limit=limit
+	_save_hud_preferences()
+	if not _hud_preferences_saved:
+		_ai_meeting_limit=previous_preference
+		world.set_ai_meeting_limit(previous)
+		return "preference_write_failed"
+	return ""
 
 func _recommended_ai_period_ticks() -> int:
 	return [120,60,30][_ai_performance_preset]

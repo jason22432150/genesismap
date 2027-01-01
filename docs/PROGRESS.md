@@ -580,3 +580,9 @@ cat >> docs/TESTING.md <<'EOF'
 - 根因確認：裸 wait 同時存在於觀察候選、provider grammar 與 prompt，且解析缺意圖時預設 Defer。已移除會議裸 wait、去除一般 directed_targets，收緊精確候選和說明。真實公開前文、具體需求與自然繁中發言提示；延期需表達障礙。固定同一會議版本、同一應答方最多補問一次，最多 12 次派發及原 180 秒期限；provider envelope/截斷/預算拒絕、無回覆、逾時不補問；結算權限不變。
 - RED→GREEN Provider 4 個原失敗、46/0/1 既有 ignored；Bridge 16/16，實際合成 HTTP 空白 wait→同方新票據→雙方確認，6 次派發、5 真實有效發言、1 原生 pact 事件、physical peak 1，模擬持續前進。UI 389/389，新增原因不誤列延期。完整 Rust workspace 388 pass/0 fail/7 既有 ignored、fmt、Clippy all-targets -D warnings；Python 5/5，MCP E2E registered=344/exit0；build 與 client native dylib SHA256 同為 3232993311e48fbf1ccb6a3acb224848f9810677533b3bf97208a25a71a4f1f5。獨立審查 GO（provider/UI、核心/提示詞，分類末項已補 389/389 GREEN）。
 - 此修訂直接在本機原專案完成，未推送/打包/真實模型請求。完整標準 Godot smoke 因 Mac 正在執行其他高負載遊戲，與前 T48-R03/T53-R02 共同補驗；Windows/Linux CI 尚未觸發，真實模型和正式任務驗收待驗證，不計作完整任務完成。
+
+### P07-T50-R03 — 真人式會議議程與可調式上限（2027-01-01）
+
+- 使用者核准真人式議程及 12/24/36/48 次（預設24、3/6/9/12 分鐘）。必須邀請及接受，雙方各有非空、非重複 Discuss 才可提案；相同協議不能覆蓋有效 offer，澄清保留 token、雙方精確同意才原生結算；重複或無共識明確顯示結果。模型 prompt 傳送當前事實、先前公開言語、剩餘派發和實際剩餘期限，避免改寫同句輪詢；不強制同意。原生及排隊在請求時固定 cap，未來手動/自動會議採用人員選項，原推論 timeout/額度/容量/權限不變；無效舊偏好有效值回退24，不在啟動時擅自覆寫，明確保存沿用本機 HUD 偏好。
+- RED→GREEN Provider 3 個原失敗，48/0/1；Bridge ledger 18/18、meeting subset 22/22、實際 loopback HTTP 10 dispatches/9 valid turns（裸 wait 有限補問、雙方發言、同 token 正式提案/詢問/釐清/接受/確認、恰一原生 pact，physical peak1、Tick 持續）與 queued cap fixture 1/1。真實 24/48 次 ledger 上限；所有四個單調期限。Godot 介面 510/510，48 回應尾端、當前議程與實際結盟/和平 native event、缺失／錯 pair 不編造，18 組繁英字級寬度；設定隔離 write/read/invalid 三程序、原寫入失敗回復、重開持久與 human-only。
+- Rust workspace 396/0/7 既有 ignored、fmt、Clippy all-targets -D warnings、Python 5/5（文件清單跟進後通過）、MCP E2E 345/exit0；build 與 client dylib SHA256 3976b27266106d2b5aa5cb9162d5cb5fe7e4e0fa56ee92fc73ba954a42661eef。獨立審查 GO。無真實模型、未推送/打包；Mac 有使用者其他遊戲及高負載，完整 smoke 與 T48/T50-R02/T53 一併補驗。遠端 CI 尚未觸發，不計完整任務驗收。

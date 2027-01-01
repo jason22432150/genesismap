@@ -332,6 +332,10 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "profile_remove_storage_probe.gd")], "PROFILE_REMOVE_STORAGE failures=0")
         exercise_remembered(engine, CLIENT, tmp)
         exercise_thinking_settings(engine, CLIENT, tmp)
+        meeting_prefs = str(tmp / "meeting-limit.cfg")
+        for phase in ("write", "read", "invalid"):
+            assert_process(["--headless", "--script", str(ROOT / "tools" / "meeting_limit_probe.gd"), "--", phase, meeting_prefs],
+                           "GENESIS_MEETING_LIMIT_" + phase.upper() + "_OK")
         exercise_env_unlimited(engine, CLIENT, tmp)
         exercise_transcript(engine, CLIENT, tmp)
         run_resident_ai_activity_probe(engine, CLIENT)

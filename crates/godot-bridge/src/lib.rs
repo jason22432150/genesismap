@@ -1334,6 +1334,19 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn ai_meeting_limit(&self) -> i64 {
+        self.ai.meeting_limit()
+    }
+
+    #[func]
+    fn set_ai_meeting_limit(&mut self, limit: i64) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        ai_runtime::message(self.ai.set_meeting_limit(limit))
+    }
+
+    #[func]
     fn start_ai_meeting(&mut self, initiator: i64, peer: i64) -> GString {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
             return GString::from("unauthorized");

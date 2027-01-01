@@ -163,3 +163,7 @@ python3 tools/run_client.py --fetch-engine --smoke
 ### P07-T50-R02｜外交會議延期回歸（2027-01-01）
 
 Provider schema RED 4，GREEN 46/0/1；Bridge meeting 16/16，loopback 模型協議測試 6 次請求、五輪有效發言及一次精確原生 pact、物理峰值 1；雙語 Godot dialogue UI RED 30+8、最終 389/0。Rust workspace 388/0/7 既有 ignored、fmt、Clippy 嚴格、Python 5/5、MCP 344/exit 0。實際日誌 `target/t50r02-final/{rust,clippy,build,python,mcp}.log`、`target/t50r02-envelope-green/ui.log`。完整標準 smoke 及 Windows/Linux CI 待驗證，不當作已通過；無真實模型。
+
+### P07-T50-R03｜會議議程與可調式上限（2027-01-01）
+
+Provider 48/0/1、Bridge meeting 22/22（ledger18/18）及合成 HTTP 10/9/1、queue cap 1/1。Godot UI 510/510、設定 write/read/invalid 三程序 exit0。完整 Rust workspace 396/0/7（既有 ignore）、fmt、Clippy、Python5/5、MCP345。保留 `target/t50r03-final/{rust,clippy,build,python-final,mcp}.log`、`target/t50r03-ui-final/ui.log`、`target/t50r03-limit-final/{write,read,invalid}.log`；完整標準 smoke/Windows/Linux CI 及真實模型品質尚未驗證。

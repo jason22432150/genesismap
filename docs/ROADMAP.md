@@ -273,3 +273,12 @@
 2. Bridge：`ai_meeting.rs`、`ai_runtime.rs` 會議票據、錯誤分類、有限重問、prompt 與合法行動；先單元 RED，再驗證補問後正常結算、二次失敗及撤權／期限。
 3. UI：`client/ai_dialogue_panel.gd` 及既有 smoke fixture，先測試標籤及原因，再實作繁中/英狀態、保留篩選與唯讀邊界。
 4. 整合：核對方案、獨立 code review、Rust workspace fmt/test/clippy、Godot/MCP 回歸，以合成服務驗證無真實模型請求；記錄實際結果後 `[P07-T50-R02]` 本機 Commit；未推送、未打包。
+
+#### P07-T50-R03 執行計畫（同 T50 修訂，不增加任務總數）
+
+使用 Superpowers 測試先行，實際本機原專案，無 worktree。依已核准 DESIGN 真人式議程與 12/24/36/48 選擇。
+1. Provider：精確 closed schema 與 Discuss 必需 public speech，其他意圖保持選填，回歸所有 provider scope。
+2. Bridge：階段與角色候選、雙方討論、同提案 token/釐清、重複討論有界；每場凍結 cap、排隊 cap、單次 timeout/物理 lease 及原生同意防護；單元及合成 HTTP RED→GREEN。
+3. 選擇與保存：native wrapper、既有本機偏好與 human-only UI，無效值、重啟、既有活動保持原 cap，MCP 保護。
+4. 監控：議程狀態、最多 48 回應的完整可捲動記錄、可見終止原因/原生結果、繁中/英；不擴權、無請求。
+5. 統一 diff 審查及 Rust/Godot/MCP/Python/完整整合可行性驗證，更新既有 docs，`[P07-T50-R03]` 本機 Commit，不推送或打包。

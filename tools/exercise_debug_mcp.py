@@ -103,7 +103,7 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 button("WorkspaceToolsToggle")
                 assert action("get",id="AITranscriptToggle")["visible"]
                 assert action("get",id="ControlWindowToggle")["visible"]
-                for ident in ("AIWorkspaceThinking", "AIThinkingOpen", "AIThinkingMode", "AIThinkingPreset", "AIThinkingTokens", "AIThinkingTimeout", "AIThinkingTemperature", "AIThinkingHistory", "AIThinkingEnabled", "AIThinkingReasoningBudget", "AIThinkingApply", "AIThinkingReset", "AIThinkingProfile", "AIThinkingProfileMode", "AIThinkingProfileApply", "AIThinkingActor", "AIThinkingActorMode", "AIThinkingActorApply", "AIThinkingProbe", "AIThinkingProbeConfirm", "AIThinkingProbeCancel", "AICapacityProbe", "AIMeetingPeer", "AIMeetingStart", "AIProfileSelection", "AIProfileEdit", "AIProfileForget", "AIProfileRemoveConfirm", "AIProfileRemoveCancel", "AIEnvSource", "WizardEnvSource", "AIDialogueMode", "AIPerformancePreset", "AIModelProbe", "AIModelCatalog", "ContinueLastWorld", "RestoreLatestSave", "EventLocationReturn", "ChronicleLatestModelLocate", "ValleyJournalLocate0", "ChronicleEventLocate0", "ChronicleWildlifeLocate0", "ChronicleMemoryLocate0", "ChronicleBattleLocate0"):
+                for ident in ("AIWorkspaceThinking", "AIThinkingOpen", "AIThinkingMode", "AIThinkingPreset", "AIThinkingTokens", "AIThinkingTimeout", "AIThinkingTemperature", "AIThinkingHistory", "AIThinkingEnabled", "AIThinkingReasoningBudget", "AIThinkingApply", "AIThinkingReset", "AIThinkingProfile", "AIThinkingProfileMode", "AIThinkingProfileApply", "AIThinkingActor", "AIThinkingActorMode", "AIThinkingActorApply", "AIThinkingProbe", "AIThinkingProbeConfirm", "AIThinkingProbeCancel", "AICapacityProbe", "AIMeetingPeer", "AIMeetingStart", "AIMeetingLimit", "AIProfileSelection", "AIProfileEdit", "AIProfileForget", "AIProfileRemoveConfirm", "AIProfileRemoveCancel", "AIEnvSource", "WizardEnvSource", "AIDialogueMode", "AIPerformancePreset", "AIModelProbe", "AIModelCatalog", "ContinueLastWorld", "RestoreLatestSave", "EventLocationReturn", "ChronicleLatestModelLocate", "ValleyJournalLocate0", "ChronicleEventLocate0", "ChronicleWildlifeLocate0", "ChronicleMemoryLocate0", "ChronicleBattleLocate0"):
                     assert next(x for x in rows if x["id"]==ident)["type"]=="human_only"
                     action("get",False,id=ident);action("invoke",False,id=ident)
                 action("set",False,id="AIPerformancePreset",value=2)
@@ -112,6 +112,7 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 action("set",False,id="AIThinkingProfileMode",value=4)
                 action("set",False,id="AIDialogueMode",value=True)
                 action("set",False,id="AIMeetingPeer",value=1)
+                action("set",False,id="AIMeetingLimit",value=48)
                 action("set",False,id="AIProfileSelection",value=1)
                 action("set",False,id="AIEnvSource",value=2)
                 action("set",False,id="WizardEnvSource",value=2)

@@ -106,6 +106,7 @@ var _capacity_alias := ""
 var _capacity_saved: Array[String] = []
 var _meeting_controls: VBoxContainer
 var _meeting_peer: OptionButton
+var _meeting_limit: OptionButton
 var _meeting_start: Button
 var _meeting_feedback: Label
 var _meeting_ready: Array[int] = []
@@ -349,6 +350,14 @@ func setup(owner_app: Control) -> void:
 	var meeting_hint:Label=app._label(app._tr("先啟用角色對話，為兩個部落各自配置模型，再選擇對方部落。只發起會議，不代表同意任何提案。","Enable dialogue and assign models to both tribes, then select the other tribe. Starting a meeting does not mean accepting any proposal."),12,app.MUTED)
 	meeting_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	_meeting_controls.add_child(meeting_hint)
+	_meeting_controls.add_child(app._label(app._tr("每場會議最多模型派發","Maximum model dispatches per meeting"),14,app.MUTED))
+	_meeting_limit=app._options(_meeting_controls,[],"AIMeetingLimit")
+	for limit:int in [12,24,36,48]:
+		_meeting_limit.add_item(app._tr("%d 次／%d 分鐘","%d dispatches / %d min")%[limit,limit/4],limit)
+	_meeting_limit.item_selected.connect(_change_meeting_limit)
+	var limit_hint:Label=app._label(app._tr("預設 24 次／6 分鐘。僅影響之後手動或自動發起的會議；既有額度與每次推論期限不變。","Default: 24 dispatches / 6 min. Applies only to future manual or automatic meetings; existing budgets and per-inference deadlines remain unchanged."),12,app.MUTED)
+	limit_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_meeting_controls.add_child(limit_hint)
 	_meeting_peer=app._options(_meeting_controls,[],"AIMeetingPeer")
 	_meeting_peer.fit_to_longest_item=false
 	_meeting_peer.item_selected.connect(func(_i:int): _refresh_meeting_start())
@@ -1081,6 +1090,7 @@ func _show_config(show_settings: bool) -> void:
 			_load_env_source(0)
 	_env_source_picker.disabled=not configured or app.tutorial_active
 	_refresh_capacity_button()
+	_sync_meeting_limit()
 	_refresh_meeting_start()
 
 # Explicit source selection changes only the current draft. The native
@@ -1262,9 +1272,38 @@ func _meeting_allowed() -> bool:
 		and (not is_instance_valid(app.ai_world_wizard) or not app.ai_world_wizard.visible)
 		and (not is_instance_valid(app.debug_mcp) or app.debug_mcp.pending.is_empty()))
 
+func _meeting_limit_allowed() -> bool:
+	return (is_instance_valid(app) and _is_god() and not app.tutorial_active and config_toggle.button_pressed
+		and is_instance_valid(_meeting_controls) and _meeting_controls.is_visible_in_tree()
+		and is_instance_valid(app.world) and app.world.has_method("set_ai_meeting_limit")
+		and (not is_instance_valid(app.ai_world_wizard) or not app.ai_world_wizard.visible)
+		and (not is_instance_valid(app.debug_mcp) or app.debug_mcp.pending.is_empty()))
+
+func _sync_meeting_limit() -> void:
+	if not is_instance_valid(_meeting_limit):return
+	var current:int=app.world.ai_meeting_limit() if is_instance_valid(app.world) and app.world.has_method("ai_meeting_limit") else 24
+	var index:=_meeting_limit.get_item_index(current)
+	_meeting_limit.select(index if index>=0 else 1)
+	_meeting_limit.disabled=not _meeting_limit_allowed()
+
+func _change_meeting_limit(index:int) -> void:
+	if not _meeting_limit_allowed() or index<0 or index>=_meeting_limit.item_count:
+		_sync_meeting_limit()
+		return
+	var error:String=app.apply_ai_meeting_limit(_meeting_limit.get_item_id(index))
+	_sync_meeting_limit()
+	_meeting_feedback.show()
+	if error.is_empty():
+		_meeting_feedback.text=app._tr("已保存新會議上限；進行中及等候中的會議不變。","Saved new meeting limit; active and queued meetings are unchanged.")
+		Shell.feedback_color(_meeting_feedback,"success")
+	else:
+		_meeting_feedback.text=app._tr("無法保存會議上限；先前設定已保留。","Could not save meeting limit; previous setting retained.")
+		Shell.feedback_color(_meeting_feedback,"error")
+
 func _refresh_meeting_controls() -> void:
 	if not is_instance_valid(_meeting_peer):return
 	_meeting_controls.visible=actor_type.selected==ROLE_TRIBE and _meeting_enabled
+	_sync_meeting_limit()
 	var next:Array[int]=[]
 	var current:=_actor_id()
 	for tribe:Dictionary in app.ui_snapshot.get("tribes",[]):

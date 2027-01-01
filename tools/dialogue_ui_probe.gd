@@ -240,6 +240,105 @@ func _run() -> void:
 				check(not meeting_evidence.contains("延期" if zh else "Deferred") and not meeting_evidence.contains("決裂" if zh else "Breakdown"),"technical evidence mislabeled as diplomatic choice: "+str([zh,item[0]]))
 			if item[0]=="retry_invalid_response":
 				check(label.contains("討論中" if zh else "Discussing"),"retry hides active meeting state")
+	# A status-only update must refresh the sticky conversation header even
+	# with zero speech, or identical speech and auto-scroll held.
+	var agenda=node(panel,"DialogueMeetingAgenda") as Label
+	var result_header=node(panel,"DialogueMeetingResult") as Label
+	check(agenda!=null and result_header!=null,"missing visible meeting agenda/result header")
+	if agenda!=null and result_header!=null:
+		for zh in [true,false]:
+			if app.chinese!=zh:app._toggle_language()
+			await settle()
+			panel._select_page(1)
+			var stage_rows=[
+				["opening","開場","Opening"],["discussion","討論","Discussion"],
+				["proposal","提案","Proposal"],["confirmation","確認","Confirmation"],
+				["result","結果","Result"]
+			]
+			var meeting:Dictionary=pending.duplicate(true)
+			# The exact native agenda wins over legacy phase aliases.
+			for stage in stage_rows:
+				meeting.agenda_stage=stage[0]
+				meeting.meeting_state="discussing"
+				panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+				await settle()
+				check(agenda.is_visible_in_tree() and agenda.text.contains("【"+str(stage[1] if zh else stage[2])+"】"),"native agenda stage missing "+str([zh,stage[0]]))
+				check(panel.selected_turn().is_empty(),"agenda created public speech")
+			meeting.agenda_stage="result"
+			meeting.meeting_state="no_consensus"
+			meeting.reason="repeated_discussion"
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.is_visible_in_tree() and result_header.text.contains("會議結果" if zh else "Meeting result") and result_header.text.contains("討論無進展" if zh else "Discussion stalled"),"terminal reason not visible in conversation")
+			check(not result_header.text.contains("決裂" if zh else "Breakdown"),"stalled discussion falsely presented as breakdown")
+			meeting.reason="model_timeout"
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.text.contains("模型回覆逾時" if zh else "Model response timed out"),"same speech terminal result not refreshed")
+			meeting.agenda_stage="discussion"
+			meeting.meeting_state="discussing"
+			meeting.reason="retry_invalid_response"
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.text.contains("補問中" if zh else "Retry pending") and not result_header.text.contains("會議結果" if zh else "Meeting result"),"retry incorrectly presented as terminal")
+			meeting.erase("agenda_stage")
+			meeting.reason=""
+			meeting.meeting_state="awaiting_confirmation"
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(agenda.text.contains("【"+("確認" if zh else "Confirmation")+"】"),"legacy agenda fallback incorrect")
+			meeting.agenda_stage="result"
+			meeting.meeting_state="no_consensus"
+			meeting.reason="repeated_discussion"
+			# Confirmed result requires a typed, matching native transition.
+			meeting.meeting_state="confirmed"
+			meeting.reason="native_confirmed"
+			meeting.offer={"agreement":"pact","peer_accepted":true}
+			meeting.events=[]
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.text.contains("原生事件明細未提供" if zh else "Native event details unavailable"),"missing native event guessed agreement")
+			for agreement in ["pact","peace"]:
+				var from_state:="neutral" if agreement=="pact" else "hostile"
+				var to_state:="allied" if agreement=="pact" else "neutral"
+				meeting.events=[{"tick":42,"native_event":{"tick":42,"kind":{"type":"diplomacy","event":{"type":"changed","action":{"kind":agreement,"actor":1,"target":2},"origin":"model","from":from_state,"to":to_state}}}}]
+				panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+				await settle()
+				var expected_result:String=("原生已確認結盟" if zh else "Native alliance confirmed") if agreement=="pact" else ("原生已確認和平" if zh else "Native peace confirmed")
+				check(result_header.text.contains(expected_result) and result_header.text.contains("#1") and result_header.text.contains("#2"),"exact native agreement and pair omitted")
+				check(result_header.tooltip_text.contains("Tick 42"),"native event tick omitted")
+			meeting.events[0].native_event.kind.event.action.target=3
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.text.contains("原生事件明細未提供" if zh else "Native event details unavailable"),"wrong native pair fabricated meeting result")
+			meeting.events=[]
+			meeting.erase("offer")
+			meeting.meeting_state="no_consensus"
+			meeting.reason="repeated_discussion"
+			# Presentation never truncates authoritative speech, even beyond twelve.
+			meeting.attempts_limit=48
+			meeting.deadline_seconds=720
+			for i in range(48):
+				meeting.turns.append({"id":"long%d"%i,"source":"model","speaker_kind":"tribe","speaker_id":1+i%2,"tick":i,"text_zh":"公開發言%d"%i,"text_en":"Public speech %d"%i,"intent":"discuss","status":"recorded"})
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(node(panel,"DialogueTurn_long47")!=null and panel.selected_turn()=="long47","long meeting transcript dropped tail")
+			check(panel.evidence_text().contains("本場派發上限：48 次 · 期限 720 秒" if zh else "Meeting dispatch limit: 48 · 720-second deadline"),"actual meeting frozen limit and deadline missing")
+			for dims in [Vector2i(720,720),Vector2i(1120,720),Vector2i(1920,1080)]:
+				win.size=dims
+				for px in [12,22,32]:
+					app._set_hud_font_size(px)
+					win._resize()
+					panel._select_page(1)
+					await settle()
+					var visible:=Rect2(Vector2.ZERO,win.size).grow(2)
+					check(agenda.is_visible_in_tree() and visible.encloses(agenda.get_global_rect()),"agenda outside window "+str([zh,dims,px]))
+					check(agenda.tooltip_text.contains("開場" if zh else "Opening") and agenda.tooltip_text.contains("結果" if zh else "Result"),"complete agenda unavailable at viewport "+str([zh,dims,px]))
+					check(result_header.is_visible_in_tree() and visible.encloses(result_header.get_global_rect()),"result outside window "+str([zh,dims,px]))
+					check(chat.size.y>=44 and visible.encloses(chat.get_global_rect()),"sticky agenda clips conversation "+str([zh,dims,px]))
+			panel.set_data(fixture(),123)
+			await settle()
+			check(not agenda.is_visible_in_tree() and not result_header.is_visible_in_tree(),"resident/general conversation retained meeting header")
 	var raw_fixture={"id":"stale-fixture","actor_kind":"tribe","actor_id":1,"tick":100,"evaluated_tick":251,"observation_age_ticks":151,"response_received":true,"status":"stale","source":"model","model":"fixture","profile":"a","latency_ms":11551,"error_kind":"stale","thinking_strength":"deep","max_output_tokens":512,"timeout_ms":45000,"reasoning_support":"unverified","thinking_enabled":false,"reasoning_budget_applied":null,"available_action_count":3}
 	win._set_dialogue_view(false)
 	win._filtered=[raw_fixture]

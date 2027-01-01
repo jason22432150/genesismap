@@ -38,7 +38,11 @@ var _facts: Label
 var _events: Label
 var _empty: Label
 var _chat_empty: Label
+var _meeting_header: BoxContainer
+var _meeting_agenda: Label
+var _meeting_result: Label
 var _compact:=false
+var _agenda_condensed:=false
 var _chat_dirty:=true
 var _scroll_generation:=0
 
@@ -128,6 +132,21 @@ func setup(owner: Control) -> void:
 	_list.item_selected.connect(_select_group)
 	left.add_child(_list)
 	_empty=_label(left,"",13,Shell.MUTED)
+	# These labels stay above the scrollable public speech; native state does
+	# not turn into a synthetic participant message or scroll out of view.
+	_meeting_header=BoxContainer.new()
+	_meeting_header.vertical=true
+	_meeting_header.add_theme_constant_override("separation",4)
+	middle.add_child(_meeting_header)
+	_meeting_header.hide()
+	_meeting_agenda=_label(_meeting_header,"",13,Shell.GOLD)
+	_meeting_agenda.size_flags_stretch_ratio=0.34
+	_meeting_agenda.name="DialogueMeetingAgenda"
+	_meeting_agenda.hide()
+	_meeting_result=_label(_meeting_header,"",14,Shell.INK)
+	_meeting_result.size_flags_stretch_ratio=0.66
+	_meeting_result.name="DialogueMeetingResult"
+	_meeting_result.hide()
 	_chat=_scroll(middle,"DialogueViewChat")
 	_chat_stack=app._column(_chat)
 	_chat_stack.size_flags_horizontal=Control.SIZE_EXPAND_FILL
@@ -372,6 +391,14 @@ func resize_view(available: Vector2,text_scale: float) -> void:
 	for spacer in _bubble_spacers:
 		if is_instance_valid(spacer):spacer.custom_minimum_size.x=28 if _compact else 64
 	app._resize_label_tree(self,text_scale)
+	var condensed:bool=available.x<900 and app.hud_font_size>22
+	if condensed!=_agenda_condensed:
+		_agenda_condensed=condensed
+		_meeting_header.vertical=not condensed
+		for group:Dictionary in _visible_groups:
+			if str(group.get("id",""))==_group_id:
+				_show_meeting_header(group)
+				break
 
 func _select_page(i: int) -> void:
 	_page=clampi(i,0,2)
@@ -440,6 +467,7 @@ func _meeting_reason_name(raw:String) -> String:
 		"model_response_invalid":return _tr("模型回覆不符合規格","Invalid model response")
 		"retry_invalid_response":return _tr("補問中","Retry pending")
 		"attempt_limit":return _tr("已達派發次數上限","Dispatch limit reached")
+		"repeated_discussion":return _tr("討論無進展","Discussion stalled")
 		"invalid_meeting_intent","invalid_acceptor","invalid_confirmation":return _tr("無效會議回覆","Invalid meeting response")
 		"participant_declined":return _tr("與會者拒絕","Participant declined")
 		"participant_deferred":return _tr("與會者延期","Participant deferred")
@@ -461,11 +489,97 @@ func _meeting_caption(group: Dictionary) -> String:
 	var reason:=_meeting_reason(group)
 	var state:=_meeting_state_name(str(group.get("meeting_state","")))
 	match reason:
-		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","attempt_limit","native_rejected","participant_deferred":
+		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","attempt_limit","repeated_discussion","native_rejected","participant_deferred":
 			return _meeting_reason_name(reason)
 		"retry_invalid_response":
 			return state+" · "+_meeting_reason_name(reason)
 	return state
+
+# Older in-memory fixtures lacked agenda_stage. Map only known legacy
+# states; an unknown explicit stage is not a reason to invent progress.
+func _meeting_stage(group:Dictionary)->String:
+	var stage:=str(group.get("agenda_stage",""))
+	if not stage.is_empty():return stage if stage in ["opening","discussion","proposal","confirmation","result"] else ""
+	match str(group.get("meeting_state","")):
+		"queued","invited","inviting","awaiting_reply","waiting","awaiting_response":return "opening"
+		"discussing","active","discussion":return "discussion"
+		"proposed","proposal","awaiting_acceptance":return "proposal"
+		"awaiting_confirmation","accepted","agreed","pending_settlement":return "confirmation"
+		"confirmed","settled","applied","executed","declined","rejected","native_rejected","deferred","defer","postponed","no_consensus","ended","expired","timeout","breakdown","broken","failed","cancelled","canceled":return "result"
+	return ""
+
+# Only the actual changed native diplomacy event for these two participants
+# can substantiate a pact/peace result. A model proposal is never evidence.
+func _confirmed_native_agreement(group:Dictionary)->Dictionary:
+	var pair:Array=[]
+	for participant in group.get("participants",[]):
+		if participant is Dictionary and participant.get("kind")=="tribe":
+			var id:Variant=participant.get("id")
+			if id is int or id is float:pair.append(int(id))
+	if pair.size()!=2 or pair[0]<=0 or pair[1]<=0 or pair[0]==pair[1]:return {}
+	pair.sort()
+	for row in group.get("events",[]):
+		if not row is Dictionary:continue
+		var native:Variant=row.get("native_event")
+		if not native is Dictionary:continue
+		var kind:Variant=native.get("kind")
+		if not kind is Dictionary or kind.get("type")!="diplomacy":continue
+		var event:Variant=kind.get("event")
+		if not event is Dictionary or event.get("type")!="changed" or event.get("origin")!="model":continue
+		var action:Variant=event.get("action")
+		if not action is Dictionary:continue
+		var actor:Variant=action.get("actor")
+		var target:Variant=action.get("target")
+		if not (actor is int or actor is float) or not (target is int or target is float):continue
+		var actual:Array=[int(actor),int(target)]
+		actual.sort()
+		if actual!=pair:continue
+		var agreement:=str(action.get("kind",""))
+		if (agreement=="pact" and event.get("from")=="neutral" and event.get("to")=="allied") or (agreement=="peace" and event.get("from")=="hostile" and event.get("to")=="neutral"):
+			return {"kind":agreement,"actor":int(actor),"target":int(target),"tick":native.get("tick")}
+	return {}
+
+func _show_meeting_header(group:Dictionary)->void:
+	var meeting:=str(group.get("kind",""))=="meeting"
+	# In compact view the selected Dialogue tab is already the heading.
+	_headings[1].visible=not (meeting and _agenda_condensed)
+	_meeting_header.visible=meeting
+	_meeting_agenda.visible=meeting
+	_meeting_result.visible=meeting
+	if not meeting:
+		_meeting_agenda.text=""
+		_meeting_agenda.tooltip_text=""
+		_meeting_result.text=""
+		return
+	var stage:=_meeting_stage(group)
+	var keys:=["opening","discussion","proposal","confirmation","result"]
+	var captions:PackedStringArray=[_tr("開場","Opening"),_tr("討論","Discussion"),_tr("提案","Proposal"),_tr("確認","Confirmation"),_tr("結果","Result")]
+	var current:=keys.find(stage)
+	if current>=0:captions[current]="【"+captions[current]+"】"
+	var full_agenda:=" › ".join(captions) if current>=0 else _tr("會議議程未確認","Meeting agenda unconfirmed")
+	_meeting_agenda.tooltip_text=full_agenda
+	_meeting_agenda.text=("%d/5 · %s"%[current+1,captions[current]]) if _agenda_condensed and current>=0 else full_agenda
+	var prefix:=_tr("會議結果：","Meeting result: ") if stage=="result" else _tr("會議進度：","Meeting progress: ")
+	var status:=_meeting_caption(group)
+	var reason:=_meeting_reason(group)
+	if not reason.is_empty():
+		var detail:=_meeting_reason_name(reason)
+		if not status.contains(detail):status+=" · "+detail
+	_meeting_result.text=prefix+status
+	_meeting_result.tooltip_text=_meeting_result.text
+	if stage=="result" and reason=="native_confirmed":
+		var agreement:=_confirmed_native_agreement(group)
+		if agreement.is_empty():
+			_meeting_result.text=prefix+_tr("原生已結算 · 原生事件明細未提供","Settled · Native event details unavailable")
+			_meeting_result.tooltip_text=_meeting_result.text
+		else:
+			var action_name:=_tr("原生已確認結盟","Native alliance confirmed") if agreement.kind=="pact" else _tr("原生已確認和平","Native peace confirmed")
+			var display_pair:="%s ↔ %s"%[_actor("tribe",agreement.actor),_actor("tribe",agreement.target)]
+			var compact_pair:="#%d ↔ #%d"%[agreement.actor,agreement.target]
+			_meeting_result.text=prefix+action_name+" · "+(compact_pair if _agenda_condensed else display_pair)
+			_meeting_result.tooltip_text=prefix+action_name+" · "+display_pair
+			if agreement.tick!=null:_meeting_result.tooltip_text+=" · Tick "+str(agreement.tick)
+
 
 func _matches(group: Dictionary,turns: Array,query: String) -> bool:
 	if query.is_empty():return true
@@ -508,6 +622,7 @@ func _rebuild(force := false) -> void:
 		_turn_id=""
 		_turns.clear()
 		_show_chat(true)
+		_show_meeting_header({})
 		_show_evidence({})
 		return
 	_list.select(selected)
@@ -533,6 +648,7 @@ func _show_group(index: int,force: bool) -> void:
 		_turn_id=str(_turns[-1].get("id","")) if not _turns.is_empty() else ""
 	if force or changed or prior_turns!=_turns or _chat_dirty:
 		_show_chat(changed,follow_latest)
+	_show_meeting_header(group)
 	_show_evidence(group)
 
 func _show_chat(group_changed: bool,follow_latest := true) -> void:
@@ -675,6 +791,10 @@ func _show_evidence(group: Dictionary) -> void:
 		var remaining:Variant=group.get("attempts_remaining")
 		if (dispatched is int or dispatched is float) and (remaining is int or remaining is float):
 			_processing.text+="\n"+_tr("模型派發：%d 次 · 剩餘 %d 次","Model dispatches: %d · %d remaining")%[int(dispatched),int(remaining)]
+		var limit:Variant=group.get("attempts_limit")
+		var deadline:Variant=group.get("deadline_seconds")
+		if (limit is int or limit is float) and (deadline is int or deadline is float):
+			_processing.text+="\n"+_tr("本場派發上限：%d 次 · 期限 %d 秒","Meeting dispatch limit: %d · %d-second deadline")%[int(limit),int(deadline)]
 
 	_show_facts(selected.get("facts"))
 	_events.text=_tr("不代表由本次發言造成","Not proof of causation")

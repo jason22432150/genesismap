@@ -268,7 +268,8 @@ impl ProposalScope {
             // Disjoint closed objects: wait remains the only game action.
             // A meeting response always declares an explicit intent, never
             // a native diplomacy command or implicit bare wait. Preserve
-            // optional speech with distinct closed branches.
+            // optional speech with distinct closed branches. Discussion
+            // always requires a public reason in speech, not empty intent.
             let mut branches = Vec::new();
             for mut branch in [
                 action(
@@ -277,8 +278,15 @@ impl ProposalScope {
                         "meeting_intent",
                         json!({
                             "type":"string",
-                            "enum":["invite","discuss","accept","decline","defer","end"]
+                            "enum":["invite","accept","decline","defer","end"]
                         }),
+                    )),
+                ),
+                action(
+                    "wait",
+                    Some((
+                        "meeting_intent",
+                        json!({"type":"string","enum":["discuss"]}),
                     )),
                 ),
                 action(
@@ -299,7 +307,9 @@ impl ProposalScope {
                         .expect("closed action")
                         .push(json!("proposal"));
                 }
-                branches.push(branch.clone());
+                if branch["properties"]["meeting_intent"]["enum"] != json!(["discuss"]) {
+                    branches.push(branch.clone());
+                }
                 branch["properties"]["speech"] =
                     json!({"type":"string","minLength":1,"maxLength":80});
                 branch["required"]
@@ -534,7 +544,7 @@ mod meeting_schema_tests {
         assert_eq!(scope.dialogue(), scope);
         let format = serde_json::to_value(scope.response_format()).unwrap();
         let branches = format["json_schema"]["schema"]["anyOf"].as_array().unwrap();
-        assert_eq!(branches.len(), 4);
+        assert_eq!(branches.len(), 5);
         assert!(branches.iter().all(|b| b["required"]
             .as_array()
             .unwrap()
@@ -552,10 +562,12 @@ mod meeting_schema_tests {
                 if props.contains_key("proposal") {
                     assert_eq!(intent["enum"], json!(["propose"]));
                     assert_eq!(props["proposal"]["enum"], json!(["pact", "peace"]));
+                } else if intent["enum"] == json!(["discuss"]) {
+                    assert!(required.contains(&json!("speech")));
                 } else {
                     assert_eq!(
                         intent["enum"],
-                        json!(["invite", "discuss", "accept", "decline", "defer", "end"])
+                        json!(["invite", "accept", "decline", "defer", "end"])
                     );
                 }
                 if let Some(speech) = props.get("speech") {
@@ -669,6 +681,55 @@ mod narrowed_meeting_tests {
         assert!(grammar(&[
             json!({"action":"wait"}),
             json!({"action":"wait","meeting_intent":"propose"})
+        ])
+        .is_empty());
+    }
+    #[test]
+    fn discuss_only_requires_bounded_public_speech() {
+        let branches = grammar(&[json!({"action":"wait","meeting_intent":"discuss"})]);
+        assert_eq!(branches.len(), 1);
+        let branch = &branches[0];
+        assert_eq!(
+            branch["required"],
+            json!(["action", "meeting_intent", "speech"])
+        );
+        assert_eq!(branch["additionalProperties"], false);
+        assert_eq!(
+            branch["properties"]["meeting_intent"]["enum"],
+            json!(["discuss"])
+        );
+        assert_eq!(
+            branch["properties"]["speech"],
+            json!({"type":"string","minLength":1,"maxLength":80})
+        );
+    }
+    #[test]
+    fn mixed_discuss_and_accept_preserve_optional_speech_for_accept_only() {
+        let branches = grammar(&[
+            json!({"action":"wait","meeting_intent":"discuss"}),
+            json!({"action":"wait","meeting_intent":"accept"}),
+            json!({"action":"wait","meeting_intent":"discuss","unknown":true}),
+        ]);
+        assert_eq!(branches.len(), 3);
+        let mut discuss = 0;
+        let mut accept = 0;
+        for branch in &branches {
+            assert_eq!(branch["additionalProperties"], false);
+            let intents = &branch["properties"]["meeting_intent"]["enum"];
+            if intents == &json!(["discuss"]) {
+                assert!(branch["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("speech")));
+                discuss += 1;
+            } else {
+                assert_eq!(intents, &json!(["accept"]));
+                accept += 1;
+            }
+        }
+        assert_eq!((discuss, accept), (1, 2));
+        assert!(grammar(&[
+            json!({"action":"wait","meeting_intent":"discuss","speech":"not a mask field"})
         ])
         .is_empty());
     }
