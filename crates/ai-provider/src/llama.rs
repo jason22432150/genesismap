@@ -301,7 +301,7 @@ impl ProposalScope {
                         "meeting_intent",
                         json!({
                             "type":"string",
-                            "enum":["invite","accept","decline","defer","end"]
+                            "enum":["invite","accept","decline","defer","end","warn","respond","confirm_escalation"]
                         }),
                     )),
                 ),
@@ -597,7 +597,16 @@ mod meeting_schema_tests {
                 } else {
                     assert_eq!(
                         intent["enum"],
-                        json!(["invite", "accept", "decline", "defer", "end"])
+                        json!([
+                            "invite",
+                            "accept",
+                            "decline",
+                            "defer",
+                            "end",
+                            "warn",
+                            "respond",
+                            "confirm_escalation"
+                        ])
                     );
                 }
                 assert!(required.contains(&json!("speech")));
@@ -686,6 +695,25 @@ mod narrowed_meeting_tests {
             .as_array()
             .unwrap()
             .clone()
+    }
+    #[test]
+    fn escalation_turns_have_exact_closed_host_masks() {
+        for intent in ["warn", "respond", "confirm_escalation"] {
+            let branches = grammar(&[
+                json!({"action":"wait","meeting_intent":intent}),
+                json!({"action":"wait","meeting_intent":intent,"target":42}),
+            ]);
+            assert_eq!(branches.len(), 1, "host must be able to request {intent}");
+            assert_eq!(
+                branches[0]["properties"]["meeting_intent"]["enum"],
+                json!([intent])
+            );
+            assert_eq!(branches[0]["additionalProperties"], false);
+            assert_eq!(
+                branches[0]["required"],
+                json!(["action", "meeting_intent", "speech"])
+            );
+        }
     }
     #[test]
     fn inviting_meeting_limits_exact_intents_and_speech() {

@@ -5,6 +5,8 @@ mod behavior;
 mod civilization;
 mod combat;
 mod diplomacy;
+mod diplomatic_intent;
+pub use diplomatic_intent::*;
 mod economy;
 mod food_dispute;
 mod wildlife;
@@ -224,6 +226,10 @@ pub enum Rejection {
 pub enum EventKind {
     Diplomacy {
         event: DiplomaticEvent,
+    },
+    DiplomaticIntentOpened {
+        intent_id: u64,
+        action: DiplomaticAction,
     },
     Combat {
         event: CombatEvent,
@@ -463,6 +469,9 @@ pub struct Simulation {
     rng_state: u64,
     next_resident_id: u64,
     pending: Vec<Command>,
+    diplomatic_ledger: diplomatic_intent::DiplomaticLedger,
+    legacy_diplomatic_targets:
+        std::collections::BTreeMap<u64, diplomatic_intent::LegacyDiplomaticBinding>,
 }
 
 impl Simulation {
@@ -567,6 +576,8 @@ impl Simulation {
             rng_state: seed,
             next_resident_id: 1,
             pending: Vec::new(),
+            diplomatic_ledger: Default::default(),
+            legacy_diplomatic_targets: Default::default(),
         })
     }
 
@@ -578,6 +589,38 @@ impl Simulation {
         }
         if self.pending.len() >= QUEUE_LIMIT {
             return Err("command queue full");
+        }
+        if let Command::ModelProposal { serial, action } = &command {
+            let binding = match *action {
+                ModelAction::Civilization { tribe_id, choice }
+                    if civilization::relation_choice(choice) =>
+                {
+                    self.civic_expected_target(tribe_id, choice)
+                        .map(|target| (tribe_id, target))
+                }
+                ModelAction::FoodDispute {
+                    tribe_id,
+                    expected_target,
+                } => Some((tribe_id, expected_target)),
+                _ => None,
+            };
+            if self
+                .pending
+                .iter()
+                .any(|c| matches!(c,Command::ModelProposal{serial:s,..} if s==serial))
+            {
+                // A reused serial cannot authorize either queued relationship proposal.
+                self.legacy_diplomatic_targets.remove(serial);
+            } else if let Some((actor, target)) = binding {
+                self.legacy_diplomatic_targets.insert(
+                    *serial,
+                    diplomatic_intent::LegacyDiplomaticBinding {
+                        action: *action,
+                        target,
+                        relation: self.relation_record(actor, target),
+                    },
+                );
+            }
         }
         self.pending.push(command);
         Ok(())
@@ -607,6 +650,9 @@ impl Simulation {
             }
             true
         });
+        for serial in &canceled {
+            self.legacy_diplomatic_targets.remove(serial);
+        }
         canceled
     }
 
@@ -903,9 +949,20 @@ impl Simulation {
             ModelAction::FoodDispute {
                 tribe_id,
                 expected_target,
-            } => self
-                .food_dispute_quote(tribe_id)
-                .is_some_and(|q| q.eligible && q.target == Some(expected_target)),
+            } => self.food_dispute_quote(tribe_id).is_some_and(|q| {
+                q.eligible
+                    && q.target == Some(expected_target)
+                    && (self.relation_status(tribe_id, expected_target) == RelationStatus::Hostile
+                        || self.diplomatic_candidate_available(
+                            DiplomaticAction {
+                                actor: tribe_id,
+                                target: expected_target,
+                                kind: DiplomaticKind::DeclareWar,
+                            },
+                            DiplomaticOrigin::Model,
+                            DiplomaticIntentTrigger::FoodDispute,
+                        ))
+            }),
             ModelAction::Granary { tribe_id, .. } => self.granary_available_at(tribe_id, next),
             ModelAction::Crisis {
                 tribe_id, round, ..
@@ -945,6 +1002,7 @@ impl Simulation {
         self.tick = next;
         self.map.advance_ecology(next);
         let commands = std::mem::take(&mut self.pending);
+        let legacy_diplomatic_targets = std::mem::take(&mut self.legacy_diplomatic_targets);
         let first_new_id = self.next_resident_id;
         let mut events = Vec::with_capacity(commands.len());
         let mut rest_requests = std::collections::BTreeMap::new();
@@ -1015,13 +1073,18 @@ impl Simulation {
                     } = action
                     {
                         let mut kinds = Vec::new();
-                        let applied = self
+                        let applied = legacy_diplomatic_targets.get(&serial).is_some_and(|b| {
+                            b.action == action
+                                && b.target == expected_target
+                                && b.relation == self.relation_record(tribe_id, expected_target)
+                        }) && self
                             .food_dispute_quote(tribe_id)
                             .is_some_and(|q| q.eligible && q.target == Some(expected_target))
-                            && self.civic_decision(
+                            && self.civic_decision_scoped(
                                 tribe_id,
                                 CivilizationChoice::FoodDispute,
                                 true,
+                                Some(expected_target),
                                 &mut kinds,
                             );
                         events.extend(kinds.into_iter().map(|kind| Event {
@@ -1031,8 +1094,24 @@ impl Simulation {
                         EventKind::ModelResolved { serial, applied }
                     } else if let ModelAction::Civilization { tribe_id, choice } = action {
                         let mut kinds = Vec::new();
-                        let applied = choice != CivilizationChoice::FoodDispute
-                            && self.civic_decision(tribe_id, choice, true, &mut kinds);
+                        let applied = if civilization::relation_choice(choice) {
+                            legacy_diplomatic_targets.get(&serial).is_some_and(|b| {
+                                b.action == action
+                                    && b.relation == self.relation_record(tribe_id, b.target)
+                                    && self.civic_expected_target(tribe_id, choice)
+                                        == Some(b.target)
+                                    && self.civic_decision_scoped(
+                                        tribe_id,
+                                        choice,
+                                        true,
+                                        Some(b.target),
+                                        &mut kinds,
+                                    )
+                            })
+                        } else {
+                            choice != CivilizationChoice::FoodDispute
+                                && self.civic_decision(tribe_id, choice, true, &mut kinds)
+                        };
                         events.extend(kinds.into_iter().map(|kind| Event {
                             tick: self.tick,
                             kind,
@@ -1242,8 +1321,17 @@ impl Simulation {
             }
         }
         if self.civilization.is_none() {
-            if let Some(event) = self.relations.local(&self.tribes, &survivors, self.tick) {
-                kinds.push(EventKind::Diplomacy { event });
+            if let Some(action) =
+                self.relations
+                    .local_candidate(&self.tribes, &survivors, self.tick)
+            {
+                if let Some(event) = self.begin_diplomatic_intent(
+                    action,
+                    DiplomaticOrigin::LocalRules,
+                    DiplomaticIntentTrigger::NationPolicy,
+                ) {
+                    kinds.push(event);
+                }
             }
         }
         if self.combat_enabled {
@@ -1305,6 +1393,7 @@ impl Simulation {
             self.world.spawn((resident,));
         }
         self.civilization_step(&mut kinds, external_civilization);
+        self.advance_native_diplomacy(&mut kinds);
         events.extend(kinds.into_iter().map(|kind| Event {
             tick: self.tick,
             kind,
@@ -1700,6 +1789,8 @@ impl Simulation {
             rng_state: snapshot.rng_state,
             next_resident_id,
             pending: snapshot.pending,
+            diplomatic_ledger: Default::default(),
+            legacy_diplomatic_targets: Default::default(),
         })
     }
 }

@@ -11,6 +11,19 @@ func model_turns(w:Object)->Array:
 		for turn:Dictionary in group.turns:
 			if turn.source=="model":turns.append(turn)
 	return turns
+func linked_pact(w:Object,expected_id:String="")->Dictionary:
+	for g:Dictionary in dialogue(w).groups:
+		if g.get("kind")=="meeting" and g.get("agenda")=="pact" and g.get("intent_action",{}).get("actor")==1 and g.get("initiator_source")=="model":
+			if expected_id.is_empty() or str(g.get("intent_id"))==expected_id:return g
+	return {}
+func relation_status(w:Object,a:int,b:int)->String:
+	for r:Dictionary in JSON.parse_string(w.snapshot_json()).relations:
+		if int(r.a)==mini(a,b) and int(r.b)==maxi(a,b):return str(r.status)
+	return "neutral"
+func request_count(w:Object)->int:
+	var count:=0
+	for p:Dictionary in status(w).profiles:count+=int(p.requests)
+	return count
 func world(endpoint:String,enabled:bool)->Object:
 	var w=ClassDB.instantiate("GenesisWorld")
 	check(w.set_player_mode(2) and w.begin_civilization_demo(),"real civilization fixture")
@@ -178,7 +191,17 @@ func run():
 	await drain(w,1)
 	var first:=model_turns(w)
 	check(first.size()==1 and first[0].text_zh=="我們希望先與你們合作。" and first[0].intent=="reassure", "first model speech not retained")
-	check(first.size()==1 and first[0].status=="executed","actual first proposal not executed")
+	check(first.size()==1 and first[0].status=="diplomacy_proposed","first proposal must remain a typed proposal before formal deliberation")
+	var pact:=linked_pact(w)
+	var pact_id:=str(pact.get("intent_id",""))
+	var exact_target:=int(pact.get("intent_action",{}).get("target",0))
+	check(not pact_id.is_empty() and exact_target==2 and pact.get("source")=="native" and pact.get("intent_trigger")=="civic","exact native Pact intent missing")
+	check(pact.get("intent_action")=={"actor":1.0,"target":2.0,"kind":"pact"} and pact.get("events",[]).is_empty() and relation_status(w,1,exact_target)=="neutral","Pact changed relation before actual discussion")
+	var first_receipt:Dictionary={}
+	if first.size()==1:
+		for row:Dictionary in JSON.parse_string(w.ai_transcript_json()).rows:
+			if str(row.get("id",""))==str(first[0].id).trim_prefix("model:"):first_receipt=row
+	check(first_receipt.get("status")=="diplomacy_proposed" and int(first_receipt.get("actor_id",0))==1 and first_receipt.get("response_received")==true,"exact proposal receipt not exposed")
 	profile(w,ep,"east","dialogue-east",2)
 	await drain(w,2)
 	var both:=model_turns(w)
@@ -197,6 +220,43 @@ func run():
 	check(three.size()==3 and three[2].status=="rejected" and three[2].error=="action_unavailable" and receipt.get("status")=="rejected" and receipt.get("error_kind")=="action_unavailable" and int(receipt.get("actor_id",0))==1,"third action must faithfully show exact unavailable dispatch rejection")
 	check(three.size()==3 and three[0].get("facts") is Dictionary and three[0].facts.has("actor") and three[0].facts.has("peer"),"dispatch-time observed facts not available")
 	check(not str(w.ai_transcript_json()).contains("我們希望先與你們合作。"),"raw diagnostic transcript leaks speech")
+	# The real East Faith action changes native stance before bilateral consent;
+	# this example must honor the refusal rather than claim a Pact succeeded.
+	for i in range(30):
+		pact=linked_pact(w,pact_id)
+		if pact.get("meeting_state") in ["confirmed","declined","cancelled","expired","rejected"]:break
+		check(relation_status(w,1,exact_target)=="neutral","ambient Pact changed relation before native confirmation")
+		w.advance_ticks(1)
+	check(pact.get("meeting_state")=="declined" and pact.get("turns",[]).size()==4 and pact.get("turns",[])[-1].get("intent")=="reject" and pact.get("events",[]).is_empty() and relation_status(w,1,exact_target)=="neutral","actual peer refusal was not retained as a no-settlement result")
+	check(request_count(w)==3,"ambient native Pact sent additional model requests")
+	# Independent native Pact with no peer model or stance-changing action;
+	# demonstrate an actual agreement, rather than weakening the refusal test.
+	var native_world=world(ep,true)
+	profile(native_world,ep,"native-pact","dialogue-native-pact",1)
+	await drain(native_world,1)
+	pact=linked_pact(native_world)
+	pact_id=str(pact.get("intent_id",""))
+	exact_target=int(pact.get("intent_action",{}).get("target",0))
+	check(not pact_id.is_empty() and exact_target==2 and pact.get("events",[]).is_empty() and relation_status(native_world,1,exact_target)=="neutral","native confirmation fixture changed relation before discussion")
+	for i in range(30):
+		pact=linked_pact(native_world,pact_id)
+		if pact.get("meeting_state")=="confirmed":break
+		check(relation_status(native_world,1,exact_target)=="neutral","native relation changed before confirmation")
+		check(native_world.advance_ticks(1)==1,"native Pact world stalled")
+	var formal_turns:Array=pact.get("turns",[])
+	var formal_events:Array=pact.get("events",[])
+	check(pact.get("source")=="native" and pact.get("meeting_state")=="confirmed" and formal_turns.size()==5 and formal_events.size()==1,"formal Pact did not finish exactly one native settlement")
+	if formal_turns.size()==5 and formal_events.size()==1:
+		var expected_intents:=["reason","response","clarify","confirm","confirm"]
+		for i in range(5):
+			var t:Dictionary=formal_turns[i]
+			check(t.source=="native" and int(t.speaker_id)==(1 if i%2==0 else exact_target) and t.intent==expected_intents[i] and t.facts.get("stock") is Dictionary,"formal native speaker, decision, or evidence mismatch")
+			if i>0:check(int(t.tick)>int(formal_turns[i-1].tick),"native discussion did not advance across ticks")
+		var result:Dictionary=formal_events[0].get("native_event",{})
+		var event:Dictionary=result.get("kind",{}).get("event",{})
+		check(formal_events[0].get("intent_id")==pact_id and event.get("type")=="changed" and event.get("origin")=="local_rules" and event.get("action")==pact.get("intent_action") and event.get("from")=="neutral" and event.get("to")=="allied" and int(result.get("tick",-1))>=int(formal_turns[-1].tick),"exact linked native result is false or precedes discussion")
+	check(relation_status(native_world,1,exact_target)=="allied" and request_count(native_world)==1,"native settlement did not change exact relation or dispatched extra HTTP")
+	print("GENESIS_DIALOGUE_NATIVE_PACT_OK intent=",pact_id," turns=",formal_turns.size()," events=",formal_events.size())
 	var invalid=world(ep,true)
 	profile(invalid,ep,"invalid","dialogue-invalid",1)
 	await drain(invalid,1)

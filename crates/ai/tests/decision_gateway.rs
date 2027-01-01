@@ -1345,11 +1345,15 @@ fn civilization_resource_dispute_requires_observed_native_eligibility_and_closed
         ),
         Ok(())
     );
-    let events = world.step_with_ai_control([false; 2], &[1]);
-    sched.notify_events(&world, &events);
+    assert_eq!(
+        world.relation_status(1, 2),
+        genesis_core::RelationStatus::Neutral
+    );
+    let events = sched.take_immediate_events();
+    assert!(events.iter().any(|event| matches!(event.kind,genesis_core::EventKind::DiplomaticIntentOpened{action,..} if action.actor==1 && action.target==2)));
     assert_eq!(
         sched.public_reports().last().unwrap().outcome,
-        PublicOutcome::DisputeRecorded
+        PublicOutcome::DiplomacyProposed
     );
 }
 

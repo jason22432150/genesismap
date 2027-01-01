@@ -115,6 +115,9 @@ def exercise_transcript(engine, client, scratch=None, *, render=False, shot_dir=
                     raise RuntimeError("Missing distinct fixture model transcript")
                 system, observed = received[model]
                 row = matches[0]
+                expected_status = "diplomacy_proposed" if model == VALID else "rejected"
+                if row.get("status") != expected_status:
+                    raise RuntimeError("Public transcript confused a proposed intent with a settled result")
                 rendered_observation = row["observation"]
                 if isinstance(rendered_observation, str):
                     rendered_observation = json.loads(rendered_observation)

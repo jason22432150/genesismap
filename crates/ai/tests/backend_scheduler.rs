@@ -584,9 +584,7 @@ fn failed_meeting_flight_never_retries_as_an_ordinary_decision() {
 
 #[test]
 fn backend_directed_action_applies_only_original_native_target_without_pending_command() {
-    use genesis_core::{
-        CivilizationChoice, DiplomaticEvent, DiplomaticKind, EventKind, RelationStatus,
-    };
+    use genesis_core::{CivilizationChoice, DiplomaticKind, EventKind, RelationStatus};
     let mut w = Simulation::civilization_demo().unwrap();
     let original = w
         .civic_expected_target(1, CivilizationChoice::Pact)
@@ -610,7 +608,11 @@ fn backend_directed_action_applies_only_original_native_target_without_pending_c
         ),
         Ok(())
     );
-    assert_eq!(w.relation_status(1, original), RelationStatus::Allied);
+    assert_eq!(
+        w.relation_status(1, original),
+        RelationStatus::Neutral,
+        "proposal cannot establish alliance before debate"
+    );
     assert_eq!(
         w.snapshot().pending,
         pending,
@@ -618,12 +620,12 @@ fn backend_directed_action_applies_only_original_native_target_without_pending_c
     );
     assert_eq!(
         s.public_reports().last().unwrap().outcome,
-        PublicOutcome::Executed
+        PublicOutcome::DiplomacyProposed
     );
     let events = s.take_immediate_events();
     assert_eq!(events.len(), 1);
     assert!(
-        matches!(events[0].kind, EventKind::Diplomacy { event:DiplomaticEvent::Changed{action, ..}} if action.actor == 1 && action.target == original && action.kind == DiplomaticKind::Pact)
+        matches!(events[0].kind, EventKind::DiplomaticIntentOpened {action, ..} if action.actor == 1 && action.target == original && action.kind == DiplomaticKind::Pact)
     );
     assert!(s.take_immediate_events().is_empty());
     assert!(
@@ -670,6 +672,55 @@ fn backend_directed_action_rejects_changed_candidate_without_retargeting_or_side
     );
     assert!(s.take_immediate_events().is_empty());
     assert_eq!(w.snapshot(), before);
+}
+
+#[test]
+fn directed_betray_cannot_change_from_declaration_to_betrayal_for_same_peer() {
+    use genesis_core::{
+        CivilizationChoice, Command, DiplomaticAction, DiplomaticKind, RelationStatus,
+    };
+    let mut world = Simulation::civilization_demo().unwrap();
+    let target = world
+        .civic_expected_target(1, CivilizationChoice::Betray)
+        .unwrap();
+    assert_eq!(world.relation_status(1, target), RelationStatus::Neutral);
+    let mut scheduler = configured(&[(AgentId::Tribe(1), "one")]);
+    scheduler.set_backend_capacity("one", "service".into(), 1);
+    let request = scheduler
+        .poll_with_backend_reservations(&world, 0, &[])
+        .pop()
+        .unwrap();
+    assert_eq!(request.directed_targets_json()["betray"], target);
+    world
+        .queue(Command::Diplomacy {
+            action: DiplomaticAction {
+                actor: 1,
+                target,
+                kind: DiplomaticKind::Pact,
+            },
+        })
+        .unwrap();
+    world.step_with_ai_control([false; 2], &[1, 2, 3]);
+    assert_eq!(world.relation_status(1, target), RelationStatus::Allied);
+    let mut snap = world.snapshot();
+    snap.tick = world.relation_record(1, target).unwrap().cooldown_until;
+    world = Simulation::restore(snap).unwrap();
+    assert_eq!(
+        world.civic_expected_target(1, CivilizationChoice::Betray),
+        Some(target)
+    );
+    let before = world.snapshot();
+    assert_eq!(
+        scheduler.complete(
+            &mut world,
+            request.ticket,
+            100,
+            r#"{"action":"civilization","choice":"betray"}"#
+        ),
+        Err(ScheduleError::Stale)
+    );
+    assert_eq!(world.snapshot(), before);
+    assert!(scheduler.take_immediate_events().is_empty());
 }
 
 #[test]
@@ -729,7 +780,7 @@ fn directed_request_exposes_only_actual_preselected_targets() {
     })
     .collect();
     assert!(!expected.is_empty());
-    assert_eq!(actual, serde_json::Value::Object(expected));
+    assert_eq!(actual, serde_json::Value::Object(expected.clone()));
     // The wire still rejects a provider-supplied ID. Host evidence does not
     // expand model action authority.
     assert_eq!(
@@ -739,7 +790,7 @@ fn directed_request_exposes_only_actual_preselected_targets() {
     let mut legacy = configured(&[(AgentId::Tribe(1), "one")]);
     assert_eq!(
         legacy.poll(&w, 0).pop().unwrap().directed_targets_json(),
-        serde_json::json!({})
+        serde_json::Value::Object(expected)
     );
 }
 

@@ -2278,6 +2278,7 @@ func _report(report: Dictionary, kind: String, target: int) -> String:
 		"wait": app._tr("決策：等待（未新增指令）", "Decision: wait (no new order)"),
 		"executed": app._tr("已由核心執行", "Applied by core"),
 		"dispute_recorded": app._tr("糧食爭端已登記（未結算）","Food dispute recorded, not settled"),
+		"diplomacy_proposed": app._tr("外交意向已登記（未結算）","Diplomatic intent recorded, not settled"),
 		"crisis_recorded": app._tr("危機選擇已登記（未結算）", "Crisis choice recorded, not settled"),
 		"pledge_recorded": app._tr("糧約已登記（未結算）", "Pledge recorded, not settled"),
 		"rejected": app._tr("執行時遭核心拒絕", "Rejected by core"),

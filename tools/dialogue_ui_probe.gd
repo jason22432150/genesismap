@@ -539,6 +539,167 @@ func _run() -> void:
 		panel.set_data({"enabled":true,"groups":[trade.duplicate(true)]},123)
 		await settle()
 		check(result_label.text.contains("庫存不足" if zh else "Insufficient stock") and panel.evidence_text().contains("庫存不足" if zh else "Insufficient stock"),"typed stock failure omitted")
+	# R06: presentation consumes the bridge's explicit intent and receipt links.
+	# This fixture is not a simulation result and must not infer real speech or
+	# a relationship transition from the proposed topic / a generic confirmed flag.
+	for zh in [true,false]:
+		if app.chinese!=zh:app._toggle_language()
+		await settle()
+		var formal:Dictionary=pending.duplicate(true)
+		formal.id="native-intent:17"
+		formal.intent_id="17"
+		formal.source="native"
+		formal.initiator_source="model"
+		formal.intent_trigger="food_dispute"
+		formal.intent_action={"kind":"declare_war","actor":1,"target":2}
+		formal.agenda="war"
+		formal.agenda_stage="warning"
+		formal.meeting_state="discussing"
+		formal.intent_evidence=[
+			{"id":1,"living":8,"hungry":6,"stock":{"food":3,"wood":12,"stone":5,"planks":2},"faith":"sovereignty","policy":"territorial","morale":44,"leader":10,"distance":4,"stance":"defending"},
+			{"id":2,"living":11,"hungry":1,"stock":{"food":30,"wood":1,"stone":4,"planks":0},"faith":"hearth","policy":"subsistence","morale":66,"leader":20,"distance":4}
+		]
+		formal.intent_relation={"a":1,"b":2,"status":"neutral","cooldown_until":90}
+		formal.intent_opened_tick=100
+		formal.intent_deadline_tick=130
+		categories[2].pressed.emit()
+		filter.select(2)
+		filter.item_selected.emit(2)
+		panel.set_data({"enabled":true,"groups":[formal.duplicate(true)]},123)
+		await settle()
+		var agenda_label=node(panel,"DialogueMeetingAgenda") as Label
+		var result_label=node(panel,"DialogueMeetingResult") as Label
+		check(list.item_count==1 and panel.selected_group()==formal.id and panel.selected_turn().is_empty(),"pending native agenda absent under native source or invented a turn")
+		check(agenda_label.tooltip_text.contains("宣戰" if zh else "War declaration") and agenda_label.tooltip_text.contains("警告" if zh else "Warning"),"fixed war agenda / initial warning missing")
+		check(panel.evidence_text().contains("外交意向 #17" if zh else "Diplomatic intent #17") and panel.evidence_text().contains("糧食爭端" if zh else "Food dispute"),"typed intent and trigger missing")
+		check(panel.evidence_text().contains("存糧 3" if zh else "Food stock 3") and panel.evidence_text().contains("存糧 30" if zh else "Food stock 30") and panel.evidence_text().contains("飢餓人口 6" if zh else "Hungry residents 6"),"initial bilateral evidence absent without speech")
+		check(panel.evidence_text().contains("原生議程" if zh else "Native agenda") and panel.evidence_text().contains("模型發起" if zh else "Initiated by model"),"actual agenda source conflated with initiator")
+		check(panel.evidence_text().contains("當時關係：中立" if zh else "Opening relation: Neutral") and panel.evidence_text().contains("90") and panel.evidence_text().contains("130") and panel.evidence_text().contains("守衛" if zh else "Defending"),"actual opening relation/cooldown/deadline and guard stance unavailable")
+		search.text="糧食爭端" if zh else "Food dispute"
+		search.text_changed.emit(search.text)
+		await settle()
+		check(list.item_count==1,"typed agenda reason is not searchable")
+		search.clear()
+		search.text_changed.emit("")
+		filter.select(1)
+		filter.item_selected.emit(1)
+		await settle()
+		check(list.item_count==0 and panel.selected_group().is_empty(),"native pending agenda fabricated model speech/source")
+		filter.select(0)
+		filter.item_selected.emit(0)
+		formal.turns=[
+			{"id":"warning-native","source":"native","speaker_kind":"tribe","speaker_id":1,"tick":101,"intent":"reason","status":"recorded","text_zh":"我方糧庫只有三份。","text_en":"We have three food units."},
+			{"id":"answer-native","source":"native","speaker_kind":"tribe","speaker_id":2,"tick":104,"intent":"response","status":"recorded","text_zh":"我們也有需要照料的人。","text_en":"We also have people to feed."}
+		]
+		formal.turns[1].facts=formal.intent_evidence[1].duplicate(true)
+		formal.turns[1].facts.stock.food=28
+		formal.attempts_dispatched=0
+		formal.attempts_limit=0
+		formal.attempts_remaining=0
+		formal.deadline_seconds=0
+		formal.agenda_stage="response"
+		panel.set_data({"enabled":true,"groups":[formal.duplicate(true)]},123)
+		await settle()
+		check(chat.find_child("DialogueTurn_warning-native",true,false)!=null and chat.find_child("DialogueTurn_answer-native",true,false)!=null,"real native back-and-forth omitted")
+		check(panel.evidence_text().contains("回覆立場" if zh else "Respond with position"),"typed opposite party response intent missing")
+		check(not result_label.text.contains("已宣戰" if zh else "War declared"),"warning/response presented as war result")
+		check(panel.evidence_text().contains("發言當時的公開數據" if zh else "Public facts at the turn") and panel.evidence_text().contains("存糧 28" if zh else "Food stock 28") and panel.evidence_text().contains("存糧 30" if zh else "Food stock 30"),"native per-turn facts lost or substituted by opening snapshot")
+		check(panel.evidence_text().contains("無模型派發" if zh else "no model dispatch") and not panel.evidence_text().contains("本場派發上限" if zh else "Meeting dispatch limit"),"native agenda presented as model budgeting")
+		# Formal receipts must bind ID, exact directed action, topic, origin,
+		# and actual from/to transition. No unsuccessful intent is causal.
+		formal.agenda_stage="result"
+		formal.meeting_state="confirmed"
+		formal.reason="native_confirmed"
+		for case in [["war","declare_war","neutral","hostile","原生已確認宣戰","Native war declaration confirmed"],["betray","betray","allied","hostile","原生已確認決裂","Native betrayal confirmed"],["pact","pact","neutral","allied","原生已確認結盟","Native alliance confirmed"],["peace","peace","hostile","neutral","原生已確認和平","Native peace confirmed"]]:
+			formal.agenda=case[0]
+			formal.intent_action.kind=case[1]
+			for source in ["native","model"]:
+				formal.source=source
+				var origin: String="local_rules" if source=="native" else "model"
+				var text:String=case[4] if zh else case[5]
+				var receipt={"tick":111,"intent_id":"17","native_event":{"tick":111,"kind":{"type":"diplomacy","event":{"type":"changed","action":formal.intent_action.duplicate(true),"origin":origin,"from":case[2],"to":case[3]}}},"text_zh":"真實事件","text_en":"Real event"}
+				formal.events=[receipt]
+				panel.set_data({"enabled":true,"groups":[formal.duplicate(true)]},123)
+				await settle()
+				check(result_label.text.contains(text) and result_label.tooltip_text.contains("Tick 111"),"exact formal settlement result unavailable "+str([zh,case[0],source]))
+				check(panel.evidence_text().contains("精確意向結算證據" if zh else "Exact-intent settlement evidence") and panel.evidence_text().contains("Tick 111"),"formal receipt shown as generic unrelated observation")
+				# An invalid or absent intent ID may not downgrade a new result
+				# to the legacy unordered pair check.
+				for missing in [null,"",17]:
+					var invalid:Dictionary=formal.duplicate(true)
+					invalid.intent_id=missing
+					panel.set_data({"enabled":true,"groups":[invalid]},123)
+					await settle()
+					check(not result_label.text.contains(text) and result_label.text.contains("結果未驗證" if zh else "Result unverified"),"invalid intent ID downgraded to legacy receipt check")
+				var wrong_stage:Dictionary=formal.duplicate(true)
+				wrong_stage.agenda_stage="discussion"
+				wrong_stage.meeting_state="discussing"
+				panel.set_data({"enabled":true,"groups":[wrong_stage]},123)
+				await settle()
+				check(not result_label.text.contains("結果已確認" if zh else "Result confirmed") and not result_label.text.contains(text),"active agenda falsely confirmed by premature receipt")
+				check(not panel.evidence_text().contains("精確意向結算證據" if zh else "Exact-intent settlement evidence"),"active agenda claimed settlement evidence")
+				var mismatches:Array=[]
+				var wrong:Dictionary=receipt.duplicate(true)
+				wrong.intent_id="18"
+				mismatches.append(wrong)
+				wrong=receipt.duplicate(true)
+				wrong.native_event.kind.event.action.actor=2
+				wrong.native_event.kind.event.action.target=1
+				mismatches.append(wrong)
+				wrong=receipt.duplicate(true)
+				wrong.native_event.kind.event.origin="manual"
+				mismatches.append(wrong)
+				wrong=receipt.duplicate(true)
+				wrong.native_event.kind.event.to=case[2]
+				mismatches.append(wrong)
+				wrong=receipt.duplicate(true)
+				wrong.native_event.kind.event.action.kind="betray" if case[1]!="betray" else "declare_war"
+				mismatches.append(wrong)
+				wrong=receipt.duplicate(true)
+				wrong.native_event.tick=112
+				mismatches.append(wrong)
+				for mismatch:Dictionary in mismatches:
+					formal.events=[mismatch]
+					panel.set_data({"enabled":true,"groups":[formal.duplicate(true)]},123)
+					await settle()
+					check(not result_label.text.contains(text) and result_label.text.contains("結果未驗證" if zh else "Result unverified"),"mismatched formal intent receipt fabricated settlement "+str([case[0],source]))
+					check(not panel.evidence_text().contains("精確意向結算證據" if zh else "Exact-intent settlement evidence"),"unlinked evidence asserted causation")
+		formal.source="model"
+		formal.agenda="war"
+		formal.intent_action.kind="declare_war"
+		formal.meeting_state="rejected"
+		formal.reason="native_rejected"
+		formal.events=[{"tick":111,"intent_id":"17","native_event":{"tick":111,"kind":{"type":"diplomacy","event":{"type":"rejected","action":formal.intent_action.duplicate(true),"origin":"model","reason":"cooldown"}}}}]
+		panel.set_data({"enabled":true,"groups":[formal.duplicate(true)]},123)
+		await settle()
+		check(panel.evidence_text().contains("精確意向的拒絕事件" if zh else "Exact-intent rejection event") and panel.evidence_text().contains("外交冷卻尚未結束" if zh else "Diplomatic cooldown active"),"exact rejection receipt omitted")
+		formal.events[0].intent_id="18"
+		panel.set_data({"enabled":true,"groups":[formal.duplicate(true)]},123)
+		await settle()
+		check(not panel.evidence_text().contains("精確意向的拒絕事件" if zh else "Exact-intent rejection event") and not panel.evidence_text().contains("外交冷卻尚未結束" if zh else "Diplomatic cooldown active"),"unlinked rejection falsely attributed to selected intent")
+		formal.meeting_state="expired"
+		formal.reason="model_timeout"
+		formal.events=[]
+		panel.set_data({"enabled":true,"groups":[formal.duplicate(true)]},123)
+		await settle()
+		check(result_label.text.contains("模型回覆逾時" if zh else "Model response timed out") and not result_label.text.contains("原生已確認宣戰" if zh else "Native war declaration confirmed"),"timeout falsely settled conflict")
+		# Sticky progress for long localized labels still permits reading chat.
+		for dims in [Vector2i(720,720),Vector2i(1120,720),Vector2i(1920,1080)]:
+			win.size=dims
+			for px in [12,22,32]:
+				app._set_hud_font_size(px)
+				win._resize()
+				panel._select_page(1)
+				await settle()
+				var visible:=Rect2(Vector2.ZERO,win.size).grow(2)
+				check(agenda_label.is_visible_in_tree() and visible.encloses(agenda_label.get_global_rect()) and result_label.is_visible_in_tree() and visible.encloses(result_label.get_global_rect()),"formal agenda offscreen "+str([zh,dims,px]))
+				check(chat.size.y>=44 and visible.encloses(chat.get_global_rect()),"formal agenda obstructs real dialogue "+str([zh,dims,px]))
+		categories[0].pressed.emit()
+		var ambient:Dictionary=fixture()
+		ambient.groups[0].source="native"
+		panel.set_data(ambient,123)
+		await settle()
+		check(not agenda_label.is_visible_in_tree() and not panel.evidence_text().contains("外交意向" if zh else "Diplomatic intent") and panel.evidence_text().contains("不代表由本次發言造成" if zh else "Not proof of causation"),"ambient conversation inherited formal causal claim")
 	var raw_fixture={"id":"stale-fixture","actor_kind":"tribe","actor_id":1,"tick":100,"evaluated_tick":251,"observation_age_ticks":151,"response_received":true,"status":"stale","source":"model","model":"fixture","profile":"a","latency_ms":11551,"error_kind":"stale","thinking_strength":"deep","max_output_tokens":512,"timeout_ms":45000,"reasoning_support":"unverified","thinking_enabled":false,"reasoning_budget_applied":null,"available_action_count":3}
 	win._set_dialogue_view(false)
 	win._filtered=[raw_fixture]
@@ -556,6 +717,21 @@ func _run() -> void:
 	win._filtered=[{"id":"wait-fixture","actor_kind":"tribe","actor_id":1,"tick":101,"status":"local_rules","source":"local_rules","error_kind":"no_available_actions"}]
 	win._select(0)
 	check(win._status.text.contains("without inference") or win._status.text.contains("不發送推論"),"plural no-available-actions reason missing")
+	# An ordinary validated model decision registers an intent, not a change.
+	for zh in [true,false]:
+		if app.chinese!=zh:app._toggle_language()
+		await settle()
+		var pending_raw:Dictionary=raw_fixture.merged({"id":"pending-diplomacy","status":"diplomacy_proposed","error_kind":null},true)
+		win._filtered=[pending_raw]
+		win._select(0)
+		var pending_label:String="外交意向已登記（未結算）" if zh else "Diplomatic intent recorded, not settled"
+		check(win._status.text.contains(pending_label),"ordinary model diplomacy receipt mislabeled in raw monitor")
+		check(app.ai_panel._report({"outcome":"diplomacy_proposed","tick":100},"tribe",1).contains(pending_label),"ordinary diplomacy receipt mislabeled in agent status panel")
+		var talk:Dictionary=fixture().groups[0].duplicate(true)
+		talk.turns[1].status="diplomacy_proposed"
+		panel.set_data({"enabled":true,"groups":[talk]},123)
+		await settle()
+		check(panel.evidence_text().contains(pending_label) and not panel.evidence_text().contains("原生已確認結盟" if zh else "Native alliance confirmed"),"ordinary intent treated as settled relationship in dialogue evidence")
 	panel.set_data({"enabled":false,"groups":[]},124)
 	await settle()
 	check(list.item_count==0 and panel.selected_group().is_empty(),"disabled or new world retained old conversation")

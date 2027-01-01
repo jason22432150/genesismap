@@ -223,12 +223,12 @@ impl Relations {
         self.change(action, tick, origin)
     }
 
-    pub(crate) fn local(
-        &mut self,
+    pub(crate) fn local_candidate(
+        &self,
         tribes: &[Tribe],
         residents: &[Resident],
         tick: u64,
-    ) -> Option<DiplomaticEvent> {
+    ) -> Option<DiplomaticAction> {
         if !tick.is_multiple_of(LOCAL_INTERVAL) {
             return None;
         }
@@ -278,7 +278,7 @@ impl Relations {
                 kind,
             };
             if self.allows(action, tick).is_ok() {
-                return Some(self.change(action, tick, DiplomaticOrigin::LocalRules));
+                return Some(action);
             }
         }
         None

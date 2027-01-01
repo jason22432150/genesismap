@@ -170,7 +170,12 @@ fn local_nation_policies_are_deterministic_and_respect_pair_cooldown() {
         });
     }
     let mut sim = Simulation::restore(initial).unwrap();
-    let first = advance_until(&mut sim, 40);
+    let opening = advance_until(&mut sim, 40);
+    assert!(opening
+        .iter()
+        .any(|e| matches!(e.kind, EventKind::DiplomaticIntentOpened { .. })));
+    assert_eq!(sim.relation_status(1, 2), RelationStatus::Neutral);
+    let first = advance_until(&mut sim, 55);
     assert!(first.iter().any(|e| matches!(
         e.kind,
         EventKind::Diplomacy {
@@ -196,8 +201,11 @@ fn local_nation_policies_are_deterministic_and_respect_pair_cooldown() {
             })
             .unwrap();
     }
-    let elapsed = advance_until(&mut sim, 120);
-    assert_eq!(advance_until(&mut reopened, 120), elapsed);
+    let until_open = advance_until(&mut sim, 120);
+    assert_eq!(advance_until(&mut reopened, 120), until_open);
+    assert_eq!(sim.relation_status(1, 2), RelationStatus::Allied);
+    let elapsed = advance_until(&mut sim, 135);
+    assert_eq!(advance_until(&mut reopened, 135), elapsed);
     let diplomacy: Vec<_> = elapsed
         .iter()
         .filter_map(|e| match e.kind {
@@ -208,7 +216,7 @@ fn local_nation_policies_are_deterministic_and_respect_pair_cooldown() {
     assert!(matches!(
         diplomacy.as_slice(),
         [(
-            120,
+            135,
             DiplomaticEvent::Changed {
                 origin: DiplomaticOrigin::LocalRules,
                 from: RelationStatus::Allied,

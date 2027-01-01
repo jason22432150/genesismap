@@ -5,7 +5,17 @@ use genesis_core::{
 
 #[test]
 fn stale_directed_diplomacy_cannot_retarget_a_third_tribe() {
-    let mut sim = Simulation::civilization_demo().unwrap();
+    let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+    // The replacement peer is explicitly cooperative so this fixture can
+    // verify the exact pair's successful agenda, not predetermined consent.
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&3)
+        .unwrap()
+        .faith = genesis_core::Faith::Exchange;
+    let mut sim = Simulation::restore(snap).unwrap();
     assert_eq!(
         sim.civic_expected_target(1, CivilizationChoice::Pact),
         Some(2)
@@ -33,6 +43,27 @@ fn stale_directed_diplomacy_cannot_retarget_a_third_tribe() {
     let events = sim
         .settle_civic_target(1, CivilizationChoice::Pact, 3)
         .unwrap();
+    let intent_id = events
+        .iter()
+        .find_map(|e| match e.kind {
+            EventKind::DiplomaticIntentOpened {
+                intent_id,
+                action:
+                    DiplomaticAction {
+                        actor: 1,
+                        target: 3,
+                        kind: DiplomaticKind::Pact,
+                    },
+            } => Some(intent_id),
+            _ => None,
+        })
+        .expect("exact proposal");
+    assert_eq!(sim.relation_status(1, 3), RelationStatus::Neutral);
+    // #3 is in native envoy range but outside the formal model meeting range.
+    let mut events = vec![];
+    for _ in 0..15 {
+        events.extend(sim.step());
+    }
     assert!(events.iter().any(|e| matches!(
         e.kind,
         EventKind::Diplomacy {
@@ -46,6 +77,15 @@ fn stale_directed_diplomacy_cannot_retarget_a_third_tribe() {
             }
         }
     )));
+    assert_eq!(
+        sim.diplomatic_intents()
+            .iter()
+            .find(|i| i.id == intent_id)
+            .unwrap()
+            .turns
+            .len(),
+        5
+    );
     assert_eq!(sim.relation_status(1, 3), RelationStatus::Allied);
     assert_eq!(sim.snapshot().pending, before.pending);
     assert_eq!(

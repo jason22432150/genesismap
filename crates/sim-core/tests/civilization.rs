@@ -32,6 +32,24 @@ fn life_and_civilization_choices_are_real_and_saved() {
             choice: CivilizationChoice::Pact
         }
     ));
+    assert!(
+        sim.snapshot().relations.is_empty(),
+        "proposal is not settlement"
+    );
+    let pending = sim.diplomatic_intents().pop().unwrap();
+    assert!(sim.claim_diplomatic_intent(pending.id));
+    assert!(matches!(
+        sim.settle_claimed_diplomacy(
+            pending.id,
+            pending.action,
+            genesis_core::DiplomaticResolution::BilateralAccepted
+        )
+        .unwrap()
+        .kind,
+        EventKind::Diplomacy {
+            event: genesis_core::DiplomaticEvent::Changed { .. }
+        }
+    ));
     assert!(!sim.snapshot().relations.is_empty());
     for _ in 0..300 {
         sim.step();
@@ -239,15 +257,30 @@ fn diplomatic_history_attributes_model_and_offline_civic_decisions() {
         },
     })
     .unwrap();
-    assert!(sim.step().iter().any(|e| matches!(
-        e.kind,
+    assert!(sim
+        .step()
+        .iter()
+        .any(|e| matches!(e.kind, EventKind::DiplomaticIntentOpened { .. })));
+    assert!(sim.snapshot().relations.is_empty());
+    let pending = sim.diplomatic_intents().pop().unwrap();
+    assert_eq!(pending.origin, DiplomaticOrigin::Model);
+    assert!(sim.claim_diplomatic_intent(pending.id));
+    // Core trusted-host settlement fixture; actual ticket/turn proof covered by bridge tests.
+    assert!(matches!(
+        sim.settle_claimed_diplomacy(
+            pending.id,
+            pending.action,
+            genesis_core::DiplomaticResolution::BilateralAccepted
+        )
+        .unwrap()
+        .kind,
         EventKind::Diplomacy {
             event: DiplomaticEvent::Changed {
                 origin: DiplomaticOrigin::Model,
                 ..
             }
         }
-    )));
+    ));
     let mut local = false;
     for _ in 0..240 {
         local |= sim.step().iter().any(|e| {

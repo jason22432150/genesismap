@@ -3,8 +3,9 @@
 use genesis_ai::{AgentId, Ticket};
 use genesis_core::{
     BilateralAgreement, BilateralReadiness, BilateralTradeReadiness, BilateralTradeRejection,
-    BilateralTradeTerms, Commodity, DiplomaticEvent, DiplomaticRejection, EconomyEvent, Event,
-    EventKind, Relation, RelationStatus, Simulation,
+    BilateralTradeTerms, Commodity, DiplomaticEndReason, DiplomaticEvent, DiplomaticIntentView,
+    DiplomaticKind, DiplomaticRejection, DiplomaticResolution, EconomyEvent, Event, EventKind,
+    Relation, RelationStatus, Simulation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -49,6 +50,9 @@ enum Intent {
     Decline,
     Defer,
     End,
+    Warn,
+    Respond,
+    ConfirmEscalation,
 }
 
 fn commodity_zh(c: Commodity) -> &'static str {
@@ -144,9 +148,22 @@ enum Agenda {
     Trade,
     Pact,
     Peace,
+    War,
+    Betray,
     Discussion,
 }
 impl Agenda {
+    fn for_intent(kind: DiplomaticKind) -> Self {
+        match kind {
+            DiplomaticKind::Pact => Self::Pact,
+            DiplomaticKind::Peace => Self::Peace,
+            DiplomaticKind::DeclareWar => Self::War,
+            DiplomaticKind::Betray => Self::Betray,
+        }
+    }
+    fn escalates(self) -> bool {
+        matches!(self, Self::War | Self::Betray)
+    }
     fn choose(sim: &Simulation, actor: u64, peer: u64, stamp: PairStamp) -> Self {
         if stamp.legal_agreement() == Some(BilateralAgreement::Peace) {
             return Self::Peace;
@@ -252,6 +269,8 @@ enum Phase {
     Discussing,
     Proposed,
     AwaitingConfirmation,
+    AwaitingEscalationResponse,
+    AwaitingEscalationConfirmation,
     Confirmed,
     Rejected,
     Declined,
@@ -270,6 +289,8 @@ impl Phase {
                 | Self::Discussing
                 | Self::Proposed
                 | Self::AwaitingConfirmation
+                | Self::AwaitingEscalationResponse
+                | Self::AwaitingEscalationConfirmation
         )
     }
     fn agenda_stage(self) -> &'static str {
@@ -277,7 +298,8 @@ impl Phase {
             Self::Inviting | Self::AwaitingResponse => "opening",
             Self::Discussing => "discussion",
             Self::Proposed => "proposal",
-            Self::AwaitingConfirmation => "confirmation",
+            Self::AwaitingConfirmation | Self::AwaitingEscalationConfirmation => "confirmation",
+            Self::AwaitingEscalationResponse => "response",
             _ => "result",
         }
     }
@@ -407,6 +429,7 @@ struct Meeting {
     pair: [u64; 2],
     stamp: PairStamp,
     agenda: Agenda,
+    intent: Option<DiplomaticIntentView>,
     expected: u64,
     deadline_ms: u64,
     phase: Phase,
@@ -437,6 +460,10 @@ impl Meeting {
     }
     fn valid(&self, sim: &Simulation) -> bool {
         PairStamp::current(sim, self.pair[0], self.pair[1]) == Some(self.stamp)
+            && self
+                .intent
+                .as_ref()
+                .is_none_or(|intent| sim.diplomatic_intent_is_live(intent.id))
     }
     fn matches_binding(&self, binding: MeetingBinding, epoch: u64) -> bool {
         self.phase.active()
@@ -458,6 +485,13 @@ impl Meeting {
     }
     fn discussion_ready(&self) -> bool {
         self.discussion_sides().len() == 2
+    }
+    fn agenda_stage(&self) -> &'static str {
+        if self.phase == Phase::Discussing && self.agenda.escalates() && self.discussion_ready() {
+            "warning"
+        } else {
+            self.phase.agenda_stage()
+        }
     }
     fn relation_agreement(&self) -> Option<BilateralAgreement> {
         match self.agenda {
@@ -489,6 +523,18 @@ impl Meeting {
             .collect()
     }
     fn native_readiness(&self, sim: &Simulation) -> Option<MeetingReadiness> {
+        // Claimed intent evidence and native cooldowns remain authoritative
+        // before each model dispatch, not only at eventual settlement.
+        if let Some(intent) = &self.intent {
+            return Some(match sim.claimed_diplomatic_ready_tick(intent.id) {
+                Some(ready_tick) if ready_tick > sim.tick() => MeetingReadiness::CoolingDown {
+                    ready_tick,
+                    trade: false,
+                },
+                Some(_) if sim.claimed_diplomatic_readiness(intent.id) => MeetingReadiness::Ready,
+                _ => MeetingReadiness::DiplomacyRejected(DiplomaticRejection::InvalidTransition),
+            });
+        }
         if let Some(offer) = self.offer {
             return Some(match offer.agreement {
                 MeetingProposal::Relation(a) => sim
@@ -549,6 +595,10 @@ impl Meeting {
                 let mut out = vec![Decline, Defer, End];
                 if !self.discussion_ready() {
                     out.insert(0, Discuss);
+                } else if self.agenda.escalates() {
+                    if self.expected == self.pair[0] {
+                        out.push(Warn);
+                    }
                 } else if self.agenda != Agenda::Discussion {
                     out.push(Propose);
                 }
@@ -584,6 +634,8 @@ impl Meeting {
                 }
                 out
             }
+            Phase::AwaitingEscalationResponse => vec![Respond, Decline, Defer, End],
+            Phase::AwaitingEscalationConfirmation => vec![ConfirmEscalation, Decline, Defer, End],
             _ => vec![],
         }
     }
@@ -665,8 +717,8 @@ impl Meeting {
                     }
                 ) {
                     (
-                        "原生核心已確認雙方協議。".into(),
-                        "The native core confirmed the bilateral agreement.".into(),
+                        if self.agenda.escalates() { "原生核心驗證並結算發起方的外交決定。".into() } else { "原生核心已確認雙方協議。".into() },
+                        if self.agenda.escalates() { "The native core validated the initiator's diplomatic decision.".into() } else { "The native core confirmed the bilateral agreement.".into() },
                     )
                 } else {
                     (
@@ -674,7 +726,8 @@ impl Meeting {
                         "The native core rejected the agreement; the relation did not change.".into(),
                     )
                 };
-                vec![json!({"tick":event.tick,"text_zh":zh,"text_en":en,"native_event":event})]
+                vec![json!({"tick":event.tick,"text_zh":zh,"text_en":en,"native_event":event,
+                    "intent_id":self.intent.as_ref().map(|i|i.id.to_string())})]
             })
             .unwrap_or_default();
         let reason = if self.native_wait.is_some() {
@@ -686,13 +739,22 @@ impl Meeting {
             "id":format!("meeting:{}",self.id),"meeting_id":self.id.to_string(),
             "title_zh":format!("外交會議 {} ↔ {}",self.pair[0],self.pair[1]),
             "title_en":format!("Meeting {} ↔ {}",self.pair[0],self.pair[1]),
-            "kind":"meeting","agenda":self.agenda,"participants":self.pair.iter().map(|id|json!({"kind":"tribe","id":id})).collect::<Vec<_>>(),
+            "kind":"meeting","source":"model","agenda":self.agenda,
+            "intent_id":self.intent.as_ref().map(|i|i.id.to_string()),
+            "initiator_source":self.intent.as_ref().map(|i|i.origin),
+            "intent_trigger":self.intent.as_ref().map(|i|i.trigger),
+            "intent_action":self.intent.as_ref().map(|i|i.action),
+            "intent_evidence":self.intent.as_ref().map(|i|i.evidence),
+            "intent_relation":self.intent.as_ref().and_then(|i|i.relation),
+            "intent_opened_tick":self.intent.as_ref().map(|i|i.opened_tick),
+            "intent_deadline_tick":self.intent.as_ref().map(|i|i.deadline_tick),
+            "participants":self.pair.iter().map(|id|json!({"kind":"tribe","id":id})).collect::<Vec<_>>(),
             "turns":self.turns.iter().map(|t|t.view(self.id)).collect::<Vec<_>>(),"events":native_events,
             "meeting_state":self.phase,"status":self.phase,"reason":reason,"meeting_reason":reason,
             "expected_speaker":if self.phase.active(){Some(self.expected)}else{None},
             "waiting_for_model":self.bound.is_some(),"offer":self.offer.map(Offer::view),"clarification_turns":self.offer.map(|o|o.clarification_turns),
             "attempts_dispatched":self.attempts,"attempts_limit":self.limit.attempts(),"attempts_remaining":self.limit.attempts().saturating_sub(self.attempts),"deadline_seconds":self.limit.deadline_seconds(),"invalid_retry_used":self.invalid_retry_used,
-            "agenda_stage":self.phase.agenda_stage(),"discussion_sides":self.discussion_sides(),"discussion_ready":self.discussion_ready(),
+            "agenda_stage":self.agenda_stage(),"discussion_sides":self.discussion_sides(),"discussion_ready":self.discussion_ready(),
         });
         view.as_object_mut().expect("object").extend(
             self.native_wait_fields()
@@ -823,6 +885,38 @@ impl MeetingLedger {
         peer: u64,
         limit: MeetingLimit,
     ) -> Option<u64> {
+        self.open_fixed(sim, now_ms, initiator, peer, limit, None)
+    }
+    /// The native intent was already claimed by the runtime; no alternate
+    /// agenda or opponent may replace it, even if resources permit trade.
+    pub fn open_intent(
+        &mut self,
+        sim: &Simulation,
+        now_ms: u64,
+        intent: DiplomaticIntentView,
+        limit: MeetingLimit,
+    ) -> Option<u64> {
+        if !sim.diplomatic_intent_is_live(intent.id) {
+            return None;
+        }
+        self.open_fixed(
+            sim,
+            now_ms,
+            intent.action.actor,
+            intent.action.target,
+            limit,
+            Some(intent),
+        )
+    }
+    fn open_fixed(
+        &mut self,
+        sim: &Simulation,
+        now_ms: u64,
+        initiator: u64,
+        peer: u64,
+        limit: MeetingLimit,
+        intent: Option<DiplomaticIntentView>,
+    ) -> Option<u64> {
         let now = self.clock(now_ms);
         if !self.can_open(sim, now, initiator, peer) {
             return None;
@@ -844,7 +938,11 @@ impl MeetingLedger {
             epoch: self.epoch,
             pair: [initiator, peer],
             stamp,
-            agenda: Agenda::choose(sim, initiator, peer, stamp),
+            agenda: intent.as_ref().map_or_else(
+                || Agenda::choose(sim, initiator, peer, stamp),
+                |i| Agenda::for_intent(i.action.kind),
+            ),
+            intent,
             expected: initiator,
             deadline_ms,
             phase: Phase::Inviting,
@@ -864,6 +962,30 @@ impl MeetingLedger {
         });
         self.touched();
         Some(id)
+    }
+    pub fn intent_active(&self, id: u64) -> bool {
+        self.groups
+            .iter()
+            .any(|m| m.phase.active() && m.intent.as_ref().is_some_and(|i| i.id == id))
+    }
+    pub fn intent_end_reason(&self, id: u64) -> DiplomaticEndReason {
+        self.groups
+            .iter()
+            .find(|m| m.intent.as_ref().is_some_and(|i| i.id == id))
+            .map_or(DiplomaticEndReason::AuthorizationChanged, |m| {
+                match m.reason {
+                    Some("deadline" | "model_timeout") => DiplomaticEndReason::Deadline,
+                    Some("participant_declined") => DiplomaticEndReason::ParticipantDeclined,
+                    Some("world_conditions_changed" | "native_rejected") => {
+                        DiplomaticEndReason::WorldConditionsChanged
+                    }
+                    Some("authorization_changed") => DiplomaticEndReason::AuthorizationChanged,
+                    Some(
+                        "model_no_response" | "model_response_invalid" | "invalid_meeting_intent",
+                    ) => DiplomaticEndReason::ModelFailed,
+                    _ => DiplomaticEndReason::NoConsensus,
+                }
+            })
     }
     fn ready(&self, sim: &Simulation, now_ms: u64, actor: AgentId) -> Option<&Meeting> {
         let AgentId::Tribe(id) = actor else {
@@ -929,7 +1051,15 @@ impl MeetingLedger {
             "native_readiness":if m.native_readiness(sim).is_some(){Some("ready")}else{None},
             "requires_current_native_validation":true,
 
-            "allowed_intents":allowed,"agenda":m.agenda,"agenda_stage":m.phase.agenda_stage(),
+            "allowed_intents":allowed,"agenda":m.agenda,"agenda_stage":m.agenda_stage(),
+            "intent_id":m.intent.as_ref().map(|i|i.id.to_string()),
+            "intent_action":m.intent.as_ref().map(|i|i.action),
+            "intent_trigger":m.intent.as_ref().map(|i|i.trigger),
+            "initiator_source":m.intent.as_ref().map(|i|i.origin),
+            "intent_evidence":m.intent.as_ref().map(|i|i.evidence),
+            "intent_relation":m.intent.as_ref().and_then(|i|i.relation),
+            "intent_opened_tick":m.intent.as_ref().map(|i|i.opened_tick),
+            "intent_deadline_tick":m.intent.as_ref().map(|i|i.deadline_tick),
             "discussion_sides":m.discussion_sides(),"discussion_ready":m.discussion_ready(),"decision_required":!allowed.contains(&Intent::Discuss),"latest_public_turn":m.turns.last().map(Turn::public_intent),
             "potential_agreement":agreement,"allowed_proposals":ids,"trade_options":trade_options,
             "proposal":m.offer.map(Offer::view),"clarification_turns":m.offer.map(|o|o.clarification_turns),
@@ -1199,6 +1329,7 @@ impl MeetingLedger {
         // any late response after a counterproposal changes the offer token.
         m.version = m.version.saturating_add(1);
         let mut accepted = None;
+        let mut escalation_confirmed = false;
         let token = if response.intent == Intent::Propose {
             Some(m.version)
         } else {
@@ -1262,6 +1393,20 @@ impl MeetingLedger {
                 }
                 _ => unreachable!("validated acceptance phase"),
             },
+            Intent::Warn => {
+                m.phase = Phase::AwaitingEscalationResponse;
+                m.expected = m.other(actor);
+            }
+            Intent::Respond | Intent::Decline if m.phase == Phase::AwaitingEscalationResponse => {
+                // An explicit refusal to discuss is a response, not
+                // consent. Only the initiator may independently escalate.
+                m.phase = Phase::AwaitingEscalationConfirmation;
+                m.expected = m.pair[0];
+            }
+            Intent::ConfirmEscalation => {
+                escalation_confirmed = true;
+            }
+            Intent::Respond => unreachable!("validated warning response"),
             Intent::Decline => m.finish(Phase::Declined, "participant_declined", now),
             Intent::Defer => m.finish(Phase::Deferred, "participant_deferred", now),
             Intent::End => {
@@ -1272,47 +1417,88 @@ impl MeetingLedger {
                 }
             }
         }
-        let result = accepted.and_then(|offer| {
-            let target = m.other(offer.proposer);
-            match offer.agreement {
-                MeetingProposal::Relation(agreement) => {
-                    let event = sim.settle_bilateral_agreement(offer.proposer, target, agreement);
-                    let (phase, reason) = if matches!(
-                        event.kind,
-                        EventKind::Diplomacy {
-                            event: DiplomaticEvent::Changed { .. }
-                        }
-                    ) {
-                        (Phase::Confirmed, "native_confirmed")
-                    } else {
-                        (Phase::Rejected, "native_rejected")
-                    };
-                    if let EventKind::Diplomacy {
-                        event: DiplomaticEvent::Rejected { reason, .. },
-                    } = event.kind
-                    {
-                        m.native_rejection = Some(reason);
-                    }
-                    m.native_event = Some(event.clone());
-                    m.finish(phase, reason, now);
-                    Some(event)
+        let claimed_resolution = if escalation_confirmed {
+            Some(DiplomaticResolution::EscalationAfterResponse)
+        } else if accepted.is_some() && m.intent.is_some() {
+            Some(DiplomaticResolution::BilateralAccepted)
+        } else {
+            None
+        };
+        let result = if let Some(resolution) = claimed_resolution {
+            let event = m.intent.as_ref().and_then(|intent| {
+                // The initial proposer is fixed for a claimed agreement,
+                // never a substitute target from the surrounding world.
+                if accepted.is_some_and(|offer| offer.proposer != intent.action.actor) {
+                    return None;
                 }
-                MeetingProposal::Trade(terms) => {
-                    match sim.settle_bilateral_trade(offer.proposer, target, terms) {
-                        Ok(event) => {
-                            m.native_event = Some(event.clone());
-                            m.finish(Phase::Confirmed, "native_confirmed", now);
-                            Some(event)
-                        }
-                        Err(reason) => {
-                            m.trade_rejection = Some(reason);
-                            m.finish(Phase::Rejected, "native_rejected", now);
-                            None
-                        }
+                sim.settle_claimed_diplomacy(intent.id, intent.action, resolution)
+            });
+            if let Some(event) = &event {
+                m.native_event = Some(event.clone());
+                if let EventKind::Diplomacy {
+                    event: DiplomaticEvent::Rejected { reason, .. },
+                } = event.kind
+                {
+                    m.native_rejection = Some(reason);
+                    m.finish(Phase::Rejected, "native_rejected", now);
+                } else if matches!(
+                    event.kind,
+                    EventKind::Diplomacy {
+                        event: DiplomaticEvent::Changed { .. }
                     }
+                ) {
+                    m.finish(Phase::Confirmed, "native_confirmed", now);
+                } else {
+                    m.finish(Phase::Rejected, "native_rejected", now);
                 }
+            } else {
+                m.finish(Phase::Rejected, "native_rejected", now);
             }
-        });
+            event
+        } else {
+            accepted.and_then(|offer| {
+                let target = m.other(offer.proposer);
+                match offer.agreement {
+                    MeetingProposal::Relation(agreement) => {
+                        let event =
+                            sim.settle_bilateral_agreement(offer.proposer, target, agreement);
+                        let (phase, reason) = if matches!(
+                            event.kind,
+                            EventKind::Diplomacy {
+                                event: DiplomaticEvent::Changed { .. }
+                            }
+                        ) {
+                            (Phase::Confirmed, "native_confirmed")
+                        } else {
+                            (Phase::Rejected, "native_rejected")
+                        };
+                        if let EventKind::Diplomacy {
+                            event: DiplomaticEvent::Rejected { reason, .. },
+                        } = event.kind
+                        {
+                            m.native_rejection = Some(reason);
+                        }
+                        m.native_event = Some(event.clone());
+                        m.finish(phase, reason, now);
+                        Some(event)
+                    }
+                    MeetingProposal::Trade(terms) => {
+                        match sim.settle_bilateral_trade(offer.proposer, target, terms) {
+                            Ok(event) => {
+                                m.native_event = Some(event.clone());
+                                m.finish(Phase::Confirmed, "native_confirmed", now);
+                                Some(event)
+                            }
+                            Err(reason) => {
+                                m.trade_rejection = Some(reason);
+                                m.finish(Phase::Rejected, "native_rejected", now);
+                                None
+                            }
+                        }
+                    }
+                }
+            })
+        };
         if m.phase.active() {
             if m.turns.len() >= m.limit.attempts() {
                 m.finish(Phase::NoConsensus, "round_limit", now);
@@ -1430,6 +1616,279 @@ mod tests {
             .any(|v| v == intent)
     }
 
+    fn claimed_pact(sim: &mut Simulation) -> DiplomaticIntentView {
+        use genesis_core::CivilizationChoice;
+        let target = sim
+            .civic_expected_target(1, CivilizationChoice::Pact)
+            .unwrap();
+        sim.settle_civic_target(1, CivilizationChoice::Pact, target)
+            .unwrap();
+        let id = sim.diplomatic_intents().last().unwrap().id;
+        assert!(sim.claim_diplomatic_intent(id));
+        sim.diplomatic_intents()
+            .into_iter()
+            .find(|i| i.id == id)
+            .unwrap()
+    }
+    #[test]
+    fn claimed_pact_waits_for_peer_native_cooldown_before_any_model_dispatch() {
+        let mut snap = pact_sim().snapshot();
+        snap.tick = 61;
+        let peer = snap
+            .civilization
+            .as_mut()
+            .unwrap()
+            .cultures
+            .get_mut(&2)
+            .unwrap();
+        peer.last_decision = 60;
+        peer.last_model_decision = 60;
+        let mut sim = Simulation::restore(snap).unwrap();
+        let claim = claimed_pact(&mut sim);
+        assert_eq!(claim.action.target, 2);
+        let mut ledger = MeetingLedger::default();
+        ledger
+            .open_intent(&sim, 0, claim, MeetingLimit::default())
+            .unwrap();
+        ledger.maintain(&sim, 1, |_| true);
+        assert!(ledger.context(&sim, 2, AgentId::Tribe(1)).is_none());
+        let group = &ledger.view()["groups"][0];
+        assert_eq!(group["meeting_reason"], "waiting_for_native_cooldown");
+        assert_eq!(group["native_ready_tick"], 160);
+        assert_eq!(group["attempts_dispatched"], 0);
+    }
+
+    fn claimed_food_war(sim: &mut Simulation) -> DiplomaticIntentView {
+        sim.settle_food_dispute_target(1, 2).unwrap();
+        let id = sim.diplomatic_intents().last().unwrap().id;
+        assert!(sim.claim_diplomatic_intent(id));
+        sim.diplomatic_intents()
+            .into_iter()
+            .find(|i| i.id == id)
+            .unwrap()
+    }
+    fn food_war() -> Simulation {
+        let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+        snap.tribes[0].economy.stock.food = 0;
+        snap.tribes[1].economy.stock.food = 25;
+        for r in &mut snap.entities {
+            if r.tribe_id == Some(1) {
+                r.hunger = 80;
+                r.food = 0;
+            }
+        }
+        Simulation::restore(snap).unwrap()
+    }
+    const WARN: &str =
+        r#"{"action":"wait","meeting_intent":"warn","speech":"糧食不足，我們可能為此宣戰。"}"#;
+    const RESPOND: &str =
+        r#"{"action":"wait","meeting_intent":"respond","speech":"我們理解，但不能同意這個作法。"}"#;
+    const ESCALATE: &str =
+        r#"{"action":"wait","meeting_intent":"confirm_escalation","speech":"我仍決定為此開戰。"}"#;
+
+    #[test]
+    fn claimed_pact_ignores_trade_candidates_and_settles_exact_pair_only_after_both_accept() {
+        let mut sim = Simulation::civilization_demo().unwrap();
+        let claim = claimed_pact(&mut sim);
+        let target = claim.action.target;
+        assert!(!sim.bilateral_trade_candidates(1, target).is_empty());
+        let mut ledger = MeetingLedger::default();
+        ledger
+            .open_intent(&sim, 0, claim.clone(), MeetingLimit::default())
+            .unwrap();
+        for (i, actor, text) in [
+            (1, 1, INVITE),
+            (2, target, ACCEPT),
+            (3, 1, DISCUSS_NEED),
+            (4, target, DISCUSS_REPLY),
+            (5, 1, PROPOSE),
+            (6, target, ACCEPT),
+        ] {
+            let ctx = ledger.context(&sim, i * 10, AgentId::Tribe(actor)).unwrap();
+            assert_eq!(ctx.input["agenda"], "pact");
+            assert_eq!(ctx.input["intent_id"], claim.id.to_string());
+            assert_eq!(ctx.input["intent_action"], json!(claim.action));
+            assert!(talk(&mut ledger, &mut sim, actor, i, i * 10, text).is_none());
+            assert_eq!(sim.relation_status(1, target), RelationStatus::Neutral);
+        }
+        let event = talk(&mut ledger, &mut sim, 1, 7, 70, ACCEPT).unwrap();
+        assert!(
+            matches!(event.kind,EventKind::Diplomacy{event:DiplomaticEvent::Changed{action,origin:genesis_core::DiplomaticOrigin::Model,..}} if action==claim.action)
+        );
+        assert_eq!(sim.relation_status(1, target), RelationStatus::Allied);
+        let row = &ledger.view()["groups"][0];
+        assert_eq!(row["meeting_state"], "confirmed");
+        assert_eq!(row["events"][0]["intent_id"], claim.id.to_string());
+        assert_eq!(row["events"][0]["native_event"], json!(event));
+        assert_eq!(
+            sim.diplomatic_intents().last().unwrap().status,
+            genesis_core::DiplomaticIntentStatus::Confirmed
+        );
+    }
+    #[test]
+    fn declared_war_requires_warning_peer_response_and_independent_initiator_confirmation() {
+        let mut sim = food_war();
+        let claim = claimed_food_war(&mut sim);
+        let mut ledger = MeetingLedger::default();
+        ledger
+            .open_intent(&sim, 0, claim.clone(), MeetingLimit::default())
+            .unwrap();
+        for (i, actor, text) in [
+            (1, 1, INVITE),
+            (2, 2, ACCEPT),
+            (3, 1, DISCUSS_NEED),
+            (4, 2, DISCUSS_REPLY),
+            (5, 1, WARN),
+            (6, 2, RESPOND),
+        ] {
+            let ctx = ledger.context(&sim, i * 10, AgentId::Tribe(actor)).unwrap();
+            assert_eq!(ctx.input["agenda"], "war");
+            assert!(!has_intent(&ctx, "propose"));
+            assert!(!has_intent(&ctx, "confirm_escalation"));
+            assert!(talk(&mut ledger, &mut sim, actor, i, i * 10, text).is_none());
+            assert_eq!(sim.relation_status(1, 2), RelationStatus::Neutral);
+        }
+        assert!(ledger.context(&sim, 70, AgentId::Tribe(2)).is_none());
+        let event = talk(&mut ledger, &mut sim, 1, 7, 70, ESCALATE).unwrap();
+        assert!(
+            matches!(event.kind,EventKind::Diplomacy{event:DiplomaticEvent::Changed{action,origin:genesis_core::DiplomaticOrigin::Model,..}} if action==claim.action)
+        );
+        assert_eq!(sim.relation_status(1, 2), RelationStatus::Hostile);
+    }
+    #[test]
+    fn fixed_peace_and_betrayal_do_not_use_unrelated_agendas_or_implicit_consent() {
+        use genesis_core::CivilizationChoice;
+        for (choice, from, to, agenda) in [
+            (
+                CivilizationChoice::Peace,
+                RelationStatus::Hostile,
+                RelationStatus::Neutral,
+                "peace",
+            ),
+            (
+                CivilizationChoice::Betray,
+                RelationStatus::Allied,
+                RelationStatus::Hostile,
+                "betray",
+            ),
+        ] {
+            let mut snap = food_war().snapshot();
+            snap.tick = 100;
+            snap.relations = vec![Relation {
+                a: 1,
+                b: 2,
+                status: from,
+                cooldown_until: 60,
+            }];
+            let mut sim = Simulation::restore(snap).unwrap();
+            assert_eq!(sim.civic_expected_target(1, choice), Some(2));
+            sim.settle_civic_target(1, choice, 2).unwrap();
+            let id = sim.diplomatic_intents().last().unwrap().id;
+            assert!(sim.claim_diplomatic_intent(id));
+            let claim = sim.diplomatic_intents().last().unwrap().clone();
+            let mut ledger = MeetingLedger::default();
+            ledger
+                .open_intent(&sim, 0, claim.clone(), MeetingLimit::default())
+                .unwrap();
+            for (i, actor, text) in [
+                (1, 1, INVITE),
+                (2, 2, ACCEPT),
+                (3, 1, DISCUSS_NEED),
+                (4, 2, DISCUSS_REPLY),
+            ] {
+                let ctx = ledger.context(&sim, i * 10, AgentId::Tribe(actor)).unwrap();
+                assert_eq!(ctx.input["agenda"], agenda);
+                assert!(talk(&mut ledger, &mut sim, actor, i, i * 10, text).is_none());
+                assert_eq!(sim.relation_status(1, 2), from);
+            }
+            if choice == CivilizationChoice::Peace {
+                const PROPOSE_PEACE: &str = r#"{"action":"wait","meeting_intent":"propose","proposal":"peace","speech":"我提議停戰，大家恢復安定生活。"}"#;
+                talk(&mut ledger, &mut sim, 1, 5, 50, PROPOSE_PEACE);
+                talk(&mut ledger, &mut sim, 2, 6, 60, ACCEPT);
+            } else {
+                talk(&mut ledger, &mut sim, 1, 5, 50, WARN);
+                // An explicit objection is not agreement, and does not
+                // itself settle the relation. Final choice belongs to actor.
+                talk(&mut ledger, &mut sim, 2, 6, 60, DECLINE);
+            }
+            assert_eq!(sim.relation_status(1, 2), from);
+            let ev = talk(
+                &mut ledger,
+                &mut sim,
+                1,
+                7,
+                70,
+                if choice == CivilizationChoice::Peace {
+                    ACCEPT
+                } else {
+                    ESCALATE
+                },
+            )
+            .unwrap();
+            assert!(
+                matches!(ev.kind,EventKind::Diplomacy{event:DiplomaticEvent::Changed{action,..}} if action==claim.action)
+            );
+            assert_eq!(sim.relation_status(1, 2), to);
+        }
+    }
+    #[test]
+    fn warning_timeout_or_early_rejection_cannot_become_war() {
+        for response in [false, true] {
+            let mut sim = food_war();
+            let claim = claimed_food_war(&mut sim);
+            let mut ledger = MeetingLedger::default();
+            ledger
+                .open_intent(&sim, 0, claim.clone(), MeetingLimit::default())
+                .unwrap();
+            talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
+            if !response {
+                talk(&mut ledger, &mut sim, 2, 2, 20, DECLINE);
+                assert_eq!(ledger.view()["groups"][0]["meeting_state"], "declined");
+                assert_eq!(
+                    ledger.intent_end_reason(claim.id),
+                    DiplomaticEndReason::ParticipantDeclined
+                );
+            } else {
+                for (i, actor, text) in [
+                    (2, 2, ACCEPT),
+                    (3, 1, DISCUSS_NEED),
+                    (4, 2, DISCUSS_REPLY),
+                    (5, 1, WARN),
+                ] {
+                    talk(&mut ledger, &mut sim, actor, i, i * 10, text);
+                }
+                ledger.maintain(&sim, MeetingLimit::default().deadline_ms(), |_| true);
+                assert_eq!(ledger.view()["groups"][0]["meeting_state"], "expired");
+                assert_eq!(
+                    ledger.intent_end_reason(claim.id),
+                    DiplomaticEndReason::Deadline
+                );
+            }
+            assert!(!ledger.intent_active(claim.id));
+            assert_eq!(sim.relation_status(1, 2), RelationStatus::Neutral);
+            assert!(sim.cancel_diplomatic_intent(claim.id, ledger.intent_end_reason(claim.id)));
+            assert!(sim
+                .settle_claimed_diplomacy(
+                    claim.id,
+                    claim.action,
+                    DiplomaticResolution::EscalationAfterResponse
+                )
+                .is_none());
+        }
+    }
+    #[test]
+    fn escalation_intents_are_public_typed_and_cannot_carry_arbitrary_targets() {
+        for intent in ["warn", "respond", "confirm_escalation"] {
+            let wire = json!({"action":"wait","meeting_intent":intent,"speech":"我們要談談村莊現在的危機。"});
+            assert!(parse_response(&wire.to_string()).is_some(), "{intent}");
+            let mut malformed = wire.clone();
+            malformed["target"] = json!(42);
+            assert!(parse_response(&malformed.to_string()).is_none());
+            malformed = wire;
+            malformed["speech"] = json!("");
+            assert!(parse_response(&malformed.to_string()).is_none());
+        }
+    }
     #[test]
     fn meeting_discussion_must_advance_instead_of_looping() {
         let mut sim = pact_sim();

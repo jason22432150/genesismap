@@ -830,6 +830,7 @@ pub enum PublicOutcome {
     PledgeRecorded,
     CrisisRecorded,
     DisputeRecorded,
+    DiplomacyProposed,
     Rejected,
     Wait,
     Fallback,
@@ -896,13 +897,52 @@ struct Decision {
     strategy: Option<StrategyFacts>,
     backend_aware: bool,
     directed_targets: Option<[Option<u64>; DIRECTED_CHOICES.len()]>,
+    directed_relations: [Option<genesis_core::Relation>; DIRECTED_CHOICES.len()],
+    dispute_relation: Option<genesis_core::Relation>,
     social_targets: Option<[Option<u64>; DIRECTED_SOCIAL_CHOICES.len()]>,
     available_proposals: Option<Vec<Proposal>>,
     thinking: Option<SelectedThinking>,
     meeting_expected: bool,
     major_event: bool,
 }
+fn directed_relation_stamps(
+    world: &Simulation,
+    actor: AgentId,
+    targets: Option<[Option<u64>; DIRECTED_CHOICES.len()]>,
+) -> [Option<genesis_core::Relation>; DIRECTED_CHOICES.len()] {
+    match (actor, targets) {
+        (AgentId::Tribe(id), Some(targets)) => {
+            targets.map(|target| target.and_then(|peer| world.relation_record(id, peer)))
+        }
+        _ => [None; DIRECTED_CHOICES.len()],
+    }
+}
+
+fn dispute_relation_stamp(
+    world: &Simulation,
+    actor: AgentId,
+    observation: &Observation,
+) -> Option<genesis_core::Relation> {
+    match actor {
+        AgentId::Tribe(id) => observation
+            .dispute_target()
+            .and_then(|peer| world.relation_record(id, peer)),
+        _ => None,
+    }
+}
+
 impl Decision {
+    fn same_directed_target(
+        &self,
+        world: &Simulation,
+        actor: u64,
+        choice: genesis_core::CivilizationChoice,
+        index: usize,
+        target: u64,
+    ) -> bool {
+        world.civic_expected_target(actor, choice) == Some(target)
+            && world.relation_record(actor, target) == self.directed_relations[index]
+    }
     fn attempt_ms(&self) -> u64 {
         if let Some(selected) = self.thinking {
             if self.meeting_expected || self.strategy.is_some() {
@@ -1610,7 +1650,7 @@ impl Scheduler {
                 if proposal==Proposal::Wait {return false;}
                 if let Some((choice,index))=directed_choice(proposal) {
                     return decision.observation.civilization_identity(&current)
-                        && matches!(actor,AgentId::Tribe(id) if decision.directed_targets.and_then(|t|t[index]).is_some_and(|target|world.civic_expected_target(id,choice)==Some(target)));
+                        && matches!(actor,AgentId::Tribe(id) if decision.directed_targets.and_then(|t|t[index]).is_some_and(|target|decision.same_directed_target(world,id,choice,index,target)));
                 }
                 if let Some((choice,index))=directed_social_choice(proposal) {
                     return decision.observation.civilization_identity(&current)
@@ -1632,7 +1672,7 @@ impl Scheduler {
                     Proposal::Civilization {choice:genesis_core::CivilizationChoice::FoodDispute} => {
                         if !decision.observation.civilization_identity(&current) {return false;}
                         let AgentId::Tribe(tribe_id)=actor else {return false;};
-                        decision.observation.dispute_target().filter(|t|current.dispute_target()==Some(*t)).map(|expected_target|genesis_core::ModelAction::FoodDispute {tribe_id,expected_target})
+                        decision.observation.dispute_target().filter(|t|current.dispute_target()==Some(*t) && world.relation_record(tribe_id,*t)==decision.dispute_relation).map(|expected_target|genesis_core::ModelAction::FoodDispute {tribe_id,expected_target})
                     }
                     Proposal::Social{..}|Proposal::Civilization{..} => {
                         if !decision.observation.civilization_identity(&current) {return false;}
@@ -2262,6 +2302,9 @@ impl Scheduler {
                             continue;
                         }
                         decision.tick = tick;
+                        decision.directed_relations =
+                            directed_relation_stamps(world, id, decision.directed_targets);
+                        decision.dispute_relation = dispute_relation_stamp(world, id, &observation);
                         decision.observation = observation;
                         decision.available_proposals = Some(mask);
                         if decision.strategy.is_some() {
@@ -2305,8 +2348,7 @@ impl Scheduler {
                         && !observation.in_valley();
                     let directed_targets = match id {
                         AgentId::Tribe(actor)
-                            if backend_aware
-                                && !meeting_expected
+                            if !meeting_expected
                                 && observation.in_civilization()
                                 && !observation.in_valley() =>
                         {
@@ -2377,6 +2419,12 @@ impl Scheduler {
                     };
                     (
                         Decision {
+                            directed_relations: directed_relation_stamps(
+                                world,
+                                id,
+                                directed_targets,
+                            ),
+                            dispute_relation: dispute_relation_stamp(world, id, &observation),
                             observation,
                             tick,
                             seed: world.seed(),
@@ -2662,9 +2710,9 @@ impl Scheduler {
             // original stricter observation-freshness requirement.
             let strategy_valid =
                 !valley && Self::strategy_fresh(world, &live.decision, ticket.agent, now, proposal);
-            if let Some((choice, index)) =
-                directed_choice(proposal).filter(|_| live.decision.backend_aware)
-            {
+            if let Some((choice, index)) = directed_choice(proposal).filter(|(choice, _)| {
+                live.decision.backend_aware || *choice != genesis_core::CivilizationChoice::Trade
+            }) {
                 let AgentId::Tribe(actor) = ticket.agent else {
                     return Err(ScheduleError::Unauthorized);
                 };
@@ -2685,7 +2733,10 @@ impl Scheduler {
                     .directed_targets
                     .and_then(|targets| targets[index])
                     .ok_or(ScheduleError::Unauthorized)?;
-                if world.civic_expected_target(actor, choice) != Some(expected) {
+                if !live
+                    .decision
+                    .same_directed_target(world, actor, choice, index, expected)
+                {
                     return Err(ScheduleError::Stale);
                 }
                 if self.immediate_events.len() >= MAX_IMMEDIATE_EVENTS {
@@ -2703,8 +2754,72 @@ impl Scheduler {
                 let outcome = match world.settle_civic_target(actor, choice, expected) {
                     Some(events) => {
                         debug_assert_eq!(events.len(), 1);
+                        let opened = events.iter().any(|event| {
+                            matches!(event.kind, EventKind::DiplomaticIntentOpened { .. })
+                        });
                         self.immediate_events.extend(events);
-                        PublicOutcome::Executed
+                        if opened {
+                            PublicOutcome::DiplomacyProposed
+                        } else {
+                            PublicOutcome::Executed
+                        }
+                    }
+                    None => PublicOutcome::Rejected,
+                };
+                return Ok(receipt.report(ticket.serial, world.tick(), outcome));
+            }
+            // Neutral food disputes follow the same exact pre-declaration
+            // deliberation; existing hostile disputes can still resolve
+            // immediately through the native quote gate.
+            if matches!(
+                proposal,
+                Proposal::Civilization {
+                    choice: genesis_core::CivilizationChoice::FoodDispute
+                }
+            ) {
+                let AgentId::Tribe(actor) = ticket.agent else {
+                    return Err(ScheduleError::Unauthorized);
+                };
+                if !live.decision.observation.in_civilization() || valley {
+                    return Err(ScheduleError::Unauthorized);
+                }
+                if !Self::same_clock(world, &live.decision, now)
+                    || !Observation::current(world, ticket.agent)
+                        .is_some_and(|o| live.decision.observation.civilization_identity(&o))
+                {
+                    return Err(ScheduleError::Stale);
+                }
+                let expected = live
+                    .decision
+                    .observation
+                    .dispute_target()
+                    .ok_or(ScheduleError::Unauthorized)?;
+                if Observation::current(world, ticket.agent)
+                    .is_none_or(|o| o.dispute_target() != Some(expected))
+                    || world.relation_record(actor, expected) != live.decision.dispute_relation
+                {
+                    return Err(ScheduleError::Stale);
+                }
+                if self.immediate_events.len() >= MAX_IMMEDIATE_EVENTS {
+                    return Err(ScheduleError::WorldQueueFull);
+                }
+                let receipt = PendingReceipt {
+                    profile: live.request.profile.clone(),
+                    agent: ticket.agent,
+                    assignment_id: self.agents[&ticket.agent].assignment_id,
+                    action: proposal,
+                };
+                let outcome = match world.settle_food_dispute_target(actor, expected) {
+                    Some(events) => {
+                        let opened = events.iter().any(|event| {
+                            matches!(event.kind, EventKind::DiplomaticIntentOpened { .. })
+                        });
+                        self.immediate_events.extend(events);
+                        if opened {
+                            PublicOutcome::DiplomacyProposed
+                        } else {
+                            PublicOutcome::DisputeRecorded
+                        }
                     }
                     None => PublicOutcome::Rejected,
                 };
@@ -2717,21 +2832,6 @@ impl Scheduler {
                 proposal,
                 Proposal::Social { .. } | Proposal::Civilization { .. }
             ) {
-                if matches!(
-                    proposal,
-                    Proposal::Civilization {
-                        choice: genesis_core::CivilizationChoice::FoodDispute
-                    }
-                ) {
-                    let Some(target) = live.decision.observation.dispute_target() else {
-                        return Err(ScheduleError::Unauthorized);
-                    };
-                    if Observation::current(world, ticket.agent)
-                        .is_none_or(|o| o.dispute_target() != Some(target))
-                    {
-                        return Err(ScheduleError::Stale);
-                    }
-                }
                 // Intent only; the native core selects current eligible targets.
                 // Still bind the authenticated agent, world lifetime and time window.
                 if !live.decision.observation.in_civilization() {
@@ -2785,24 +2885,7 @@ impl Scheduler {
                 assignment_id: self.agents[&ticket.agent].assignment_id,
                 action: proposal,
             };
-            let command = if matches!(
-                proposal,
-                Proposal::Civilization {
-                    choice: genesis_core::CivilizationChoice::FoodDispute
-                }
-            ) {
-                let AgentId::Tribe(tribe_id) = ticket.agent else {
-                    return Err(ScheduleError::Unauthorized);
-                };
-                Some(genesis_core::ModelAction::FoodDispute {
-                    tribe_id,
-                    expected_target: live
-                        .decision
-                        .observation
-                        .dispute_target()
-                        .ok_or(ScheduleError::Unauthorized)?,
-                })
-            } else if let Proposal::Crisis { choice } = proposal {
+            let command = if let Proposal::Crisis { choice } = proposal {
                 let Observation::Tribe {
                     valley: Some(old),
                     id,

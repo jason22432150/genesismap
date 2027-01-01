@@ -222,7 +222,11 @@ func _actor(kind: String,id: Variant) -> String:
 	return "%s #%s"%[caption,str(int(id))] if id!=null and int(id)>0 else caption
 
 func _source_name(raw: String) -> String:
-	return _tr("模型","Model") if raw=="model" else _tr("原生","Native")
+	match raw:
+		"model":return _tr("模型","Model")
+		"native","local_rules":return _tr("原生","Native")
+		"manual":return _tr("人工","Manual")
+		_:return _tr("來源未確認","Source unconfirmed")
 
 func _status_name(raw: String) -> String:
 	match raw:
@@ -230,6 +234,7 @@ func _status_name(raw: String) -> String:
 		"accepted":return _tr("已接受（尚未證明執行）","Accepted (execution not established)")
 		"applied","executed":return _tr("已執行","Applied")
 		"dispute_recorded","crisis_recorded","pledge_recorded","recorded":return _tr("已登記（未結算）","Recorded (not settled)")
+		"diplomacy_proposed":return _tr("外交意向已登記（未結算）","Diplomatic intent recorded, not settled")
 		"rejected":return _tr("已拒絕","Rejected")
 		"cancelled","canceled":return _tr("已取消","Cancelled")
 		"failed","failure","error":return _tr("失敗","Failed")
@@ -244,6 +249,13 @@ func _status_name(raw: String) -> String:
 func _intent_name(raw: String) -> String:
 	match raw:
 		"invite":return _tr("邀請","Invite")
+		"reason":return _tr("說明原因","State reason")
+		"response","respond":return _tr("回覆立場","Respond with position")
+		"clarify":return _tr("釐清條件","Clarify conditions")
+		"confirm":return _tr("確認意向","Confirm intent")
+		"reject":return _tr("拒絕意向","Reject intent")
+		"warn":return _tr("提出警告","Issue warning")
+		"confirm_escalation":return _tr("確認升級意向","Confirm escalation intent")
 		"propose":return _tr("提出協議","Propose agreement")
 		"defer":return _tr("延期","Defer")
 		"end":return _tr("結束會議","End meeting")
@@ -268,6 +280,8 @@ func _meeting_topic(group:Dictionary)->String:
 		"trade":return _tr("貿易","Trade")
 		"pact":return _tr("結盟","Alliance")
 		"peace":return _tr("和平","Peace")
+		"war","declare_war":return _tr("宣戰","War declaration")
+		"betray":return _tr("決裂","Betrayal")
 		"discussion":return _tr("交流","Discussion")
 	return ""
 
@@ -302,7 +316,7 @@ func _trade_offer_number(group:Dictionary)->int:
 	return tokens.size() if not tokens.is_empty() and tokens[-1]==offer.get("token") else 0
 
 func _confirmed_trade(group:Dictionary)->Dictionary:
-	if group.get("agenda")!="trade":return {}
+	if group.get("agenda")!="trade" or _has_intent_claim(group):return {}
 	var offer:Variant=group.get("offer")
 	if not offer is Dictionary:return {}
 	var terms:=_trade_terms(offer.get("agreement"))
@@ -345,6 +359,8 @@ func _proposal_name(raw: Variant) -> String:
 	if raw==null or str(raw).is_empty():return "—"
 	if str(raw)=="pact":return _tr("提議結盟","Propose alliance")
 	if str(raw)=="peace":return _tr("提議和平","Propose peace")
+	if str(raw) in ["war","declare_war"]:return _tr("宣戰意向","War declaration intent")
+	if str(raw)=="betray":return _tr("決裂意向","Betrayal intent")
 	if str(raw).begins_with("trade:"):
 		var terms:=_trade_terms(raw)
 		return _tr("無法辨識的提案","Unrecognized proposal") if terms.is_empty() else _tr("交易提案：","Trade proposal: ")+_trade_terms_text(terms)
@@ -412,7 +428,7 @@ func _fact_text(row: Dictionary) -> String:
 	if fields.is_empty():return ""
 	return _actor(str(row.get("kind","")),row.get("id"))+" · "+", ".join(fields)
 
-func _show_facts(value: Variant) -> void:
+func _show_facts(value: Variant,group:Dictionary={}) -> void:
 	var lines:PackedStringArray=[]
 	if value is Dictionary:
 		for key in ["actor","peer"]:
@@ -420,8 +436,15 @@ func _show_facts(value: Variant) -> void:
 			if not item is Dictionary:continue
 			var line:=_fact_text(item)
 			if not line.is_empty():lines.append(line)
-	_fact_card.visible=not lines.is_empty()
-	_facts.text=_tr("真實遊戲數據，非推理","Game data, not reasoning")+"\n"+"\n".join(lines) if not lines.is_empty() else ""
+	var sections:PackedStringArray=[]
+	if not _intent_id(group).is_empty() and value is Dictionary and value.get("id") in _meeting_pair(group):
+		var turn_facts:=_intent_party_fact_text(value)
+		if not turn_facts.is_empty():sections.append(_tr("發言當時的公開數據","Public facts at the turn")+"\n"+turn_facts)
+	var opening:=_intent_evidence_text(group)
+	if not opening.is_empty():sections.append(opening)
+	if not lines.is_empty():sections.append(_tr("真實遊戲數據，非推理","Game data, not reasoning")+"\n"+"\n".join(lines))
+	_fact_card.visible=not sections.is_empty()
+	_facts.text="\n\n".join(sections)
 
 func _sync_category() -> void:
 	for i in _category_buttons.size():
@@ -528,8 +551,10 @@ func _filtered_turns(group: Dictionary) -> Array:
 
 func _meeting_state_name(raw: String) -> String:
 	match raw:
-		"queued":return _tr("等待雙方現有決策完成","Waiting for existing decisions")
+		"queued","pending","claimed":return _tr("等待雙方現有決策完成","Waiting for existing decisions")
 		"invited","inviting","awaiting_reply","waiting","awaiting_response":return _tr("等待回覆","Awaiting reply")
+		"awaiting_escalation_response":return _tr("等待對方回覆警告","Awaiting response to warning")
+		"awaiting_escalation_confirmation":return _tr("發起方待確認（未結算）","Initiator confirmation pending (not settled)")
 		"discussing","active","discussion":return _tr("討論中","Discussing")
 		"proposed","proposal","awaiting_acceptance","awaiting_confirmation":return _tr("提案待確認","Proposal awaiting acceptance")
 		"accepted","agreed","pending_settlement":return _tr("雙方同意（未結算）","Agreement recorded (not settled)")
@@ -546,7 +571,9 @@ func _meeting_reason_name(raw:String) -> String:
 	match raw:
 		"waiting_for_participant":return _tr("等待雙方原有模型請求與原生結果","Waiting for existing model requests and native outcomes")
 		"waiting_for_native_cooldown":return _tr("等待外交冷卻","Waiting for diplomatic cooldown")
-		"deadline":return _tr("會議期限已到","Meeting deadline elapsed")
+		"deadline","expired":return _tr("會議期限已到","Meeting deadline elapsed")
+		"no_consensus":return _tr("未達共識","No consensus")
+		"model_failed":return _tr("模型未完成回覆","Model reply incomplete")
 		"authorization_changed":return _tr("模型授權已改變","Model authorization changed")
 		"world_conditions_changed":return _tr("原生條件已改變","Native conditions changed")
 		"model_no_response":return _tr("模型未回覆","No model response")
@@ -572,57 +599,188 @@ func _meeting_reason(group:Dictionary)->String:
 	if reason==null or str(reason).is_empty():reason=group.get("meeting_reason")
 	return "" if reason==null else str(reason)
 
+# Intent identifiers come from the host ledger, not public speech. The source
+# of the agenda can differ from the actor who originally proposed the action.
+func _has_intent_claim(group:Dictionary)->bool:
+	# Model-initiated manual/freeform legacy meetings project these keys as null.
+	# A malformed new intent may not downgrade to the weaker historical check.
+	return group.get("kind")=="meeting" and (group.get("source")=="native" or group.get("intent_id")!=null or group.get("intent_action")!=null or group.get("intent_trigger")!=null or group.get("intent_evidence")!=null)
+
+func _intent_id(group:Dictionary)->String:
+	var id:Variant=group.get("intent_id")
+	if not id is String or id.is_empty() or id.length()>20 or id.begins_with("0"):return ""
+	for ch in id:
+		if ch<"0" or ch>"9":return ""
+	return id
+
+func _meeting_source(group:Dictionary)->String:
+	match group.get("source"):
+		"native":return _tr("原生議程","Native agenda")
+		"model":return _tr("模型議程","Model agenda")
+	return ""
+
+func _initiator_name(group:Dictionary)->String:
+	match group.get("initiator_source"):
+		"model":return _tr("模型發起","Initiated by model")
+		"native","local_rules":return _tr("原生規則發起","Initiated by native rules")
+		"manual":return _tr("人工發起","Initiated manually")
+	return ""
+
+func _intent_trigger_name(group:Dictionary)->String:
+	match group.get("intent_trigger"):
+		"food_dispute":return _tr("糧食爭端","Food dispute")
+		"civic":return _tr("部落治理議題","Tribal civic intent")
+		"nation_policy":return _tr("國家政策議題","Nation policy intent")
+	return ""
+
+func _meeting_pair(group:Dictionary)->Array:
+	var pair:Array=[]
+	for participant in group.get("participants",[]):
+		if participant is Dictionary and participant.get("kind")=="tribe":
+			var id:Variant=participant.get("id")
+			if (id is int or id is float) and is_finite(float(id)) and float(id)==floor(float(id)):pair.append(int(id))
+	if pair.size()!=2 or pair[0]<=0 or pair[1]<=0 or pair[0]==pair[1]:return []
+	pair.sort()
+	return pair
+
+func _intent_opening_text(group:Dictionary)->String:
+	var lines:PackedStringArray=[]
+	var relation:Variant=group.get("intent_relation")
+	var pair:=_meeting_pair(group)
+	if group.has("intent_relation") and relation==null:
+		# The core's explicit None means no stored relation record (neutral).
+		lines.append(_tr("當時關係：中立（無既有關係記錄）","Opening relation: Neutral (no existing relation record)"))
+	elif relation is Dictionary and pair.size()==2 and relation.get("a")==pair[0] and relation.get("b")==pair[1]:
+		var name:=_relation_name(relation.get("status"))
+		if not name.is_empty():lines.append(_tr("當時關係：","Opening relation: ")+name)
+		var cooldown:Variant=relation.get("cooldown_until")
+		if _nonnegative_integer(cooldown):lines.append(_tr("外交冷卻至 Tick ","Diplomatic cooldown until Tick ")+str(int(cooldown)))
+	for term in [["intent_opened_tick",_tr("發起 Tick ","Opened at Tick ")],["intent_deadline_tick",_tr("期限 Tick ","Deadline Tick ")]]:
+		var tick:Variant=group.get(term[0])
+		if _nonnegative_integer(tick):lines.append(term[1]+str(int(tick)))
+	return " · ".join(lines)
+
+func _nonnegative_integer(value:Variant)->bool:
+	return (value is int or value is float) and is_finite(float(value)) and float(value)>=0 and float(value)==floor(float(value))
+
+func _intent_party_fact_text(party:Dictionary)->String:
+	var fields:PackedStringArray=[]
+	for spec in [["living",_tr("存活人口","Living residents")],["hungry",_tr("飢餓人口","Hungry residents")],["morale",_tr("士氣","Morale")],["leader",_tr("領袖 ID","Leader ID")],["distance",_tr("距離","Distance")]]:
+		var number:Variant=party.get(spec[0])
+		if _nonnegative_integer(number):fields.append("%s %d"%[spec[1],int(number)])
+	var stock:Variant=party.get("stock")
+	if stock is Dictionary:
+		for commodity in ["food","wood","stone","planks"]:
+			var number:Variant=stock.get(commodity)
+			if _nonnegative_integer(number):fields.append("%s %d"%[_tr("存糧","Food stock") if commodity=="food" else _commodity_name(commodity),int(number)])
+	var faith:=str(party.get("faith",""))
+	if faith in ["hearth","exchange","sovereignty"]:
+		fields.append(_tr("信仰：","Faith: ")+{"hearth":_tr("家園","Hearth"),"exchange":_tr("交流","Exchange"),"sovereignty":_tr("主權","Sovereignty")}[faith])
+	var policy:=str(party.get("policy",""))
+	if policy in ["subsistence","craft","territorial"]:
+		fields.append(_tr("政策：","Policy: ")+{"subsistence":_tr("生存","Subsistence"),"craft":_tr("製造","Craft"),"territorial":_tr("領土","Territorial")}[policy])
+	var stance:=str(party.get("stance",""))
+	if stance in ["peaceful","defending","withdrawing"]:
+		fields.append(_tr("立場：","Stance: ")+{"peaceful":_tr("和平","Peaceful"),"defending":_tr("守衛","Defending"),"withdrawing":_tr("撤退","Withdrawing")}[stance])
+	return _actor("tribe",party.get("id"))+" · "+", ".join(fields) if not fields.is_empty() else ""
+
+func _intent_evidence_text(group:Dictionary)->String:
+	if _intent_id(group).is_empty():return ""
+	var pair:=_meeting_pair(group)
+	var evidence:Variant=group.get("intent_evidence")
+	if pair.size()!=2 or not evidence is Array or evidence.size()!=2:return ""
+	var used:Array=[]
+	var lines:PackedStringArray=[]
+	for party in evidence:
+		if not party is Dictionary or party.get("id") not in pair or party.get("id") in used:return ""
+		used.append(party.id)
+		var text:=_intent_party_fact_text(party)
+		if not text.is_empty():lines.append(text)
+	var opening:=_intent_opening_text(group)
+	if not opening.is_empty():lines.insert(0,opening)
+	if lines.is_empty():return ""
+	return _tr("發起意向時的雙方公開數據，非推理","Public facts at the opening of the intent, not reasoning")+"\n"+"\n".join(lines)
+
+func _relation_name(value:Variant)->String:
+	match value:
+		"neutral":return _tr("中立","Neutral")
+		"allied":return _tr("同盟","Allied")
+		"hostile":return _tr("敵對","Hostile")
+	return ""
+
+func _settlement_name(kind:String,with_native:=false)->String:
+	match kind:
+		"pact":return _tr("原生已確認結盟","Native alliance confirmed") if with_native else _tr("結盟","Alliance confirmed")
+		"peace":return _tr("原生已確認和平","Native peace confirmed") if with_native else _tr("和平","Peace confirmed")
+		"declare_war":return _tr("原生已確認宣戰","Native war declaration confirmed") if with_native else _tr("宣戰已結算","War declared")
+		"betray":return _tr("原生已確認決裂","Native betrayal confirmed") if with_native else _tr("決裂已結算","Betrayal confirmed")
+	return ""
+
 func _meeting_caption(group: Dictionary) -> String:
 	if str(group.get("kind",""))!="meeting":return ""
 	var reason:=_meeting_reason(group)
 	var state:=_meeting_state_name(str(group.get("meeting_state","")))
 	match reason:
-		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","attempt_limit","repeated_discussion","agenda_stalled","participant_deferred","participant_declined","waiting_for_native_cooldown":
+		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","expired","attempt_limit","repeated_discussion","agenda_stalled","participant_deferred","participant_declined","waiting_for_native_cooldown","authorization_changed","world_conditions_changed","model_failed","no_consensus":
 			return _meeting_reason_name(reason)
 		"retry_invalid_response":
 			return state+" · "+_meeting_reason_name(reason)
 		"native_confirmed":
 			if not _confirmed_trade(group).is_empty():return _tr("貿易已結算","Trade settled")
 			var agreement:=_confirmed_native_agreement(group)
-			if not agreement.is_empty():return _tr("結盟","Alliance confirmed") if agreement.kind=="pact" else _tr("和平","Peace confirmed")
+			if not agreement.is_empty():return _settlement_name(agreement.kind)
+			if _has_intent_claim(group):return _tr("結果未驗證","Result unverified")
 		"native_rejected":
 			return _native_rejection_caption(group)
+	if _has_intent_claim(group) and str(group.get("meeting_state","")) in ["confirmed","settled","applied","executed"]:
+		return _tr("結果未驗證","Result unverified")
 	return state
 
 # Older in-memory fixtures lacked agenda_stage. Map only known legacy
 # states; an unknown explicit stage is not a reason to invent progress.
 func _meeting_stage(group:Dictionary)->String:
 	var stage:=str(group.get("agenda_stage",""))
-	if not stage.is_empty():return stage if stage in ["opening","discussion","proposal","confirmation","result"] else ""
+	if not stage.is_empty():return stage if stage in ["opening","discussion","proposal","warning","response","confirmation","result"] else ""
 	match str(group.get("meeting_state","")):
 		"queued","invited","inviting","awaiting_reply","waiting","awaiting_response":return "opening"
 		"discussing","active","discussion":return "discussion"
 		"proposed","proposal","awaiting_acceptance":return "proposal"
-		"awaiting_confirmation","accepted","agreed","pending_settlement":return "confirmation"
+		"awaiting_confirmation","awaiting_escalation_confirmation","accepted","agreed","pending_settlement":return "confirmation"
+		"awaiting_escalation_response":return "response"
 		"confirmed","settled","applied","executed","declined","rejected","native_rejected","deferred","defer","postponed","no_consensus","ended","expired","timeout","breakdown","broken","failed","cancelled","canceled":return "result"
 	return ""
 
 # Both successful settlement and typed rejection require the actual
 # native diplomacy event for these exact two participants. Never use speech.
 func _verified_native_diplomacy(group:Dictionary,event_type:String)->Array:
-	var pair:Array=[]
+	var pair:=_meeting_pair(group)
 	var verified:Array=[]
-	for participant in group.get("participants",[]):
-		if participant is Dictionary and participant.get("kind")=="tribe":
-			var id:Variant=participant.get("id")
-			if (id is int or id is float) and is_finite(float(id)) and float(id)==floor(float(id)):pair.append(int(id))
-	if pair.size()!=2 or pair[0]<=0 or pair[1]<=0 or pair[0]==pair[1]:return verified
-	pair.sort()
+	if pair.size()!=2:return verified
+	var intent_id:=_intent_id(group)
+	var linked:=_has_intent_claim(group)
+	if linked and intent_id.is_empty():return verified
+	var expected_action:Variant=group.get("intent_action")
+	var expected_origin:="model"
+	if linked:
+		if not expected_action is Dictionary:return verified
+		var agenda_kind:=str(group.get("agenda",""))
+		if agenda_kind=="war":agenda_kind="declare_war"
+		if agenda_kind not in ["pact","peace","declare_war","betray"] or expected_action.get("kind")!=agenda_kind:return verified
+		match group.get("source"):
+			"native":expected_origin="local_rules"
+			"model":expected_origin="model"
+			_:return verified
 	for row in group.get("events",[]):
 		if not row is Dictionary:continue
+		if linked and row.get("intent_id")!=intent_id:continue
 		var native:Variant=row.get("native_event")
 		if not native is Dictionary:continue
 		var kind:Variant=native.get("kind")
 		if not kind is Dictionary or kind.get("type")!="diplomacy":continue
 		var event:Variant=kind.get("event")
-		if not event is Dictionary or event.get("type")!=event_type or event.get("origin")!="model":continue
+		if not event is Dictionary or event.get("type")!=event_type or event.get("origin")!=expected_origin:continue
 		var action:Variant=event.get("action")
-		if not action is Dictionary or not action.get("kind") in ["pact","peace"]:continue
+		if not action is Dictionary or action.get("kind") not in (["pact","peace","declare_war","betray"] if linked else ["pact","peace"]):continue
 		var actor:Variant=action.get("actor")
 		var target:Variant=action.get("target")
 		if not (actor is int or actor is float) or not (target is int or target is float):continue
@@ -630,15 +788,21 @@ func _verified_native_diplomacy(group:Dictionary,event_type:String)->Array:
 		var actual:Array=[int(actor),int(target)]
 		actual.sort()
 		if actual!=pair:continue
-		verified.append({"event":event,"kind":str(action.kind),"actor":int(actor),"target":int(target),"tick":native.get("tick")})
+		var tick:Variant=native.get("tick")
+		if linked:
+			if actor!=expected_action.get("actor") or target!=expected_action.get("target") or action.kind!=expected_action.get("kind"):continue
+			if not (tick is int or tick is float) or not is_finite(float(tick)) or float(tick)<0 or float(tick)!=floor(float(tick)) or row.get("tick")!=tick:continue
+		verified.append({"event":event,"kind":str(action.kind),"actor":int(actor),"target":int(target),"tick":tick})
 	return verified
 
 func _confirmed_native_agreement(group:Dictionary)->Dictionary:
+	if _has_intent_claim(group) and (_intent_id(group).is_empty() or _meeting_stage(group)!="result" or group.get("meeting_state")!="confirmed" or _meeting_reason(group)!="native_confirmed"):return {}
+	var matching:Array=[]
 	for row:Dictionary in _verified_native_diplomacy(group,"changed"):
 		var event:Dictionary=row.event
-		if (row.kind=="pact" and event.get("from")=="neutral" and event.get("to")=="allied") or (row.kind=="peace" and event.get("from")=="hostile" and event.get("to")=="neutral"):
-			return row
-	return {}
+		if (row.kind=="pact" and event.get("from")=="neutral" and event.get("to")=="allied") or (row.kind=="peace" and event.get("from")=="hostile" and event.get("to")=="neutral") or (row.kind=="declare_war" and event.get("from")=="neutral" and event.get("to")=="hostile") or (row.kind=="betray" and event.get("from")=="allied" and event.get("to")=="hostile"):
+			matching.append(row)
+	return matching[0] if matching.size()==1 else {}
 
 func _native_rejection_name(reason:String)->String:
 	match reason:
@@ -697,17 +861,22 @@ func _show_meeting_header(group:Dictionary)->void:
 	var stage:=_meeting_stage(group)
 	var keys:=["opening","discussion","proposal","confirmation","result"]
 	var captions:PackedStringArray=[_tr("開場","Opening"),_tr("討論","Discussion"),_tr("提案","Proposal"),_tr("確認","Confirmation"),_tr("結果","Result")]
+	if group.get("agenda") in ["war","declare_war","betray"]:
+		keys=["opening","discussion","warning","response","confirmation","result"]
+		captions=[_tr("開場","Opening"),_tr("討論","Discussion"),_tr("警告","Warning"),_tr("回覆","Response"),_tr("確認","Confirmation"),_tr("結果","Result")]
 	var current:=keys.find(stage)
 	if current>=0:captions[current]="【"+captions[current]+"】"
 	var full_agenda:=" › ".join(captions) if current>=0 else _tr("會議議程未確認","Meeting agenda unconfirmed")
 	var topic:=_meeting_topic(group)
 	if not topic.is_empty():full_agenda=topic+" · "+full_agenda
+	var source:=_meeting_source(group)
+	if not source.is_empty():full_agenda=source+" · "+full_agenda
 	_meeting_agenda.tooltip_text=full_agenda
-	_meeting_agenda.text=("%d/5 · %s"%[current+1,captions[current]]) if _agenda_condensed and current>=0 else full_agenda
+	_meeting_agenda.text=("%d/%d · %s"%[current+1,keys.size(),captions[current]]) if _agenda_condensed and current>=0 else full_agenda
 	var prefix:=_tr("會議結果：","Meeting result: ") if stage=="result" else _tr("會議進度：","Meeting progress: ")
 	var status:=_meeting_caption(group)
 	var reason:=_meeting_reason(group)
-	if not reason.is_empty() and reason!="native_rejected":
+	if not reason.is_empty() and reason!="native_rejected" and not (reason=="native_confirmed" and _has_intent_claim(group) and _confirmed_native_agreement(group).is_empty()):
 		var detail:=_meeting_reason_name(reason)
 		if not status.contains(detail):status+=" · "+detail
 	_meeting_result.text=prefix+status
@@ -726,10 +895,10 @@ func _show_meeting_header(group:Dictionary)->void:
 			return
 		var agreement:=_confirmed_native_agreement(group)
 		if agreement.is_empty():
-			_meeting_result.text=prefix+_tr("原生已結算 · 原生事件明細未提供","Settled · Native event details unavailable")
+			_meeting_result.text=prefix+(_tr("結果未驗證 · 無精確關聯事件","Result unverified · No exact linked event") if _has_intent_claim(group) else _tr("原生已結算 · 原生事件明細未提供","Settled · Native event details unavailable"))
 			_meeting_result.tooltip_text=_meeting_result.text
 		else:
-			var action_name:=_tr("原生已確認結盟","Native alliance confirmed") if agreement.kind=="pact" else _tr("原生已確認和平","Native peace confirmed")
+			var action_name:=_settlement_name(agreement.kind,true)
 			var display_pair:="%s ↔ %s"%[_actor("tribe",agreement.actor),_actor("tribe",agreement.target)]
 			var compact_pair:="#%d ↔ #%d"%[agreement.actor,agreement.target]
 			_meeting_result.text=prefix+action_name+" · "+(compact_pair if _agenda_condensed else display_pair)
@@ -793,7 +962,8 @@ func _group_caption(group:Dictionary)->String:
 	var title:=_localized(group,"title")
 	if group.get("kind")=="meeting":
 		var topic:=_meeting_topic(group)
-		return title+(" · "+topic if not topic.is_empty() else "")+" · "+_meeting_caption(group)
+		var source:=_meeting_source(group)
+		return title+(" · "+source if not source.is_empty() else "")+(" · "+topic if not topic.is_empty() else "")+" · "+_meeting_caption(group)
 	var summary:=_ordinary_summary(group)
 	return title if summary.is_empty() else summary+" · "+title
 
@@ -813,7 +983,7 @@ func _ordinary_empty_visible(group:Dictionary)->bool:
 
 func _matches(group: Dictionary,turns: Array,query: String) -> bool:
 	if query.is_empty():return true
-	if (_group_caption(group)+" "+str(group.get("id",""))).to_lower().contains(query):return true
+	if (_group_caption(group)+" "+str(group.get("id",""))+" "+_intent_id(group)+" "+_intent_trigger_name(group)+" "+_initiator_name(group)).to_lower().contains(query):return true
 	for row: Dictionary in turns:
 		if (_localized(row,"text")+" "+_actor(str(row.get("speaker_kind","")),row.get("speaker_id"))+" "+str(row.get("intent",""))+" "+_intent_name(str(row.get("intent","")))+" "+str(row.get("proposal",""))).to_lower().contains(query):return true
 	return false
@@ -830,7 +1000,12 @@ func _rebuild(force := false) -> void:
 		var id:=str(value.get("id",""))
 		var turns:=_filtered_turns(value)
 		var meeting:=str(value.get("kind",""))=="meeting"
-		if id.is_empty() or (turns.is_empty() and (not meeting or _source.selected==2) and not _ordinary_empty_visible(value)) or not _matches(value,turns,query):continue
+		var meeting_empty:bool=meeting and value.get("turns",[]) is Array and value.get("turns",[]).is_empty()
+		# Explicit source identifies pending agenda receipts without fabricating a
+		# speaker. Older meeting records were model-only.
+		var group_source:=str(value.get("source","model"))
+		var meeting_visible:bool=meeting_empty and (_source.selected==0 or (_source.selected==1 and group_source=="model") or (_source.selected==2 and group_source=="native"))
+		if id.is_empty() or (turns.is_empty() and not meeting_visible and not _ordinary_empty_visible(value)) or not _matches(value,turns,query):continue
 		var pos:=_visible_groups.size()
 		_visible_groups.append(value)
 		var caption:=_group_caption(value)
@@ -894,9 +1069,11 @@ func _show_chat(group_changed: bool,follow_latest := true) -> void:
 	_chat_empty.visible=_turns.is_empty()
 	_chat_empty.text=_tr("選擇左側對話，閱讀角色的公開發言。","Choose a conversation to read public in-character speech.")
 	var meeting_group:=false
+	var formal_group:=false
 	for group:Dictionary in _visible_groups:
 		if str(group.get("id",""))!=_group_id:continue
 		meeting_group=str(group.get("kind",""))=="meeting"
+		formal_group=meeting_group and not _intent_id(group).is_empty()
 		if _turns.is_empty():
 			if meeting_group:_chat_empty.text=_tr("此會議尚無公開發言。請查看決策與證據。","No public speech yet in this meeting. See decision and evidence.")
 			elif not _ordinary_lifecycle(group).is_empty():_chat_empty.text=_tr("尚無公開發言；上方顯示實際狀態。","No public speech yet; actual status is shown above.")
@@ -946,7 +1123,9 @@ func _show_chat(group_changed: bool,follow_latest := true) -> void:
 		header.alignment=HORIZONTAL_ALIGNMENT_RIGHT if other else HORIZONTAL_ALIGNMENT_LEFT
 		header.tooltip_text=actor_text+" · "+_tr("查看決策與證據","View decisions and evidence")
 		bubble.add_child(header)
-		var meta:=_label(bubble,"%s  ·  Tick %d"%[_source_name(str(row.get("source",""))),int(row.get("tick",0))],13,Shell.MUTED)
+		var meta_text:="%s  ·  Tick %d"%[_source_name(str(row.get("source",""))),int(row.get("tick",0))]
+		if formal_group and row.get("intent")!=null:meta_text+=" · "+_intent_name(str(row.intent))
+		var meta:=_label(bubble,meta_text,13,Shell.MUTED)
 		meta.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT if other else HORIZONTAL_ALIGNMENT_LEFT
 		var card:=PanelContainer.new()
 		card.name="DialogueTurn_"+id.validate_node_name()
@@ -1006,7 +1185,7 @@ func _show_evidence(group: Dictionary) -> void:
 		_intent.text=_intent_name(str(intent)) if intent!=null else "—"
 		_processing.text=_status_name(status)
 		if status in ["applied","executed"]:_processing.add_theme_color_override("font_color",Shell.LIME)
-		elif status in ["pending","waiting","dispatched","queued","accepted","dispute_recorded","crisis_recorded","pledge_recorded","recorded"]:_processing.add_theme_color_override("font_color",Shell.GOLD)
+		elif status in ["pending","waiting","dispatched","queued","accepted","dispute_recorded","crisis_recorded","pledge_recorded","recorded","diplomacy_proposed"]:_processing.add_theme_color_override("font_color",Shell.GOLD)
 		if error!=null and not str(error).is_empty():_processing.text+="\n"+_tr("錯誤：","Error: ")+str(error)
 	var ordinary:=_ordinary_summary(group)
 	if not ordinary.is_empty():
@@ -1017,6 +1196,18 @@ func _show_evidence(group: Dictionary) -> void:
 			_processing.text+="\n"+_tr("原生實際觀察。","Native observation.")
 	if str(group.get("kind",""))=="meeting":
 		_decision.text=_tr("會議狀態：","Meeting status: ")+_meeting_caption(group)+"\n"+_decision.text
+		var source:=_meeting_source(group)
+		var initiator:=_initiator_name(group)
+		if not source.is_empty():_decision.text+="\n"+source
+		if not initiator.is_empty():_decision.text+=" · "+initiator
+		var intent_id:=_intent_id(group)
+		if not intent_id.is_empty():
+			_decision.text+="\n"+_tr("外交意向 #","Diplomatic intent #")+intent_id
+			var trigger:=_intent_trigger_name(group)
+			if not trigger.is_empty():_processing.text+="\n"+_tr("發起原因：","Opening trigger: ")+trigger
+			var action:Variant=group.get("intent_action")
+			if action is Dictionary:
+				_proposal.text=_tr("外交意向（尚非結算證據）：","Diplomatic intent (not settlement evidence): ")+_proposal_name(action.get("kind"))+"\n"+_actor("tribe",action.get("actor"))+" → "+_actor("tribe",action.get("target"))
 		if group.get("expected_speaker")!=null:
 			_decision.text+="\n"+_tr("等待：","Awaiting: ")+_actor("tribe",group.expected_speaker)
 		var offer:Variant=group.get("offer")
@@ -1039,19 +1230,35 @@ func _show_evidence(group: Dictionary) -> void:
 		if not settled_trade.is_empty():_processing.text+="\n"+_tr("原生貿易已結算：","Native trade settled: ")+_actor("tribe",settled_trade.from)+" · "+_trade_terms_text(settled_trade.terms)+" · "+_actor("tribe",settled_trade.to)+" · Tick "+str(settled_trade.tick)
 		var meeting_reason:=_meeting_reason(group)
 		if not meeting_reason.is_empty():
-			_processing.text+="\n"+_tr("會議原因：","Meeting reason: ")+(_native_rejection_caption(group) if meeting_reason=="native_rejected" else _meeting_reason_name(meeting_reason))
+			var reason_text:=_native_rejection_caption(group) if meeting_reason=="native_rejected" else _meeting_reason_name(meeting_reason)
+			if meeting_reason=="native_confirmed" and _has_intent_claim(group) and _confirmed_native_agreement(group).is_empty():reason_text=_tr("結果未驗證","Result unverified")
+			_processing.text+="\n"+_tr("會議原因：","Meeting reason: ")+reason_text
 		var wait_detail:=_native_wait_text(group)
 		if not wait_detail.is_empty():_processing.text+="\n"+wait_detail
 		var dispatched:Variant=group.get("attempts_dispatched")
 		var remaining:Variant=group.get("attempts_remaining")
-		if (dispatched is int or dispatched is float) and (remaining is int or remaining is float):
+		if group.get("source")=="native":
+			_processing.text+="\n"+_tr("本場由原生規則討論，無模型派發。","Native-rule deliberation; no model dispatch.")
+		elif (dispatched is int or dispatched is float) and (remaining is int or remaining is float):
 			_processing.text+="\n"+_tr("模型派發：%d 次 · 剩餘 %d 次","Model dispatches: %d · %d remaining")%[int(dispatched),int(remaining)]
 		var limit:Variant=group.get("attempts_limit")
 		var deadline:Variant=group.get("deadline_seconds")
-		if (limit is int or limit is float) and (deadline is int or deadline is float):
+		if group.get("source")!="native" and (limit is int or limit is float) and (deadline is int or deadline is float):
 			_processing.text+="\n"+_tr("本場派發上限：%d 次 · 期限 %d 秒","Meeting dispatch limit: %d · %d-second deadline")%[int(limit),int(deadline)]
 
-	_show_facts(selected.get("facts"))
+	_show_facts(selected.get("facts"),group)
+	if _has_intent_claim(group):
+		var receipt:=_confirmed_native_agreement(group) if _meeting_reason(group)=="native_confirmed" and _meeting_stage(group)=="result" else {}
+		if not receipt.is_empty():
+			_events.text=_tr("精確意向結算證據","Exact-intent settlement evidence")+"\n"+_tr("意向 #","Intent #")+_intent_id(group)+" · Tick "+str(receipt.tick)+"\n"+_settlement_name(receipt.kind,true)+" · "+_actor("tribe",receipt.actor)+" → "+_actor("tribe",receipt.target)+"\n"+_relation_name(receipt.event.get("from"))+" → "+_relation_name(receipt.event.get("to"))
+		else:
+			_events.text=_tr("尚無精確關聯的結算事件；不得據此認定外交關係已改變。","No exact linked settlement event; no established change in diplomatic relations.")
+			if _meeting_reason(group)=="native_rejected" and _meeting_stage(group)=="result":
+				var rejected:=_verified_native_diplomacy(group,"rejected")
+				if rejected.size()==1:
+					var row:Dictionary=rejected[0]
+					_events.text+="\n"+_tr("精確意向的拒絕事件","Exact-intent rejection event")+" · Tick "+str(row.tick)+"\n"+_native_rejection_caption(group)
+		return
 	_events.text=_tr("不代表由本次發言造成","Not proof of causation")
 	var count:=0
 	for value in group.get("events",[]):

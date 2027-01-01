@@ -17,6 +17,7 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
     replies = {
         "dialogue-off": {"action": "wait"},
         "dialogue-west": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "我們希望先與你們合作。"},
+        "dialogue-native-pact": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "我們希望先與你們合作。"},
         "dialogue-east": {"action": "civilization", "choice": "faith", "speech_intent": "accept", "speech": "我明白了，讓我們維持友好。"},
         "dialogue-invalid": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "https://forbidden.example"},
         "dialogue-revoked": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "這是已取消的對話。"},
@@ -77,11 +78,12 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
                     if model == "resident-first" and seen[model] == 2:
                         reply = {"action": "wait"}
                     if model == "dialogue-west" and seen[model] == 2:
-                        reply = {"action":"civilization","choice":"faith","speech_intent":"accept","speech":"好，我們繼續照顧居民。"}
+                        reply = {"action":"civilization","choice":"peace","speech_intent":"accept","speech":"好，我們繼續照顧居民。"}
                 chosen = {key: value for key, value in reply.items() if key not in ("speech", "speech_intent")}
                 if model == "dialogue-west" and seen[model] == 2:
-                    # The early second action is now rejected by the exact dispatch
-                    # mask rather than being sent to a known-ineligible native queue.
+                    # Peace requires a hostile relation. It remains unavailable even
+                    # though an unconfirmed Pact must not consume civic cooldown.
+                    # Verify exact dispatch rejection, not a guessed cooldown.
                     assert chosen not in observation["available_actions"]
                 else:
                     assert chosen in observation["available_actions"]
@@ -111,7 +113,7 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
             result.check_returncode()
             assert "GENESIS_DIALOGUE_WIRE_OK" in result.stdout and "SCRIPT ERROR:" not in result.stdout
             assert not errors and seen == Counter({key: (2 if key in ("dialogue-west", "resident-first") else 1) for key in replies}), (seen, errors)
-            print("GENESIS_DIALOGUE_WIRE_HTTP_OK requests=10 three_tribe_model_turns_and_resident_reciprocity=verified")
+            print("GENESIS_DIALOGUE_WIRE_HTTP_OK requests=11 native_pact_and_rejection_exact_receipts_and_resident_reciprocity=verified")
         finally:
             server.shutdown()
             worker.join(timeout=5)

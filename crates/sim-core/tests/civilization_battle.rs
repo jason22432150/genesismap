@@ -11,9 +11,47 @@ const LEGACY_CIVILIZATION: &str = include_str!("fixtures/civilization_v14_3e0deb
 fn decide(s: &mut Simulation, action: ModelAction) -> bool {
     s.queue(Command::ModelProposal { serial: 77, action })
         .unwrap();
-    s.step()
+    let events = s.step();
+    let applied = events
         .iter()
-        .any(|e| matches!(e.kind, EventKind::ModelResolved { applied: true, .. }))
+        .any(|e| matches!(e.kind, EventKind::ModelResolved { applied: true, .. }));
+    if let Some((id, action)) = events.iter().find_map(|e| match e.kind {
+        EventKind::DiplomaticIntentOpened { intent_id, action } => Some((intent_id, action)),
+        _ => None,
+    }) {
+        // Core settlement fixtures simulate already-confirmed host proof; the
+        // real bridge ledger validates all public model turns before this API.
+        assert!(applied);
+        assert!(
+            !events.iter().any(|e| matches!(
+                e.kind,
+                EventKind::Diplomacy {
+                    event: genesis_core::DiplomaticEvent::Changed { .. }
+                }
+            )),
+            "proposal not executed"
+        );
+        assert!(s.claim_diplomatic_intent(id));
+        let resolution = if matches!(
+            action.kind,
+            genesis_core::DiplomaticKind::Pact | genesis_core::DiplomaticKind::Peace
+        ) {
+            genesis_core::DiplomaticResolution::BilateralAccepted
+        } else {
+            genesis_core::DiplomaticResolution::EscalationAfterResponse
+        };
+        return s
+            .settle_claimed_diplomacy(id, action, resolution)
+            .is_some_and(|e| {
+                matches!(
+                    e.kind,
+                    EventKind::Diplomacy {
+                        event: genesis_core::DiplomaticEvent::Changed { .. }
+                    }
+                )
+            });
+    }
+    applied
 }
 fn civic(s: &mut Simulation, tribe_id: u64, choice: CivilizationChoice) -> bool {
     decide(s, ModelAction::Civilization { tribe_id, choice })
@@ -23,6 +61,13 @@ fn actual_model_battle_has_guard_contact_and_civilian_safety() {
     let mut s = Simulation::civilization_demo().unwrap();
     // Actual existing game health system, with nearby initially healthy guards.
     let mut snap = s.snapshot();
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&1)
+        .unwrap()
+        .faith = genesis_core::Faith::Sovereignty;
     for r in &mut snap.entities {
         if r.combat_duty == CombatDuty::Guard {
             r.x = if r.tribe_id == Some(1) {
@@ -247,10 +292,19 @@ fn disabled_battle_rejects_new_guard_actions_but_does_not_break_diplomacy() {
 #[test]
 fn model_peace_changes_existing_hostility_and_clears_fighting_activity() {
     use genesis_core::{Activity, DiplomaticEvent, DiplomaticOrigin, RelationStatus};
-    let mut s = Simulation::civilization_demo().unwrap();
+    let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&1)
+        .unwrap()
+        .faith = genesis_core::Faith::Sovereignty;
+    let mut s = Simulation::restore(snap).unwrap();
     assert!(civic(&mut s, 1, CivilizationChoice::DeclareWar));
     let mut snap = s.snapshot();
-    snap.tick = 64;
+    // Both leaders' native civic cooldowns must be complete for mutual peace.
+    snap.tick = s.tick() + 100;
     snap.civilization
         .as_mut()
         .unwrap()
@@ -266,24 +320,16 @@ fn model_peace_changes_existing_hostility_and_clears_fighting_activity() {
         }
     }
     let mut s = Simulation::restore(snap).unwrap();
-    s.queue(Command::ModelProposal {
-        serial: 9,
-        action: ModelAction::Civilization {
-            tribe_id: 2,
-            choice: CivilizationChoice::Peace,
-        },
-    })
-    .unwrap();
-    let event = s.step();
-    assert!(event.iter().any(|e| matches!(
-        e.kind,
-        EventKind::Diplomacy {
+    assert!(civic(&mut s, 2, CivilizationChoice::Peace));
+    assert!(s.diplomatic_intents().iter().any(|i| matches!(
+        i.result.as_ref().map(|e| &e.kind),
+        Some(EventKind::Diplomacy {
             event: DiplomaticEvent::Changed {
                 origin: DiplomaticOrigin::Model,
                 to: RelationStatus::Neutral,
                 ..
             }
-        }
+        })
     )));
     assert!(s
         .relations()
@@ -600,6 +646,17 @@ fn severe_offline_faith_can_choose_dispute_but_external_control_never_inherits_i
     let mut snap = Simulation::civilization_demo().unwrap().snapshot();
     snap.tick = 82; // village 1's existing 100-tick civic opportunity is next
     snap.tribes[0].economy.stock.food = 0;
+    // Keep the shortage live throughout the five-turn native agenda; do not
+    // manufacture a quote that would be obsolete after nearby harvest.
+    for edit in &mut snap.edits {
+        if edit.x.abs_diff(20) + edit.y.abs_diff(22) <= 12
+            && edit
+                .deposit
+                .is_some_and(|d| d.resource == genesis_core::Resource::Food)
+        {
+            edit.deposit = None;
+        }
+    }
     snap.tribes[1].economy.stock.food = 25;
     snap.civilization
         .as_mut()
@@ -618,6 +675,21 @@ fn severe_offline_faith_can_choose_dispute_but_external_control_never_inherits_i
     let mut external = Simulation::restore(snap).unwrap();
     offline.step();
     external.step_with_ai_control([false; 2], &[1]);
+    assert!(offline.civilization().unwrap().disputes.pending.is_empty());
+    assert!(offline
+        .diplomatic_intents()
+        .iter()
+        .any(|i| i.action.actor == 1
+            && i.trigger == genesis_core::DiplomaticIntentTrigger::FoodDispute));
+    assert!(external
+        .diplomatic_intents()
+        .iter()
+        .all(|i| i.action.actor != 1
+            || i.trigger != genesis_core::DiplomaticIntentTrigger::FoodDispute));
+    for _ in 0..15 {
+        offline.step();
+        external.step_with_ai_control([false; 2], &[1]);
+    }
     assert!(offline
         .civilization()
         .unwrap()

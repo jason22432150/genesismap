@@ -796,6 +796,15 @@ fn civic_peers(tribes: &[Tribe], residents: &[Resident], id: u64) -> Vec<u64> {
     others.sort_unstable();
     others.into_iter().map(|(_, id)| id).collect()
 }
+pub(crate) fn relation_choice(choice: CivilizationChoice) -> bool {
+    matches!(
+        choice,
+        CivilizationChoice::Pact
+            | CivilizationChoice::Peace
+            | CivilizationChoice::Betray
+            | CivilizationChoice::DeclareWar
+    )
+}
 fn directed_civic(choice: CivilizationChoice) -> bool {
     matches!(
         choice,
@@ -1185,49 +1194,147 @@ impl Simulation {
             }
             BilateralReadiness::Rejected { reason } => return rejected(reason),
         }
+        self.apply_diplomatic_transition(
+            action,
+            DiplomaticOrigin::Model,
+            DiplomaticIntentTrigger::Civic,
+            DiplomaticOrigin::Model,
+        )
+    }
+
+    /// Sole autonomous state transition, reached after a validated agenda
+    /// decision (or the existing host-authorized formal bilateral agreement).
+    pub(crate) fn apply_diplomatic_transition(
+        &mut self,
+        action: DiplomaticAction,
+        origin: DiplomaticOrigin,
+        trigger: DiplomaticIntentTrigger,
+        initiator_origin: DiplomaticOrigin,
+    ) -> Event {
+        let rejected = |reason| Event {
+            tick: self.tick,
+            kind: EventKind::Diplomacy {
+                event: DiplomaticEvent::Rejected {
+                    action,
+                    origin,
+                    reason,
+                },
+            },
+        };
         let residents = self.residents();
-        // Existing relation gate checks exact pair, transition and cooldown.
-        // No alternate target selection and no resource transfer.
+        if !self.diplomacy_actor_ready(action, initiator_origin)
+            || !self.diplomacy_executor_ready(action, origin)
+        {
+            return rejected(DiplomaticRejection::Cooldown);
+        }
+        if trigger == DiplomaticIntentTrigger::FoodDispute
+            && [initiator_origin, origin].into_iter().any(|source| {
+                !self
+                    .food_dispute_quote_for(action.actor, source == DiplomaticOrigin::Model)
+                    .is_some_and(|q| q.eligible && q.target == Some(action.target))
+            })
+        {
+            return rejected(DiplomaticRejection::InvalidTransition);
+        }
         let event = self.relations.decide(
             &self.tribes,
             |t| living(&residents, t),
             action,
             self.tick,
-            DiplomaticOrigin::Model,
+            origin,
         );
         if matches!(event, DiplomaticEvent::Changed { .. }) {
-            let c = self.civilization.as_mut().expect("validated civilization");
-            for id in [actor, target] {
-                let culture = c.cultures.get_mut(&id).expect("validated culture");
-                if agreement == BilateralAgreement::Peace
-                    && !self
-                        .relations
-                        .hostile_pairs()
-                        .any(|(a, b)| a == id || b == id)
-                {
-                    culture.stance = BattleStance::Peaceful;
+            if let Some(c) = self.civilization.as_mut() {
+                let agreement = matches!(action.kind, DiplomaticKind::Pact | DiplomaticKind::Peace);
+                let ids = if agreement {
+                    vec![action.actor, action.target]
+                } else {
+                    vec![action.actor]
+                };
+                for id in ids {
+                    let culture = c.cultures.get_mut(&id).expect("validated culture");
+                    if action.kind == DiplomaticKind::Peace
+                        && !self
+                            .relations
+                            .hostile_pairs()
+                            .any(|(a, b)| a == id || b == id)
+                    {
+                        culture.stance = BattleStance::Peaceful;
+                    }
+                    if !agreement {
+                        culture.stance = BattleStance::Defending;
+                    }
+                    culture.last_decision = self.tick;
+                    if origin == DiplomaticOrigin::Model {
+                        culture.last_model_decision = self.tick;
+                    }
+                    culture.legitimacy = if agreement {
+                        culture.legitimacy.saturating_add(5).min(100)
+                    } else {
+                        culture.legitimacy.saturating_sub(15)
+                    };
                 }
-                culture.last_decision = self.tick;
-                culture.last_model_decision = self.tick;
-                culture.legitimacy = culture.legitimacy.saturating_add(5).min(100);
+                let story = if trigger == DiplomaticIntentTrigger::FoodDispute {
+                    c.disputes.start(
+                        self.tick,
+                        action.actor,
+                        action.target,
+                        origin == DiplomaticOrigin::Model,
+                    );
+                    StoryAction::FoodDisputeStarted
+                } else {
+                    match action.kind {
+                        DiplomaticKind::Pact => StoryAction::Pact,
+                        DiplomaticKind::Peace => StoryAction::Peace,
+                        DiplomaticKind::Betray => StoryAction::Betray,
+                        DiplomaticKind::DeclareWar => StoryAction::DeclareWar,
+                    }
+                };
+                c.record(Story {
+                    tick: self.tick,
+                    actor: action.actor,
+                    target: action.target,
+                    scope: Scope::Tribe,
+                    action: story,
+                    model: origin == DiplomaticOrigin::Model,
+                    amount: 0,
+                });
             }
-            c.record(Story {
-                tick: self.tick,
-                actor,
-                target,
-                scope: Scope::Tribe,
-                action: match agreement {
-                    BilateralAgreement::Pact => StoryAction::Pact,
-                    BilateralAgreement::Peace => StoryAction::Peace,
-                },
-                model: true,
-                amount: 0,
-            });
         }
         Event {
             tick: self.tick,
             kind: EventKind::Diplomacy { event },
         }
+    }
+
+    pub fn settle_food_dispute_target(
+        &mut self,
+        actor: u64,
+        expected_target: u64,
+    ) -> Option<Vec<Event>> {
+        if !self
+            .food_dispute_quote(actor)
+            .is_some_and(|q| q.eligible && q.target == Some(expected_target))
+        {
+            return None;
+        }
+        let mut kinds = Vec::new();
+        self.civic_decision_scoped(
+            actor,
+            CivilizationChoice::FoodDispute,
+            true,
+            Some(expected_target),
+            &mut kinds,
+        )
+        .then(|| {
+            kinds
+                .into_iter()
+                .map(|kind| Event {
+                    tick: self.tick,
+                    kind,
+                })
+                .collect()
+        })
     }
 
     pub fn civilization(&self) -> Option<&Civilization> {
@@ -1600,16 +1707,15 @@ impl Simulation {
                             })
                 } else {
                     civic_diplomatic_kind(choice, status).is_some_and(|kind| {
-                        self.relations
-                            .allows(
-                                DiplomaticAction {
-                                    actor: id,
-                                    target,
-                                    kind,
-                                },
-                                self.tick,
-                            )
-                            .is_ok()
+                        self.diplomatic_candidate_available(
+                            DiplomaticAction {
+                                actor: id,
+                                target,
+                                kind,
+                            },
+                            DiplomaticOrigin::Model,
+                            DiplomaticIntentTrigger::Civic,
+                        )
                     })
                 }
             })
@@ -1649,7 +1755,7 @@ impl Simulation {
     ) -> bool {
         self.civic_decision_scoped(id, choice, model, None, events)
     }
-    fn civic_decision_scoped(
+    pub(crate) fn civic_decision_scoped(
         &mut self,
         id: u64,
         choice: CivilizationChoice,
@@ -1659,6 +1765,35 @@ impl Simulation {
     ) -> bool {
         let residents = self.residents();
         if !self.civic_actor_ready(id, choice, model, self.tick, &residents) {
+            return false;
+        }
+        let origin = if model {
+            DiplomaticOrigin::Model
+        } else {
+            DiplomaticOrigin::LocalRules
+        };
+        if relation_choice(choice) {
+            for target in civic_peers(&self.tribes, &residents, id) {
+                if expected_target.is_some_and(|t| t != target) {
+                    continue;
+                }
+                let Some(kind) = civic_diplomatic_kind(choice, self.relations.status(id, target))
+                else {
+                    continue;
+                };
+                if let Some(event) = self.begin_diplomatic_intent(
+                    DiplomaticAction {
+                        actor: id,
+                        target,
+                        kind,
+                    },
+                    origin,
+                    DiplomaticIntentTrigger::Civic,
+                ) {
+                    events.push(event);
+                    return true;
+                }
+            }
             return false;
         }
         let quote = if choice == CivilizationChoice::FoodDispute {
@@ -1672,6 +1807,27 @@ impl Simulation {
         } else {
             None
         };
+        if let Some(q) = quote {
+            let target = q.target.expect("validated quote");
+            if expected_target.is_some_and(|t| t != target) {
+                return false;
+            }
+            if self.relations.status(id, target) == RelationStatus::Neutral {
+                if let Some(event) = self.begin_diplomatic_intent(
+                    DiplomaticAction {
+                        actor: id,
+                        target,
+                        kind: DiplomaticKind::DeclareWar,
+                    },
+                    origin,
+                    DiplomaticIntentTrigger::FoodDispute,
+                ) {
+                    events.push(event);
+                    return true;
+                }
+                return false;
+            }
+        }
         let c = self.civilization.as_mut().expect("validated civilization");
         let culture = &c.cultures[&id];
         let mut others = civic_peers(&self.tribes, &residents, id);
@@ -1683,27 +1839,6 @@ impl Simulation {
         let action = match choice {
             CivilizationChoice::FoodDispute => {
                 target = quote.and_then(|q| q.target).expect("validated quote");
-                if self.relations.status(id, target) == RelationStatus::Neutral {
-                    let event = self.relations.decide(
-                        &self.tribes,
-                        |t| living(&residents, t),
-                        DiplomaticAction {
-                            actor: id,
-                            target,
-                            kind: DiplomaticKind::DeclareWar,
-                        },
-                        self.tick,
-                        if model {
-                            DiplomaticOrigin::Model
-                        } else {
-                            DiplomaticOrigin::LocalRules
-                        },
-                    );
-                    if !matches!(event, DiplomaticEvent::Changed { .. }) {
-                        return false;
-                    }
-                    events.push(EventKind::Diplomacy { event });
-                }
                 c.disputes.start(self.tick, id, target, model);
                 StoryAction::FoodDisputeStarted
             }
@@ -1832,65 +1967,7 @@ impl Simulation {
                 }
                 StoryAction::Trade
             }
-            _ => {
-                for other in others {
-                    let status = self.relations.status(id, other);
-                    if !model
-                        && matches!(
-                            choice,
-                            CivilizationChoice::DeclareWar | CivilizationChoice::Betray
-                        )
-                    {
-                        // Fictional resource tension is judged from current game inventory and needs.
-                        let own = &self.tribes[(id - 1) as usize].economy.stock;
-                        let neighbor = &self.tribes[(other - 1) as usize].economy.stock;
-                        let living_count = residents
-                            .iter()
-                            .filter(|r| r.tribe_id == Some(id) && r.health > 0)
-                            .count() as u32;
-                        let food_pressure = own.food < living_count / 2 && neighbor.food > own.food;
-                        let material_pressure = (neighbor.wood >= own.wood.saturating_add(4)
-                            || neighbor.stone >= own.stone.saturating_add(4))
-                            && (own.wood < 6 || own.stone < 4);
-                        if !food_pressure && !material_pressure {
-                            continue;
-                        }
-                    }
-                    let Some(kind) = civic_diplomatic_kind(choice, status) else {
-                        continue;
-                    };
-                    let action = DiplomaticAction {
-                        actor: id,
-                        target: other,
-                        kind,
-                    };
-                    let event = self.relations.decide(
-                        &self.tribes,
-                        |t| living(&residents, t),
-                        action,
-                        self.tick,
-                        if model {
-                            DiplomaticOrigin::Model
-                        } else {
-                            DiplomaticOrigin::LocalRules
-                        },
-                    );
-                    if matches!(event, DiplomaticEvent::Changed { .. }) {
-                        events.push(EventKind::Diplomacy { event });
-                        target = other;
-                        break;
-                    }
-                }
-                if target == 0 {
-                    return false;
-                }
-                match choice {
-                    CivilizationChoice::Pact => StoryAction::Pact,
-                    CivilizationChoice::Peace => StoryAction::Peace,
-                    CivilizationChoice::DeclareWar => StoryAction::DeclareWar,
-                    _ => StoryAction::Betray,
-                }
-            }
+            _ => unreachable!("diplomatic choices require a deliberation"),
         };
         // A ceasefire releases both sides from the former conflict, but
         // preserves readiness while another hostile relation still exists.

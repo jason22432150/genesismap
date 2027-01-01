@@ -193,6 +193,7 @@ func _status_text(raw: String) -> String:
 		"accepted": return _tr("已接受","Accepted")
 		"applied","executed": return _tr("已執行","Applied")
 		"dispute_recorded": return _tr("糧食爭端已登記（未結算）","Food dispute recorded, not settled")
+		"diplomacy_proposed": return _tr("外交意向已登記（未結算）","Diplomatic intent recorded, not settled")
 		"crisis_recorded": return _tr("危機選擇已登記（未結算）","Crisis choice recorded, not settled")
 		"pledge_recorded": return _tr("糧約已登記（未結算）","Pledge recorded, not settled")
 		"queued": return _tr("已排入決策","Queued")

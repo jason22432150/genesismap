@@ -1346,6 +1346,15 @@ mod tests {
     fn civilization_food_dispute_loopback_native_receipt_and_settlement() {
         let fixture = ModelFixture::start(false, Duration::ZERO);
         let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+        // This historical raid persistence fixture tests the already-hostile
+        // path. Neutral disputes now create a formal declaration intent.
+        snap.tick = genesis_core::DIPLOMACY_COOLDOWN;
+        snap.relations = vec![genesis_core::Relation {
+            a: 1,
+            b: 2,
+            status: genesis_core::RelationStatus::Hostile,
+            cooldown_until: snap.tick,
+        }];
         snap.tribes[0].economy.stock.food = 0;
         snap.tribes[1].economy.stock.food = 25;
         for r in &mut snap.entities {
@@ -1377,15 +1386,18 @@ mod tests {
         runtime.tick(&mut world, &[]);
         for _ in 0..300 {
             runtime.tick(&mut world, &[]);
-            if world.highest_pending_model_serial() != 0 {
+            if serde_json::from_str::<Value>(&runtime.status()).unwrap()["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["outcome"] == "dispute_recorded")
+            {
                 break;
             }
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(world.highest_pending_model_serial() != 0);
-        let events =
-            world.step_with_ai_control([false; 2], &runtime.civilization_external_control());
-        runtime.tick(&mut world, &events);
+        assert_eq!(world.highest_pending_model_serial(), 0);
+        assert!(world.diplomatic_intents().is_empty());
         assert!(
             serde_json::from_str::<Value>(&runtime.status()).unwrap()["reports"]
                 .as_array()

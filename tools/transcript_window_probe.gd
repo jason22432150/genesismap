@@ -63,6 +63,12 @@ func find_response(model: String, response: String, rows: Array) -> Dictionary:
 			return row
 	return {}
 
+func relation_status(actor: int, target: int) -> String:
+	for pair: Dictionary in app.ui_snapshot.relations:
+		if [int(pair.a), int(pair.b)].has(actor) and [int(pair.a), int(pair.b)].has(target):
+			return str(pair.status)
+	return "neutral"
+
 func select_filter(control: OptionButton, value: String) -> bool:
 	for i in range(control.item_count):
 		if str(control.get_item_metadata(i)) == value:
@@ -148,6 +154,7 @@ func _exercise(entry: Control) -> void:
 	# No manual decision trigger: actual native model scheduler on normal ticks.
 	var found_valid := {}
 	var found_invalid := {}
+	var intent_open := {}
 	for i in range(120):
 		check(app.world.advance_ticks(1) == 1, "native simulation stalled")
 		app._refresh()
@@ -155,17 +162,28 @@ func _exercise(entry: Control) -> void:
 		var rows := native_rows()
 		found_valid = find_response(VALID_MODEL, VALID_RESPONSE, rows)
 		found_invalid = find_response(INVALID_MODEL, WITHHELD, rows)
+		if intent_open.is_empty() and not found_valid.is_empty():
+			for event: Dictionary in JSON.parse_string(app.world.last_events_json()):
+				var kind: Dictionary = event.get("kind", {})
+				var action: Dictionary = kind.get("action", {})
+				if kind.get("type") == "diplomatic_intent_opened" and action.get("kind") == "pact" and int(action.get("actor", -1)) == 1:
+					intent_open = kind
+					break
+			check(found_valid.get("status") == "diplomacy_proposed", "valid response was not initially recorded as an unsettled intent")
+			check(not intent_open.is_empty(), "valid response did not create an exact native diplomatic intent")
+			if not intent_open.is_empty():
+				check(relation_status(1, int(intent_open.action.target)) == "neutral", "model proposal prematurely changed the relationship")
 		if not found_valid.is_empty() and not found_invalid.is_empty(): break
 		await create_timer(0.045).timeout
 	if found_valid.is_empty() or found_invalid.is_empty():
 		check(false, "native transcript failed to retain actual successful response and withheld rejected record")
 		return
 	check(requests() == 2, "native model scheduler did not issue exactly two finite attempts")
-	check(app.ui_snapshot.civilization.history.any(func(row): return row.model and row.action=="pact" and int(row.actor)==1), "valid response never produced exact native pact")
+	check(not intent_open.is_empty(), "exact model-origin intent not observed")
 	check(found_valid.get("actor_kind") == "tribe" and int(found_valid.get("actor_id", -1)) == 1, "tribe transcript owner differs from actual assignment")
 	check(found_invalid.get("actor_kind") == "resident" and int(found_invalid.get("actor_id", -1)) == resident_id, "resident transcript owner differs from actual assignment")
 	check(str(found_valid.get("profile")) == "transcript-tribe" and str(found_invalid.get("profile")) == "transcript-resident", "transcript mixed provider aliases")
-	check(found_valid.get("status") == "applied" and found_invalid.get("status") == "rejected", "valid and invalid model outcomes are not distinguishable: %s/%s" % [found_valid.get("status"),found_invalid.get("status")])
+	check(found_valid.get("status") == "diplomacy_proposed" and found_invalid.get("status") == "rejected", "valid and invalid model outcomes are not distinguishable: %s/%s" % [found_valid.get("status"),found_invalid.get("status")])
 	for row: Dictionary in [found_valid, found_invalid]:
 		check(not str(row.get("id", "")).is_empty() and not str(row.get("system", "")).is_empty() and not str(row.get("observation", "")).is_empty(), "native requested model lacks actual prompt or observation")
 		check(int(row.get("latency_ms", -1)) >= 0 and int(row.get("prompt_tokens", -1)) == 12 and int(row.get("completion_tokens", -1)) == 3, "actual native latency or token usage missing")
@@ -365,6 +383,44 @@ func _exercise(entry: Control) -> void:
 	check(transcript._response.text.contains(VALID_RESPONSE) and requests() == 2, "reopened monitor lost actual result or caused another request")
 	transcript.close()
 	await settle()
+	# Inspect the independent native resolution only after the original privacy,
+	# window, filtering and read-only lifecycle checks. Both finite profiles
+	# are spent, so enabling public dialogue cannot create another model call.
+	if not intent_open.is_empty():
+		check(app.world.set_ai_dialogue_mode(true).is_empty(), "cannot expose the public intent history")
+		var exact_id := str(int(intent_open.intent_id))
+		var target := int(intent_open.action.target)
+		var resolved := {}
+		for _i in range(32):
+			check(app.world.advance_ticks(1) == 1, "native diplomacy fallback stalled the world")
+			app._refresh()
+			var public_dialogue: Dictionary = JSON.parse_string(app.world.ai_dialogue_json())
+			for group: Dictionary in public_dialogue.get("groups", []):
+				if group.get("intent_id") == exact_id and group.get("agenda_stage") == "result":
+					resolved = group
+					break
+			if not resolved.is_empty(): break
+		check(not resolved.is_empty(), "exact pending intent never reached a genuine terminal result")
+		if not resolved.is_empty():
+			check(resolved.get("source") == "native" and resolved.get("initiator_source") == "model", "native deliberation falsely attributed to model or lost initiating source")
+			check(resolved.get("intent_action") == intent_open.action, "native result changed the original topic or participants")
+			var turns: Array = resolved.get("turns", [])
+			check(turns.size() >= 4 and turns.all(func(turn): return turn.get("source") == "native"), "result lacked actual multi-turn native discussion")
+			check(resolved.get("meeting_state") == "confirmed" and resolved.get("meeting_reason") == "native_confirmed", "stable synthetic pact fixture did not reach its expected native agreement")
+			var receipts: Array = resolved.get("events", [])
+			if resolved.get("meeting_state") == "confirmed":
+				check(receipts.size() == 1, "confirmed pact must have exactly one native receipt")
+				if receipts.size() == 1:
+					var receipt: Dictionary = receipts[0]
+					var native: Dictionary = receipt.get("native_event", {})
+					var kind: Dictionary = native.get("kind", {})
+					var event: Dictionary = kind.get("event", {})
+					check(receipt.get("intent_id") == exact_id and receipt.get("tick") == native.get("tick") and kind.get("type") == "diplomacy" and event.get("type") == "changed" and event.get("origin") == "local_rules" and event.get("action") == intent_open.action and event.get("from") == "neutral" and event.get("to") == "allied", "native receipt was not the exact original pact")
+				check(relation_status(1, target) == "allied", "confirmed native pact did not actually become an alliance")
+			else:
+				check(relation_status(1, target) == "neutral" and resolved.get("meeting_reason") != "native_confirmed", "unconfirmed pact changed the relationship")
+			check(find_response(VALID_MODEL, VALID_RESPONSE, native_rows()).get("status") == "diplomacy_proposed", "later native discussion rewrote the model proposal as an executed decision")
+		check(requests() == 2, "native fallback issued an additional model request")
 	# Replacing a world clears transcript rows (profiles/limited usage may
 	# retain their existing independent session semantics).
 	app._set_mode(app.Mode.GOD)

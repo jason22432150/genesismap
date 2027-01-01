@@ -329,3 +329,13 @@
 - [x] 連線同步層：`client/main.gd` 以有效來源清單同步記憶及受影響 native 授權，避免舊別名復活、精確身份授權／手動連線保留；編輯和移除預覽/確認、失敗復原，使用隔離記憶及 native 真實測試。
 - [x] `client/ai_panel.gd`／必要嚮導入口：顯示所有有效來源，選定與編輯 ID 固定，正確帶入非敏感欄位，啟用編輯／移除，確認後持久同步、重新載入、反映實際結果；確認 MCP 無檔案修改權。更新既有真實 UI/來源、保存／移除測試，新增對應 RED→GREEN 與零 HTTP 證據。
 - [x] 本機驗證：來源/記憶與 UI 專項、完整 Godot smoke、MCP/Python、Rust workspace 必要回歸，檢視差異、更新進度與 AI 指南，依 `[P07-T51-R02]` 繁中 Commit；Windows/Linux CI 尚未觸發，未推送或打包。
+
+#### P07-T50-R06 執行計畫（同 T50 修訂，2027-01-01 使用者核准）
+
+- [x] 1. 先 RED：重現精確 T83 Pact 直接變關係、兩邊發言未到、native/普通模型/legacy/non-civ/FoodDispute 旁路；固定測試可證明討論期間關係未變。
+- [x] 2. 定義 core 意向、唯一驗證／結算及有界原生議程；轉移全部旁路至此，保留玩家直接操作和已敵對防衛、爭糧。驗證拒絕、沉默、到期、世界重置、資源或關係變動、live pending 不復活、無模型零 HTTP 且 simulation 照常、同一議程最多結算一次。
+- [x] 3. 整合現有 meeting ledger、模型票據、精確議題、議程狀態／結果（優先沿用、不做另一套模型 worker），補 synthetic HTTP 雙方接受同盟、對方拒絕、開戰前警告及答覆、逾時無戰、撤權、原本正式真實貿易與和平測試。
+- [x] 4. UI／紀錄：實際證據連結、native/model 分類、結算和一般聊天區別、原因及雙方發言、真實事件；做 Godot 繁中英文與不同尺寸驗收。
+- [x] 5. 全套 Rust fmt/test/clippy、Godot smoke、MCP/Python、獨立審查，文件整合至現有 DESIGN/ROADMAP/PROGRESS/TESTING，繁中 `[P07-T50-R06]` 本機 Commit，不推送或打包，不接真實模型做自動測試。設定同步 P07-T51-R02 先完成再開始衝突的程式碼修改，兩任務各自 commit。
+
+本機驗收完成，Rust 458/0/7、Godot 133 GENESIS_*_OK 成功行、UI 1129/1129、Python5/5、MCP350 與獨立複審 GO。必要 Windows/Linux CI 未觸發、真實模型品質未測，不計新增完整驗收任務，未推送或打包。
