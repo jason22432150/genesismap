@@ -10,6 +10,9 @@ func _run() -> void:
 		_fail("expected loopback port")
 		return
 	var scene: Control = load("res://main.tscn").instantiate()
+	# This probe verifies the ordinary action-only transport contract.
+	# Actual startup defaults are tested separately in ai_env_startup_probe.
+	scene.local_ai_preset = preload("res://local_ai_preset.gd").parse("GENESIS_AI_DIALOGUE_MODE=false\nGENESIS_AI_LEARNING_MODE=false\n")
 	root.add_child(scene)
 	var world: Object = scene.get("world")
 	var url := "http://127.0.0.1:%s/v1/chat/completions" % args[0]

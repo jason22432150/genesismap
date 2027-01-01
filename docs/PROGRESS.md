@@ -612,3 +612,7 @@ cat >> docs/TESTING.md <<'EOF'
 ### P07-T35-R03 — 更新 v21 自然地形驗收（2027-01-01）
 - T48-R04 完整 smoke 實際停在 Generate 512²；舊 Godot 驗收仍要求 snapshot v20，T35-R02 經核准的原生格式已升 v21。修正為精確 v21，保留 natural_relief_v3、512²、重現性、7 地形及連續性原標準，不改產品、存檔或地圖生成。
 - 重新執行標準 smoke，原本失敗點 GENESIS_BIOME_GENERATION_UI_OK 及整個 GENESIS_SMOKE_OK 均通過，後續進至 GENESIS_AI_TRANSPORT_OK，但 llama.cpp 合成相容性測試另有失敗（tribe 請求未完成），全套仍未通過，需另查；未觸發 Windows/Linux CI。
+
+### P07-T49-R04 — 既有傳輸驗收隔離與整套本機補驗（2027-01-01）
+- 舊 llama.cpp 合成服務驗收由正式 main scene 預設啟用公開對話後，action-only schema 檢查收到了正確新增的可選發言分支，HTTP 400；實際診斷確認 dialogue_context=true（target/t35r03-final/llama-diagnosis.log），沒有讀實際 .env。兩個 action-only 測試顯式注入對話／學習關閉；維持原先全部 schema、次數、Rest/Wait、截斷、額度檢查，正式預設仍開對話、關學習。獨立審查 GO。
+- 完整標準 Godot smoke exit0，131 成功標記（128 互異）、0 ERROR／SCRIPT ERROR，含主場景、地圖 v21、llama.cpp 3 與不限 105 次合成請求、跨程序存檔、AI 啟動預設、雙向對話 UI725/725、真實合成10 次、速度、學習、世界嚮導及其他原驗收。T48-R04 原生程式未再修改，原同等 native dylib 及 Rust423/0/7、fmt、Clippy、Python5、MCP345 皆有紀錄；跨平台必要 CI／真實模型品質尚未驗證，未推送、打包，未重計任務總數。

@@ -186,3 +186,6 @@ RED：原模型連續發言、原生對方不回應；parser argue、provider �
 
 ### P07-T35-R03｜新版存檔與地形驗收一致
 RED: target/t48r04-final/smoke.log 實際 Generate 512² 失敗，舊測試固定 v20 與 native SNAPSHOT_VERSION=21 不符。GREEN: target/t35r03-final/smoke.log 中 GENESIS_BIOME_GENERATION_UI_OK 與 GENESIS_SMOKE_OK 通過；完整程序 exit1，後續 GENESIS_LLAMA_CPP_RUNTIME_FAIL: native fixture request failed to complete: llama-tribe 是另一項待查，未改該測試標準。修改僅測試版本預期，未修改產品原生程式；上一提交 Rust423/0/7 不冒充新 CI。Windows/Linux CI 尚未觸發。
+
+### P07-T49-R04｜action-only fixture 與正式預設解耦，整合標準 smoke
+RED：實際完整 smoke llama-tribe 失敗，診斷 mock schema 收到可選 speech 分支及 dialogue_context=true。GREEN：獨立兩個原樣嚴格 fixture 都成功，GENESIS_LLAMA_CPP_RUNTIME_OK（3 次）、GENESIS_LOCAL_UNLIMITED_RUNTIME_OK（104 個 unlimited＋1 finite），原 provider contract 完全未放寬；預設 dialogue=true 由 GENESIS_AI_ENV_STARTUP_OK 獨立驗收。完整標準 Godot 4.4.1 原流程 exit0，131 marker（128 unique），0 ERROR、0 SCRIPT ERROR；target/t49r04-final/{llama,smoke}.log。雙向 725/725、10 次合成請求、主圖、地形、動物、速度、學習、嚮導、模型來源與存檔全通過。T48-R04 最後 native dylib SHA-256 ce1a9dc70122f8adb09025143142679b0f3473d934f7f1a66b38950693a83bc9 不變；本修訂僅兩個測試 GDScript 和文件，原生程式與前 T48-R04 423/0/7 測試相同，未假稱新 SHA 的 CI。獨立複審 GO，未呼叫真實模型，Windows/Linux CI 未觸發。
