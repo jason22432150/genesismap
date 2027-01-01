@@ -258,3 +258,10 @@
 1. Native（`crates/godot-bridge/src/ai_dialogue.rs`）：RED 增加真實世界多輪日常對話、跨 Tick 延續、移動/死亡/危急中止、重置、來源及 ID 唯一、有界/確定性/快照不變測試。保持 `DialogueLedger.observe_native` 及 `view` 介面、group kind、現有模型上下文/會議流程。實作有界居民交談狀態與雙語上下文回覆，保留部落一般議題。GREEN 原生整套測試及 Clippy。
 2. UI（`client/ai_dialogue_panel.gd`、`tools/dialogue_ui_probe.gd`）：RED 真實 UI 具 resident/tribe/meeting groups，全部/居民/外交會議分別精確篩選、與來源及搜尋交叉、空結果/舊選取、語言與窄窗。GREEN 安全唯讀分類控制、MCP 不新增控制模型權限；保持原始記錄與會議詳情可用。
 3. 整合：核對獨立修改及原有測試、MCP inventory（如果新按鈕列入，只供 UI 分類而不暴露內容或操作 AI）。Rust workspace fmt/test/clippy、完整 Godot smoke、Python/MCP；獨立複審；實際證據記錄 PROGRESS/TESTING/PLAYER-GUIDE/AI-GUIDE 後統一 `[P07-T48-R03]` Commit。未推送、未正式 CI／打包。
+
+
+#### P07-T53-R02 實作計畫（同 T53 修訂，不增加任務分母）
+> Superpowers TDD，直接本機實作。
+1. `client/simulation_pacing.gd`／`tools/pacing_clock_probe.gd`：RED 八物理速度、新 Auto、舊穩定索引/ID、實際 2–4 等效倍率與低速間隔；GREEN 分離物理/顯示、既有 batch 最高8，2 秒 recovery。
+2. `client/main.gd`／`client/debug_mcp*`／`tools/pacing_ui_probe.gd`、wire / MCP 及實際受影響 smoke：RED 實際排序與索引對應、保存/重開、標題、真實 Timer、舊 MCP、AI auto 與安全確認、原動畫速率再核對；GREEN 統一選擇與顯示，修復呼叫端同義映射，不放寬 assertions。
+3. 整合驗收純時鐘/UI/MCP/wire/必要受影響回歸及 Rust/Godot 標準 smoke，獨立複審，更新指引與實際證據後繁中 `[P07-T53-R02]` Commit；不推送或打包。

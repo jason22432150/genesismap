@@ -129,7 +129,7 @@ func render_diagnostics() -> Dictionary:
 ## An externally advanced authoritative tick is still displayed once when paused.
 func set_animation_clock(running: bool, speed := 1.0) -> void:
 	_clock_running = running
-	_clock_speed = clampf(speed, 0.25, 8.0) if is_finite(speed) else 1.0
+	_clock_speed = clampf(speed, 0.0625, 8.0) if is_finite(speed) else 1.0
 	_sync_processing()
 
 

@@ -190,6 +190,13 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 r=action("map",action="spawn",x=4,y=3,species="Human")
                 assert r["state"]["residents"]>=1
                 t=action("state")["tick"];button("Step");assert action("state")["tick"]==t+1
+                speed_choices=action("get",id="Speed")["choices"]
+                assert [c["value"] for c in speed_choices]==[7,8,4,5,0,1,2,3,6],speed_choices
+                for ident,rate in [(0,1),(1,2),(2,4),(3,8),(4,.25),(5,.5),(7,.0625),(8,.125)]:
+                    edit("Speed",ident); snapshot=action("state")
+                    assert action("get",id="Speed")["value"]==ident and snapshot["speed"]==rate
+                    assert snapshot["displayed_speed"]==rate*4 and snapshot["target_ticks_per_second"]==0
+                action("set",False,id="Speed",value=9)
                 edit("Speed",2);assert action("state")["speed"]==4
                 assert action("diagnostics",kind="resident",resident_id=1)["id"]==1
                 assert isinstance(action("diagnostics",kind="events"),list)
@@ -235,13 +242,13 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert action("state")["speed"]==4
                 assert decision(edit("Speed",3),"allow")["status"]=="dispatched"
                 assert action("state")["speed"]==8
-                # Moving from a manual quarter pace to Auto can later accelerate
+                # Moving from a manual minimum pace to Auto can later accelerate
                 # even if the current model is still thinking. It requires consent.
-                edit("Speed",4);assert action("state")["speed"]==0.25
+                edit("Speed",7);assert action("state")["speed"]==0.0625
                 assert decision(edit("Speed",6),"decline")["status"]=="declined"
-                assert action("state")["speed"]==0.25
+                assert action("state")["speed"]==0.0625
                 assert decision(edit("Speed",6),"allow")["status"]=="dispatched"
-                assert action("state")["speed"] in (0.25,0.5,1.0)
+                assert action("state")["speed"] in (0.0625,0.125,0.25)
                 button("RunPause");edit("Speed",0)
                 assert all(p["requests"]<=1 for p in action("diagnostics",kind="ai")["profiles"])
                 assert Mock.calls<=1  # permitted single local fixture attempt after approving RunPause

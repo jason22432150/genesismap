@@ -190,8 +190,8 @@ func _run() -> void:
 	if rain_tick >= 0:
 		await advance_to(rain_tick)
 		check(overlay.frame.weather in ["rain", "thunderstorm"], "actual rainy scene state")
-		app.speed_select.select(0)
-		app.speed_select.item_selected.emit(0)
+		app.speed_select.select(app.speed_select.get_item_index(0))
+		app.speed_select.item_selected.emit(app.speed_select.get_item_index(0))
 		await capture("weather-rain")
 		var rain_snapshot: String = app.world.snapshot_json()
 		app._set_paused(false)

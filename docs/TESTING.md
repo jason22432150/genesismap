@@ -153,3 +153,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 - Rust workspace 最終 382 passed／0 failed／7 原有 ignored；`cargo fmt --all -- --check`、嚴格 workspace Clippy exit 0。新增 17 項對話相關測試：呈現真實近距離 3–8 句（2–4 Tick 間隔）、工作狀態、危急／短暫離開中止、清空、同種子與 100／500／1000 人規模固定 720 Tick 世界快照不變、模型隊列容量保護。精確雙居民查詢直接掃描 ECS，不複製全部居民；1,000 人 debug 500 次查詢約 49ms，非整體 FPS 量測。獨立原生與 UI/提示詞複審 GO。
 - Godot 4.4.1 真實隔離 `dialogue_runtime_probe.gd` 22 筆原生發言／正常離線 Tick；另從真實橋接器取得居民 1/2 在 Tick 12、14、17、21、23、26、30、32 的八句實際對話；`dialogue_ui_probe.gd` 271/271、`dialogue_wire_probe.py` 六個合成 loopback 請求（3 模型回合、既有白名單/回執維持），MCP 344 controls、Python 5/5。無真實模型推論、無使用者存檔與設定變更。
 - 完整標準 `run_client.py --smoke` 第一次既有動畫尺度檢查只有 1 中間幀（anchor error 0.002 px），第二次在 90s 程序期限未結束；診斷保留所有斷言、僅程序期限 180s 仍逾時，但截至 `GENESIS_ARTICULATED_RESIDENTS_UI_OK` 已看到前面 26 個成功標記（包含原相機動態）。Mac 同時有使用者圖形程序在執行，負載可能是因素，根因未完全確認；沒有修改或放寬相機驗收。完整標準 smoke 必須另重跑，**尚未通過**，不可把局部通過或先前 SHA 證據算成全部完成。Windows/Linux CI 尚未觸發。
+
+
+### P07-T53-R02 重新基準化速度（2027-01-01，本機）
+- RED：舊版純時計 48 項條件與九選項 UI 缺少；GREEN：實際 Godot 4.4.1 `GENESIS_PACING_CLOCK_OK`、`GENESIS_PACING_UI_OK`（寫入與兩程序重新開啟），主代理獨立重跑皆 exit0。八手動與 Auto 同種子／Tick 快照一致，實際 0.25、0.5、1、32× timer 及最高 native batch 8，2 秒回升、暫停、教學、編輯、三尺寸/字級與繁中英文顯示；動畫的物理倍率最低放寬至 0.0625，世界規則不變。
+- `GENESIS_PACING_WIRE_OK` 真實隔離 loopback 僅一個 synthetic POST，普通/重要分類與回升使用新版倍率；MCP E2E 344 controls、相容數值 ID（含 `get`/`set`）、真實加速確認／拒絕、`state.speed` 舊欄、`displayed_speed` 與 `target_ticks_per_second`；Python 5/5。既有正式場景拆出 EditorSmoke、ResidentMotionSmoke、ModeContinuitySmoke 與 world atmosphere v20 均通過，獨立複審 GO 已處理額外真實速率測試及無關未使用變數。
+- Rust 原生程式無變更，沿用既有已編譯橋接器；本次未重新聲稱新 SHA 的 Rust workspace 套件通過，未推送／CI。上一次完整標準 Godot smoke 因併行圖形負載時的動畫檢查／程序逾時尚待補驗；安排本次 commit 完整標準運行的補驗，不降低原有檢查標準。

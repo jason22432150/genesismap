@@ -82,12 +82,12 @@ func view(id: String, verbose: bool) -> Dictionary:
 		d.label = n.text.left(100)
 	match t:
 		"choice":
-			d.value = n.selected
+			d.value = n.get_selected_id() if id=="Speed" else n.selected
 			d.count = n.item_count
 			if verbose:
 				var choices := []
 				for i in n.item_count:
-					choices.append({"value":i,"label":n.get_item_text(i).left(96),"enabled":not n.is_item_disabled(i)})
+					choices.append({"value":n.get_item_id(i) if id=="Speed" else i,"label":n.get_item_text(i).left(96),"enabled":not n.is_item_disabled(i)})
 				d.choices = choices
 		"integer":
 			d.value = int(n.value)
@@ -101,8 +101,9 @@ func view(id: String, verbose: bool) -> Dictionary:
 
 func state() -> Dictionary:
 	var size: Vector2i = app.world.map_size()
+	var physical_speed:float=app._effective_world_speed()
 	return {"tick":int(app.ui_snapshot.get("tick",0)),"seed":str(app.ui_snapshot.get("seed",0)),
-		"paused":app.paused,"mode":app.mode,"speed":app._effective_world_speed(),"width":size.x,"height":size.y,
+		"paused":app.paused,"mode":app.mode,"speed":physical_speed,"displayed_speed":physical_speed*app.SimulationPacing.DISPLAY_MULTIPLIER,"target_ticks_per_second":physical_speed/app.BASE_SECONDS if app._pacing_running() else 0.0,"width":size.x,"height":size.y,
 		"residents":app.ui_snapshot.get("residents",[]).size(),"tribes":app.ui_snapshot.get("tribes",[]).size(),
 		"selection":[app.selected.x,app.selected.y],"follow":app.follow_id,"zoom":app.world_atlas.zoom,
 		"section":app.active_section,"world":app.world_title_code,"tutorial":app.tutorial_active}
@@ -274,10 +275,12 @@ func run(tool: String, args: Dictionary, dry := false) -> Dictionary:
 	var v = args.value
 	match types[id]:
 		"choice":
-			if not integer(v) or v < 0 or v >= n.item_count or n.is_item_disabled(int(v)): return failure("Invalid choice")
+			if not integer(v) or v < 0 or v >= n.item_count: return failure("Invalid choice")
+			var item_index:int=n.get_item_index(int(v)) if id=="Speed" else int(v)
+			if item_index<0 or n.is_item_disabled(item_index): return failure("Invalid choice")
 			if dry: return success(null)
-			n.select(int(v))
-			n.item_selected.emit(int(v))
+			n.select(item_index)
+			n.item_selected.emit(item_index)
 		"integer":
 			if not integer(v) or v < n.min_value or v > n.max_value: return failure("Value out of bounds")
 			if dry: return success(null)

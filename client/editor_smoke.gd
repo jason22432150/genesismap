@@ -225,8 +225,8 @@ static func survival(app: Control) -> String:
 	await _button(app, "Step")
 	if int(app.ui_snapshot.tick) != initial + 1:
 		return "single-step button did not advance exactly one tick"
-	app.speed_select.select(3)
-	app.speed_select.item_selected.emit(3)
+	app.speed_select.select(app.speed_select.get_item_index(3))
+	app.speed_select.item_selected.emit(app.speed_select.get_item_index(3))
 	await _button(app, "RunPause")
 	for i in range(5):
 		if int(app.ui_snapshot.tick) >= initial + 9:

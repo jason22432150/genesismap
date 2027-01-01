@@ -101,7 +101,7 @@ func _batch(mesh: Mesh, material: Material, animated: bool) -> MultiMesh:
 
 func set_animation_clock(running: bool,speed: float=1.0) -> void:
 	_running=running
-	_speed=clampf(speed,0.25,8.0) if is_finite(speed) else 1.0
+	_speed=clampf(speed,0.0625,8.0) if is_finite(speed) else 1.0
 	_sync_process()
 
 func _sync_process() -> void:

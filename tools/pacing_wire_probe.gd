@@ -55,25 +55,25 @@ func _exercise(port: int) -> String:
 		return "strategic fixture assignment refused"
 	app._set_paused(false)
 	var end := Time.get_ticks_msec() + 4500
-	while Time.get_ticks_msec() < end and (not FileAccess.file_exists(scratch.path_join("received")) or world.ai_pacing_level() != 2 or not is_equal_approx(app.timeline.wait_time, 0.4)):
+	while Time.get_ticks_msec() < end and (not FileAccess.file_exists(scratch.path_join("received")) or world.ai_pacing_level() != 2 or not is_equal_approx(app.timeline.wait_time, 1.6)):
 		await create_timer(0.02).timeout
-	if not FileAccess.file_exists(scratch.path_join("received")) or world.ai_pacing_level() != 2 or not is_equal_approx(app.timeline.wait_time, 0.4):
+	if not FileAccess.file_exists(scratch.path_join("received")) or world.ai_pacing_level() != 2 or not is_equal_approx(app.timeline.wait_time, 1.6):
 		return "important strategy failed to select automatic 0.25x real timer"
 	var start_tick := _tick()
-	await create_timer(1.25).timeout
+	await create_timer(4.0).timeout
 	var diff := _tick() - start_tick
 	if diff < 2 or diff > 5 or app.paused:
 		return "world paused or advanced at incorrect rate while model worked: %d ticks" % diff
 	# Manual choice overrides Auto and active model without model reassignment.
 	app._set_speed(5)
 	if not is_equal_approx(app.timeline.wait_time, 0.2) or world.ai_pacing_level() != 2:
-		return "manual 0.5x did not override live adaptive strategy pacing"
+		return "manual 2x did not override live adaptive strategy pacing"
 	start_tick = _tick()
 	await create_timer(0.85).timeout
 	if _tick() - start_tick < 2:
-		return "manual 0.5x failed to advance actual world"
+		return "manual 2x failed to advance actual world"
 	app._set_speed(6)
-	if not is_equal_approx(app.timeline.wait_time, 0.4):
+	if not is_equal_approx(app.timeline.wait_time, 1.6):
 		return "Auto did not immediately restore important 0.25x"
 	var gate := FileAccess.open(scratch.path_join("release"), FileAccess.WRITE)
 	if gate == null: return "failed to release real provider"
@@ -81,15 +81,15 @@ func _exercise(port: int) -> String:
 	end = Time.get_ticks_msec() + 2200
 	while Time.get_ticks_msec() < end and world.ai_pacing_level() != 0:
 		await create_timer(0.02).timeout
-	if world.ai_pacing_level() != 0 or not is_equal_approx(app.timeline.wait_time, 0.4):
+	if world.ai_pacing_level() != 0 or not is_equal_approx(app.timeline.wait_time, 1.6):
 		return "completed worker must exit native classification with hysteresis still active"
 	end = Time.get_ticks_msec() + 3400
-	while Time.get_ticks_msec() < end and not is_equal_approx(app.timeline.wait_time, 0.1):
+	while Time.get_ticks_msec() < end and not is_equal_approx(app.timeline.wait_time, 0.4):
 		await create_timer(0.02).timeout
-	if not is_equal_approx(app.timeline.wait_time, 0.1) or app.paused:
+	if not is_equal_approx(app.timeline.wait_time, 0.4) or app.paused:
 		return "automatic speed did not recover to 1x after completed worker"
 	start_tick = _tick()
-	await create_timer(0.85).timeout
+	await create_timer(1.85).timeout
 	if _tick() - start_tick < 4:
 		return "world did not recover to ordinary 1x simulation"
 	app._set_paused(true)

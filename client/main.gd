@@ -1101,11 +1101,13 @@ func _build_fixed_toolbar() -> void:
 	step_button.custom_minimum_size = Vector2(64, 38)
 	step_button.tooltip_text = _tr("暫停時推進一個模擬步數。", "Advance a single tick while paused.")
 	time_panel.add_child(step_button)
-	speed_select = _options(time_panel, ["1×", "2×", "4×", "8×", "0.25×", "0.5×", _tr("AI 自動","AI Auto")], "Speed")
+	speed_select = _options(time_panel, ["0.25×", "0.5×", "1×", "2×", "4×", "8×", "16×", "32×", _tr("AI 自動","AI Auto")], "Speed")
 	speed_select.custom_minimum_size = Vector2(92, 38)
 	speed_select.tooltip_text = _tr("模擬速度", "Simulation speed")
-	speed_select.select(speed_index)
-	speed_select.item_selected.connect(_set_speed)
+	for i in range(SimulationPacing.DISPLAY_ORDER.size()):
+		speed_select.set_item_id(i,SimulationPacing.DISPLAY_ORDER[i])
+	speed_select.select(speed_select.get_item_index(speed_index))
+	speed_select.item_selected.connect(func(i:int): _set_speed(speed_select.get_item_id(i)))
 	var time_group:=_column(hud_top)
 	_workspace_clock_group=time_group
 	time_group.name="WorkspaceWorldClock"
@@ -1200,10 +1202,10 @@ func _effective_world_speed() -> float:
 func _speed_change_may_increase(next:int) -> bool:
 	if next==speed_index or next<0 or next>=SPEEDS.size():return false
 	var current_ceiling:float=SimulationPacing.ceiling(speed_index)
-	# Auto can immediately recover to 1×; a fixed pace can also jump above
-	# a currently slowed auto clock even when both have a nominal 1× ceiling.
+	# Compare physical ceiling and actual rate, not displayed order or multiplier.
+	# This also covers a presently slowed Auto or soft-throttled manual clock.
 	var target:float=SimulationPacing.ceiling(next)
-	return target>current_ceiling or (speed_index==SimulationPacing.AUTO and next!=SimulationPacing.AUTO and target>_pacing.rate())
+	return target>current_ceiling or target>_effective_world_speed()
 
 func _reset_pacing() -> void:
 	_pacing.choose(speed_index,_native_pacing_level() if _pacing_running() and speed_index==SimulationPacing.AUTO else 0)
@@ -1236,7 +1238,7 @@ func _set_speed(next: int) -> void:
 	if next==speed_index or next<0 or next>=SPEEDS.size():return
 	speed_index=next
 	_reset_pacing()
-	if is_instance_valid(speed_select):speed_select.select(next)
+	if is_instance_valid(speed_select):speed_select.select(speed_select.get_item_index(next))
 	if not tutorial_active:
 		_preferred_speed_index=next
 		_save_hud_preferences()
@@ -1313,7 +1315,8 @@ func _update_time_title() -> void:
 	elif paused and _pause_reason=="wizard_cancel": state=_tr("暫停中 · 已取消開局","Paused · setup cancelled")
 	elif paused and _pause_reason=="loaded": state=_tr("暫停中 · 已載入","Paused · save loaded")
 	elif paused and _pause_reason=="tick_error": state=_tr("暫停中 · 步進失敗","Paused · tick failed")
-	var speed:=_effective_world_speed()
+	var physical_speed:=_effective_world_speed()
+	var speed:=physical_speed*SimulationPacing.DISPLAY_MULTIPLIER
 	if not paused:
 		state=_tr("執行中","Running")+" · %s× · %s"%[str(speed),_pacing_reason()]
 		if _effective_ticks_per_callback<_pacing.batch():
@@ -1322,7 +1325,7 @@ func _update_time_title() -> void:
 		state += " · %s" % ui_snapshot.tick
 	time_status_label.text = state
 	var reason := _pause_reason_text() if paused else ""
-	var pace_detail:=_tr("設定：%s · 排程倍率 %s×（目標 %s Tick/s）\n原因：%s","Mode: %s · Scheduled rate %s× (target %s ticks/s)\nReason: %s")%[_tr("AI 自動","AI Auto") if speed_index==SimulationPacing.AUTO else _tr("手動","Manual"),str(speed),str(0.0 if paused else speed/BASE_SECONDS),_pacing_reason()]
+	var pace_detail:=_tr("設定：%s · 排程倍率 %s×（目標 %s Tick/s）\n原因：%s","Mode: %s · Scheduled rate %s× (target %s ticks/s)\nReason: %s")%[_tr("AI 自動","AI Auto") if speed_index==SimulationPacing.AUTO else _tr("手動","Manual"),str(speed),str(physical_speed/BASE_SECONDS if _pacing_running() else 0.0),_pacing_reason()]
 	time_status_label.tooltip_text = state + "\n" + pace_detail + ("\n" + reason if not reason.is_empty() else "")
 	speed_select.tooltip_text=pace_detail
 	if paused and mode != Mode.EDITOR and not tutorial_active:

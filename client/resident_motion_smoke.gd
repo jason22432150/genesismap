@@ -18,7 +18,7 @@ static func exercise(app: Control) -> String:
 	app._set_mode(previous.mode)
 	app._after_world_change()
 	app._set_speed(previous.speed)
-	app.speed_select.select(previous.speed)
+	app.speed_select.select(app.speed_select.get_item_index(previous.speed))
 	app._set_paused(previous.paused)
 	await app.get_tree().process_frame
 	if issue.is_empty():
@@ -108,8 +108,8 @@ static func _verify(app: Control) -> String:
 	await app.get_tree().create_timer(0.10).timeout
 	if layer.render_diagnostics().animation_seconds != before.animation_seconds or layer.state_for(id).display_position != display:
 		return "paused character animation drifted without a simulation tick"
-	app.speed_select.select(2)
-	app.speed_select.item_selected.emit(2)
+	app.speed_select.select(app.speed_select.get_item_index(2))
+	app.speed_select.item_selected.emit(app.speed_select.get_item_index(2))
 	app._set_paused(false)
 	app.timeline.stop() # Hold the real native gathering state while illustrating its moving pose.
 	await app.get_tree().create_timer(0.12).timeout

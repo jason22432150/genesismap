@@ -148,7 +148,7 @@ func present(state: Dictionary) -> void:
 # A long renderer stall stalls at the next native boundary rather than
 # accumulating a second independent clock. Pause/reset reproduces saved Tick.
 func set_animation_clock(running: bool, speed: float, interval: float) -> void:
-	var next_speed := clampf(speed, 0.25, 8.0)
+	var next_speed := clampf(speed, 0.0625, 8.0)
 	var next_interval := maxf(interval, 0.001)
 	if running != _animation_running:
 		visual_subtick = 0.0
