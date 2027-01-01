@@ -148,10 +148,13 @@ func present(state: Dictionary) -> void:
 # A long renderer stall stalls at the next native boundary rather than
 # accumulating a second independent clock. Pause/reset reproduces saved Tick.
 func set_animation_clock(running: bool, speed: float, interval: float) -> void:
-	var next_speed := clampf(speed, 1.0, 8.0)
+	var next_speed := clampf(speed, 0.25, 8.0)
 	var next_interval := maxf(interval, 0.001)
-	if running != _animation_running or next_speed != _animation_speed or next_interval != _animation_interval:
+	if running != _animation_running:
 		visual_subtick = 0.0
+		queue_redraw()
+	elif visual_subtick>maxf(1.0,next_speed):
+		visual_subtick=maxf(1.0,next_speed)
 		queue_redraw()
 	_animation_running = running
 	_animation_speed = next_speed
@@ -179,7 +182,7 @@ func _update_rain_processing() -> void:
 func _process(delta: float) -> void:
 	if not _animation_running or not _has_rain() or not is_visible_in_tree():
 		return
-	var next := minf(visual_subtick + maxf(delta, 0.0) * _animation_speed / _animation_interval, _animation_speed)
+	var next := minf(visual_subtick + maxf(delta, 0.0) * _animation_speed / _animation_interval, maxf(1.0,_animation_speed))
 	if next != visual_subtick:
 		visual_subtick = next
 		queue_redraw()

@@ -22,6 +22,7 @@ from local_ai_preset_probe import exercise_preset, exercise_remembered, exercise
 from thinking_settings_fixture import exercise_thinking_settings
 from transcript_window_probe import exercise_transcript
 from resident_ai_activity_probe import run_resident_ai_activity_probe
+from pacing_wire_probe import exercise_pacing_wire
 from settings_ux_probe import exercise_settings_ux
 from performance_wire_probe import exercise_performance_wire
 from dialogue_wire_probe import exercise_dialogue_wire
@@ -302,6 +303,9 @@ def main():
         exercise_settings_ux(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_workspace_probe.gd")], "GENESIS_SETTINGS_WORKSPACE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_workspace_probe.gd"), "--", "en"], "GENESIS_SETTINGS_WORKSPACE_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "pacing_clock_probe.gd")], "GENESIS_PACING_CLOCK_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "pacing_ui_probe.gd"), "--", str(tmp / "pacing-test.cfg")], "GENESIS_PACING_UI_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "pacing_ui_probe.gd"), "--", str(tmp / "pacing-test.cfg"), "read"], "GENESIS_PACING_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "thinking_settings_probe.gd")], "GENESIS_THINKING_SETTINGS_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "thinking_settings_probe.gd"), "--", "en"], "GENESIS_THINKING_SETTINGS_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "observation_timeline_probe.gd")], "GENESIS_OBSERVATION_TIMELINE_OK")
@@ -331,6 +335,7 @@ def main():
         exercise_env_unlimited(engine, CLIENT, tmp)
         exercise_transcript(engine, CLIENT, tmp)
         run_resident_ai_activity_probe(engine, CLIENT)
+        exercise_pacing_wire(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "playable_probe.gd"), "--",
                         str(tmp / "playable-test.sqlite")], "GENESIS_PLAYABLE_NATIVE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "tutorial_isolation_probe.gd"), "--",

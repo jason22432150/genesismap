@@ -1524,6 +1524,137 @@ impl Scheduler {
             .collect()
     }
 
+    /// 0 = no valid external work, 1 = ordinary valid decision, 2 = important.
+    /// Pure projection only: a completed/expired/revoked worker still owns its
+    /// physical lease until acknowledgement but never slows the world.
+    pub fn pacing_level(
+        &self,
+        world: &Simulation,
+        now_ms: u64,
+        worker_is_running: impl Fn(Ticket) -> bool,
+        meeting_is_valid: impl Fn(Ticket) -> bool,
+    ) -> i64 {
+        let now = self.last_ms.max(now_ms);
+        let mut level = 0;
+        for (&actor, flight) in &self.flights {
+            let Some(slot) = self.agents.get(&actor) else {
+                continue;
+            };
+            let Work::Active(live) = &slot.work else {
+                continue;
+            };
+            let decision = &live.decision;
+            if slot.paused
+                || slot.config.profile == LOCAL_PROFILE
+                || flight.profile != slot.config.profile
+                || live.request.profile != slot.config.profile
+                || flight.ticket != live.request.ticket
+                || flight.timed_out
+                || flight.revoked
+                || now >= live.request.deadline_ms
+                || now.saturating_sub(decision.started_ms) >= decision.decision_ms()
+                || world.seed() != decision.seed
+                || world.tick() < decision.tick
+                || !worker_is_running(flight.ticket)
+            {
+                continue;
+            }
+            let Some(current) = Observation::current(world, actor) else {
+                continue;
+            };
+            if flight.meeting {
+                if decision.observation.civilization_identity(&current)
+                    && meeting_is_valid(flight.ticket)
+                {
+                    return 2;
+                }
+                continue;
+            }
+            if decision.meeting_expected {
+                continue;
+            }
+            let Some(mask) = decision.available_proposals.as_ref() else {
+                // Standalone legacy scheduler (the native runtime always opts
+                // into exact masks). Never guess an important action without one.
+                if Self::fresh(world, decision, actor, now) {
+                    level = 1;
+                }
+                continue;
+            };
+            if decision.strategy.is_some()
+                && mask.iter().copied().any(|proposal| {
+                    matches!(
+                        proposal,
+                        Proposal::SetPolicy { .. }
+                            | Proposal::Civilization {
+                                choice: genesis_core::CivilizationChoice::Defend
+                                    | genesis_core::CivilizationChoice::Withdraw
+                            }
+                    ) && Self::strategy_fresh(world, decision, actor, now, proposal)
+                        && proposal
+                            .command(actor)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|a| world.model_action_is_available(&a))
+                })
+            {
+                return 2;
+            }
+            if !Self::same_clock(world, decision, now) {
+                continue;
+            }
+            // Unrelated world changes do not expire directed/social intents.
+            // Economic and personal-rest choices keep the existing strict
+            // observation rules. Examine only the bounded dispatch mask.
+            let viable = mask.iter().copied().any(|proposal| {
+                if proposal==Proposal::Wait {return false;}
+                if let Some((choice,index))=directed_choice(proposal) {
+                    return decision.observation.civilization_identity(&current)
+                        && matches!(actor,AgentId::Tribe(id) if decision.directed_targets.and_then(|t|t[index]).is_some_and(|target|world.civic_expected_target(id,choice)==Some(target)));
+                }
+                if let Some((choice,index))=directed_social_choice(proposal) {
+                    return decision.observation.civilization_identity(&current)
+                        && matches!(actor,AgentId::Resident(id) if decision.social_targets.and_then(|t|t[index]).is_some_and(|target|world.social_expected_target(id,choice)==Some(target)));
+                }
+                let action=match proposal {
+                    Proposal::Crisis {choice} => {
+                        let Observation::Tribe {valley:Some(old),..} = &decision.observation else {return false;};
+                        let AgentId::Tribe(tribe_id)=actor else {return false;};
+                        Some(genesis_core::ModelAction::Crisis {tribe_id,round:old.round,choice})
+                    }
+                    Proposal::Granary {..} => {
+                        let Observation::Tribe {valley:Some(old),..} = &decision.observation else {return false;};
+                        if world.tick()/genesis_core::COUNCIL_PERIOD+1!=old.round {
+                            return false;
+                        }
+                        proposal.command(actor).ok().flatten()
+                    }
+                    Proposal::Civilization {choice:genesis_core::CivilizationChoice::FoodDispute} => {
+                        if !decision.observation.civilization_identity(&current) {return false;}
+                        let AgentId::Tribe(tribe_id)=actor else {return false;};
+                        decision.observation.dispute_target().filter(|t|current.dispute_target()==Some(*t)).map(|expected_target|genesis_core::ModelAction::FoodDispute {tribe_id,expected_target})
+                    }
+                    Proposal::Social{..}|Proposal::Civilization{..} => {
+                        if !decision.observation.civilization_identity(&current) {return false;}
+                        proposal.command(actor).ok().flatten()
+                    }
+                    _ => {
+                        if !decision.observation.still_current(&current) {return false;}
+                        proposal.command(actor).ok().flatten()
+                    }
+                };
+                action.is_some_and(|a|world.model_action_is_available(&a))
+            });
+            if viable {
+                if decision.major_event || decision.observation.in_valley_crisis() {
+                    return 2;
+                }
+                level = 1;
+            }
+        }
+        level
+    }
+
     pub fn notify_events(&mut self, world: &Simulation, events: &[Event]) {
         // Only lifecycle events can enqueue. Results from an AI action do not
         // recursively trigger dispatch. Take bounded snapshots once.

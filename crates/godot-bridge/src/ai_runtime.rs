@@ -2044,6 +2044,29 @@ impl AiRuntime {
         self.transcript.view()
     }
 
+    pub fn pacing_level(&self, sim: &Simulation) -> i64 {
+        let now = elapsed_ms(self.clock, Instant::now());
+        self.scheduler.pacing_level(
+            sim,
+            now,
+            |ticket| {
+                self.workers
+                    .get(&ticket.agent)
+                    .is_some_and(|(current, running)| {
+                        *current == ticket && running.load(Ordering::Acquire)
+                    })
+            },
+            |ticket| {
+                self.dialogue.enabled()
+                    && self
+                        .meetings
+                        .has_valid_bound_ticket(sim, now, ticket, |actor| {
+                            self.meeting_authorized(now).contains(&actor)
+                        })
+            },
+        )
+    }
+
     pub fn status(&self) -> String {
         let profiles:Vec<_>=self.profiles.iter().map(|(id,p)| {
             let usage=self.usage.get(id);
@@ -2597,6 +2620,11 @@ mod tests {
             assert_eq!(runtime.scheduler.total_attempts(), 0);
             runtime.begin_reasoning_probe("a", true).unwrap();
             seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                runtime.pacing_level(&world),
+                0,
+                "actual diagnostic-only worker cannot slow the world"
+            );
             assert_eq!(runtime.scheduler.total_attempts(), 1);
             assert_eq!(runtime.scheduler.profile_attempts("a"), 1);
             assert!(!runtime

@@ -507,6 +507,31 @@ impl MeetingLedger {
         self.touched();
         Some(binding)
     }
+    /// Exact bound turn still valid, without advancing the ledger clock or
+    /// changing meeting state. Used only for native world pacing.
+    pub fn has_valid_bound_ticket(
+        &self,
+        sim: &Simulation,
+        now_ms: u64,
+        ticket: Ticket,
+        authorized: impl Fn(AgentId) -> bool,
+    ) -> bool {
+        let now = now_ms.max(self.last_now_ms);
+        self.groups.iter().any(|m| {
+            m.phase.active()
+                && now < m.deadline_ms
+                && m.epoch == self.epoch
+                && m.bound.is_some_and(|b| {
+                    b.ticket == ticket
+                        && b.version == m.version
+                        && b.epoch == m.epoch
+                        && b.offer_token == m.offer.map(|o| o.token)
+                })
+                && m.valid(sim)
+                && m.pair.iter().all(|&id| authorized(AgentId::Tribe(id)))
+        })
+    }
+
     pub fn maintain(
         &mut self,
         sim: &Simulation,
@@ -914,6 +939,50 @@ mod tests {
                 }
             )
             .is_none());
+    }
+
+    #[test]
+    fn pacing_requires_exact_current_bound_meeting_and_is_read_only() {
+        let mut sim = Simulation::civilization_demo().unwrap();
+        let mut ledger = MeetingLedger::default();
+        ledger.open(&sim, 0, 1, 2).unwrap();
+        let ctx = ledger.context(&sim, 10, AgentId::Tribe(1)).unwrap();
+        let ticket = Ticket {
+            serial: 1,
+            revision: 1,
+            agent: AgentId::Tribe(1),
+        };
+        assert!(!ledger.has_valid_bound_ticket(&sim, 10, ticket, |_| true));
+        ledger.bind(&ctx, ticket).unwrap();
+        let before = ledger.view();
+        let revision = ledger.revision();
+        assert!(ledger.has_valid_bound_ticket(&sim, 10, ticket, |_| true));
+        assert!(!ledger.has_valid_bound_ticket(
+            &sim,
+            10,
+            Ticket {
+                serial: 2,
+                ..ticket
+            },
+            |_| true
+        ));
+        assert!(
+            !ledger.has_valid_bound_ticket(&sim, 10, ticket, |actor| actor != AgentId::Tribe(2))
+        );
+        assert!(!ledger.has_valid_bound_ticket(&sim, MEETING_DEADLINE_MS, ticket, |_| true));
+        assert_eq!(ledger.view(), before);
+        assert_eq!(ledger.revision(), revision);
+        sim.queue(Command::Diplomacy {
+            action: DiplomaticAction {
+                actor: 1,
+                target: 2,
+                kind: DiplomaticKind::DeclareWar,
+            },
+        })
+        .unwrap();
+        sim.step();
+        assert!(!ledger.has_valid_bound_ticket(&sim, 11, ticket, |_| true));
+        assert_eq!(ledger.view(), before);
     }
 
     #[test]

@@ -102,7 +102,7 @@ func view(id: String, verbose: bool) -> Dictionary:
 func state() -> Dictionary:
 	var size: Vector2i = app.world.map_size()
 	return {"tick":int(app.ui_snapshot.get("tick",0)),"seed":str(app.ui_snapshot.get("seed",0)),
-		"paused":app.paused,"mode":app.mode,"speed":app.SPEEDS[app.speed_index],"width":size.x,"height":size.y,
+		"paused":app.paused,"mode":app.mode,"speed":app._effective_world_speed(),"width":size.x,"height":size.y,
 		"residents":app.ui_snapshot.get("residents",[]).size(),"tribes":app.ui_snapshot.get("tribes",[]).size(),
 		"selection":[app.selected.x,app.selected.y],"follow":app.follow_id,"zoom":app.world_atlas.zoom,
 		"section":app.active_section,"world":app.world_title_code,"tutorial":app.tutorial_active}
@@ -122,7 +122,7 @@ func risk(tool: String, args: Dictionary) -> bool:
 		return true
 	if tool == "invoke" and id == "RunPause" and app.paused:
 		return external_enabled() or app.auto_enabled
-	if tool == "set" and id == "Speed" and not app.paused and int(args.value)>app.speed_index:
+	if tool == "set" and id == "Speed" and not app.paused and app._speed_change_may_increase(int(args.value)):
 		return external_enabled() or app.auto_enabled
 	if tool == "map" and args.get("action") == "edit":
 		return app.tool_select.selected == app.Tool.FILL or app.radius_input.value>0
@@ -190,6 +190,7 @@ func consent_signature(tool: String, args: Dictionary) -> String:
 		for agent in app._read_ai_status().get("agents",[]):
 			assignments.append([agent.get("id"),agent.get("assignment_id"),agent.get("profile"),agent.get("attempt_budget"),agent.get("unlimited",false)])
 		d.assignments=assignments
+		d.speed=app._effective_world_speed()
 		return JSON.stringify(d)
 	d.tick = app.ui_snapshot.get("tick",0)
 	d.controls = {}

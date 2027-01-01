@@ -46,6 +46,7 @@ var _zoom := 26.0
 var _clock_running := false
 var _clock_speed := 1.0
 var _clock_seconds := 0.0
+var _visual_elapsed := 0.0
 var _tick := -1
 
 
@@ -128,7 +129,7 @@ func render_diagnostics() -> Dictionary:
 ## An externally advanced authoritative tick is still displayed once when paused.
 func set_animation_clock(running: bool, speed := 1.0) -> void:
 	_clock_running = running
-	_clock_speed = clampf(speed, 1.0, 8.0) if is_finite(speed) else 1.0
+	_clock_speed = clampf(speed, 0.25, 8.0) if is_finite(speed) else 1.0
 	_sync_processing()
 
 
@@ -190,6 +191,7 @@ func reset_residents() -> void:
 	_event_subtick = 0.0
 	_tick = -1
 	_clock_seconds = 0.0
+	_visual_elapsed = 0.0
 	_sync_gpu_clock()
 	update_residents([], _zoom)
 
@@ -206,16 +208,13 @@ func _sync_gpu_clock() -> void:
 func _set_source_tick(tick: int) -> bool:
 	if tick < 0 or tick == _tick:
 		return false
-	var previous := _tick
 	_tick = tick
 	_event_subtick = 0.0
-	if previous < 0 or tick < previous:
-		# CLOCK_PERIOD 64 s / 0.1 s = 640 native ticks.
-		_clock_seconds = float(tick % 640) * TICK_SECONDS
-		_sync_gpu_clock()
-	elif not _clock_running:
-		_clock_seconds = fposmod(_clock_seconds + float((tick - previous) % 640) * TICK_SECONDS, CLOCK_PERIOD)
-		_sync_gpu_clock()
+	_visual_elapsed = 0.0
+	# Anchor each cosmetic clock to native Tick; never extrapolate through
+	# a stalled simulation or accumulate error across rate changes.
+	_clock_seconds = float(tick % 640) * TICK_SECONDS
+	_sync_gpu_clock()
 	return true
 
 
@@ -473,7 +472,8 @@ func _set_count(batch: MultiMesh, count: int) -> void:
 func _process(delta: float) -> void:
 	if not _clock_running or (enhanced_count == 0 and _moving.is_empty()):
 		return
-	var step_delta := delta * _clock_speed
+	var step_delta := minf(maxf(0.0,delta)*_clock_speed,maxf(0.0,maxf(1.0,_clock_speed)*TICK_SECONDS-_visual_elapsed))
+	_visual_elapsed+=step_delta
 	_event_subtick = minf(0.999,_event_subtick+step_delta/TICK_SECONDS)
 	if enhanced_count > 0:
 		_clock_seconds = fposmod(_clock_seconds + step_delta, CLOCK_PERIOD)

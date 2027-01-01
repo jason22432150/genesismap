@@ -56,6 +56,8 @@ func _exercise() -> String:
 	world = app.world
 	if world == null:
 		return "native simulation extension was not loaded"
+	if not world.has_method("ai_pacing_level") or world.ai_pacing_level() != 0:
+		return "idle native world must expose pacing level zero"
 	app.tutorial_panel.hide()
 	app._set_mode(app.Mode.EDITOR)
 	if not world.begin_world_sized(1271, 64, 64) or not world.edit_rect(0, 0, 63, 63, 0, 0, 0).ok \
@@ -84,7 +86,6 @@ func _exercise() -> String:
 
 	# App stays in its real Running state while the probe controls individual
 	# native ticks. This never controls the worker thread or reports.
-	app.timeline.wait_time = 30.0
 	if not await InputProbe._press(app, "TabResidents") or not await _pick(REST_TILE, resting_id):
 		return "the real resident inspector or tile selection could not be opened"
 	if not world.configure_ai_agent(1, resting_id, "local", 3600, 4).is_empty() \
@@ -92,6 +93,7 @@ func _exercise() -> String:
 		return "offline resident did not run its native local rules"
 	if not await InputProbe._press(app, "RunPause") or app.paused:
 		return "could not run the actual main scene"
+	app.timeline.stop() # This fixture controls native ticks explicitly, not the actual pacing timer.
 	if _agent(1, resting_id).get("thinking", true) or not _badge(resting_id).is_empty() or THINKING in _inspection():
 		return "offline local rules showed fabricated AI thinking"
 
@@ -115,6 +117,8 @@ func _exercise() -> String:
 		return "important resident's scoped provider request did not reach the loopback"
 	await _layout()
 	var thinking := _badge(resting_id)
+	if world.ai_pacing_level() != 1:
+		return "ordinary live resident request did not produce native pacing level one"
 	if not _agent(1, resting_id).get("thinking", false) or thinking.get("text", "") != THINKING \
 			or _thinking_ids() != [resting_id] or not _inspection_has(THINKING):
 		return "real inflight resident missing thinking badge/details, or thinking spread to other residents"
@@ -131,6 +135,7 @@ func _exercise() -> String:
 	if not await InputProbe._press(app, "RunPause") or app.paused \
 			or _badge(resting_id).get("text", "") != THINKING:
 		return "resuming lost an otherwise active resident indication"
+	app.timeline.stop()
 
 	# Dispatch legality checks the native tick immediately after dispatch.
 	# The queued reply is consumed on a separate Tick, so keep the real
@@ -142,6 +147,8 @@ func _exercise() -> String:
 	if not await _release("activity-rest", 1, resting_id):
 		return "held resident completion could not return through the real transport"
 	# A physically finished request is not thinking while it waits for the next Tick.
+	if world.ai_pacing_level() != 0:
+		return "completed worker still slows native pacing before settlement"
 	var refresh_deadline := Time.get_ticks_msec() + 1000
 	while (THINKING in _inspection() or not _thinking_ids().is_empty()) and Time.get_ticks_msec() < refresh_deadline:
 		await create_timer(0.02).timeout
@@ -190,6 +197,8 @@ func _exercise() -> String:
 	app._set_mode(app.Mode.OBSERVER)
 	if not _advance() or not await _phase("activity-rejected", "received") or not await _release("activity-rejected", 1, fallback_id) or not _advance():
 		return "invalid provider reply did not pass through the actual worker"
+	if world.ai_pacing_level() != 0:
+		return "rejected reply retained a native pacing reservation"
 	var fallback := _report(1, fallback_id, "fallback")
 	if fallback.is_empty() or not _report(1, fallback_id, "queued").is_empty() \
 			or not _report(1, fallback_id, "executed").is_empty() or _agent(1, fallback_id).get("thinking", true) \
@@ -207,10 +216,14 @@ func _exercise() -> String:
 	app._set_mode(app.Mode.OBSERVER)
 	if not _advance() or not await _phase("activity-tribe", "received"):
 		return "tribe's scoped provider request did not reach loopback"
+	if world.ai_pacing_level() not in [1, 2]:
+		return "eligible tribe request did not slow native pacing"
 	if not _agent(0, 1).get("thinking", false) or not _thinking_ids().is_empty():
 		return "a pending tribe decision fabricated thinking for its ordinary members"
 	if not await _release("activity-tribe", 0, 1) or not _advance() or _report(0, 1, "wait").is_empty():
 		return "real tribe decision did not conclude independently"
+	if world.ai_pacing_level() != 0:
+		return "settled tribe decision retained native pacing"
 	for file: String in DirAccess.get_files_at(scratch):
 		if file.ends_with(".sqlite") or file.ends_with(".sqlite3"):
 			return "fixture unexpectedly wrote a game save"

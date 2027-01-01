@@ -550,3 +550,17 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 ### P07-T52-R01 — 行動可用性與可調式思考強度（2027-01-01）
 - 原生合法行動遮罩、無可執行行動零模型請求；派發時與結算時重新核對精確目標及可用性。模型／代理可調 Auto、Fast、Balanced、Deep，票據固定強度、期限、輸出與歷史上限；只有明確人工驗證的服務可啟用分離思考，記錄公開結果與用量而不保存推理內容；學習回放使用 v5 隔離 sidecar，不修改舊資料。
 - Rust workspace 367 passed／0 failed／7 既有 ignored；fmt、Clippy、Python 5/5、MCP 344；Mac 原生 library 已部署且 SHA-256 一致。標準 Godot smoke 第二次執行通過前段 119 個成功標記，最後居民 activity 舊 fixture 的原生 Rest 時機不合新遮罩，該次 exit 1。只修正 fixture，獨立複審 GO，實際居民 activity（三次合成 POST）及剩餘遊戲／教學隔離／總覽四個標記均補跑成功；分段全套覆蓋，非單次 smoke exit 0。沒有真實模型推論、遠端 CI 或打包。現役遊戲未停止，需正常存檔重啟取得更新。
+
+### P07-T53-R01 — 遊戲節奏與 AI 自適應速度（2027-01-01）
+- 預設 AI 自動：有效普通票據 0.5×、有效重大策略／事件或精確會議 0.25×、無有效工作 1×，回升遲滯 2 秒；手動 0.25／0.5／1／2／4／8×，保留既有索引與加速操作授權。Native 唯讀分類按確切 worker、期限、原始可用性與目標、實際會議綁定；診斷、學習、過期或已完成票據不降速。沒有新增模型請求、提供者權限、世界規則或存檔格式變更。一次性 Timer 完成每次 native Step 後再啟動，不補步；角色、動物、天氣動畫以目前排程倍率及原生 Tick 為基準；介面顯示排程倍率與目標 Tick/s（非量測速度），偏好跨重啟、教學與模式隔離。\n- Rust 373 passed／0 failed／7 原有 ignored；fmt、嚴格 Clippy、Python 5/5、MCP 344（含實際 0.25×→AI Auto 授權拒絕／允許）。實際 Godot 4.4.1 標準完整 smoke 單次 exit 0，128 成功標記，無 SCRIPT ERROR；新時計、雙語 UI 720／1120／1920 × 12／22／32、兩程序設定重啟、六手動與 Auto 同 seed 8 Tick 原生快照一致。真實合成策略請求單一 POST：保持世界前進、0.25×→手動 0.5×→Auto 0.25×→回升 1×，暫停不擅自恢復。居民舊 fixture 3 次合成 POST 完整保留；虛擬 1/5/15/30s 與原生期限、101 Tick/目標消失、診斷排空測試通過。原生與 UI 獨立審查 GO。\n- Debug 量測 1,000 居民／4 在途，100 次分類平均 4.96 ms；無效工作不占分類節奏，僅在 Tick 與既有 0.4s poll 取樣，非每畫格。未測真實模型或弱 GPU。Native SHA-256 02bfd9f9ad7eb1ad11e78207b9ed29696300a53790a3a2710379f73b079111a5；本機原子部署，不關閉現役遊戲，不碰真實設定。未推送、Windows/Linux CI 尚未觸發、未打包。證據集中 target/t53-root-validation。\nEOF
+# Remove literal newline escapes from appended prose only, if present.
+/opt/homebrew/bin/python3 - <<'PY'
+from pathlib import Path
+p=Path('docs/PROGRESS.md');s=p.read_text();head, sep, tail=s.partition('### P07-T53-R01 — 遊戲節奏與 AI 自適應速度（2027-01-01）');assert sep;p.write_text(head+sep+tail.replace('\\n','\n'))
+PY
+cat >> docs/TESTING.md <<'EOF'
+
+### P07-T53-R01 — 自適應遊戲節奏
+- Native RED→GREEN：實際在途普通／長策略／綁定會議、混合優先級、1/5/15/30 秒的牆鐘邊界、101 Tick 過期、精確對象全部失效、死亡／撤銷／完成、人工能力測試與 lease 排除；1,000 居民／4 個普通工作，Debug 100 次分類平均 4.96 ms（非跨硬體效能門檻）。Rust workspace 373/0/7 原有 ignored、fmt、Clippy -D warnings、build；Python 5/5。
+- Godot RED（舊版缺 native／clock）→GREEN：`GENESIS_PACING_CLOCK_OK`；`GENESIS_PACING_UI_OK` 寫入與重新啟動讀取；同種子 8 Tick 原生快照七個倍率一致；手動模式、2 秒緩衝、同選項不跳速、真實 Timer、暫停／編輯／教學、12／22／32px × 720／1120／1920 寬度繁中/英文、居民與水陸動物、天氣節奏。`GENESIS_PACING_WIRE_OK` 真實 native 建國、隔離 loopback 一次 POST：重要 0.25×、手動 0.5×、切回 Auto、自動回升 1×、世界實際走 Tick 與暫停；無額外請求。原居民 activity fixture 3 次 POST 並驗證普通分類、完成與錯誤不降速。
+- 完整標準 Godot smoke 單次 exit 0／128 成功標記，0 SCRIPT ERROR；MCP E2E 344，實際降速→Auto 仍須確認且拒絕保持 0.25×。獨立原生／UI review GO，採納目標 Tick/s 文案修正（後段 UI fresh 程序已驗證）；無真實模型。Native dylib SHA-256 02bfd9f9ad7eb1ad11e78207b9ed29696300a53790a3a2710379f73b079111a5，未觸發必要 Windows/Linux CI，未打包或發布。

@@ -235,7 +235,14 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 assert action("state")["speed"]==4
                 assert decision(edit("Speed",3),"allow")["status"]=="dispatched"
                 assert action("state")["speed"]==8
-                edit("Speed",0);button("RunPause")
+                # Moving from a manual quarter pace to Auto can later accelerate
+                # even if the current model is still thinking. It requires consent.
+                edit("Speed",4);assert action("state")["speed"]==0.25
+                assert decision(edit("Speed",6),"decline")["status"]=="declined"
+                assert action("state")["speed"]==0.25
+                assert decision(edit("Speed",6),"allow")["status"]=="dispatched"
+                assert action("state")["speed"] in (0.25,0.5,1.0)
+                button("RunPause");edit("Speed",0)
                 assert all(p["requests"]<=1 for p in action("diagnostics",kind="ai")["profiles"])
                 assert Mock.calls<=1  # permitted single local fixture attempt after approving RunPause
                 action("screenshot",False);edit("AIToggle",False);button("TabObserve")

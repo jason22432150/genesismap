@@ -243,3 +243,11 @@
   4. bridge：串接 scheduler/provider/觀察資料／監控，提供 native settings JSON、模型／agent strength override、reset per strength、人工測試推論入口（有界合成驗證，不主動送出真實請求），保持 capacity lease、total attempts、學習/會議語意。
   5. Godot：既有 AI 頁分離「思考強度」，三組可編輯、恢復預設、自動固定選擇、模型能力證據、監控 status/失敗原因，非秘密偏好持久化，MCP human-only。
   6. 完整隔離 wire/zero-wait/invalid action/timeout/tick 等測試、三尺寸雙語、Rust/fmt/clippy、Godot smoke、MCP 及獨立驗證；不推送、打包、實機推論除非另核准。
+
+- P07-T53（使用者核准）：遊戲節奏與 AI 自適應速度；相依 T52、T50、T45，新增一項任務。驗收與範圍詳 DESIGN。先驗證原生有效工作分類與牆鐘節奏，再實作倍率、手動覆寫、偏好及理由 UI，最後整合回歸、複審與 Commit；無另行核准不推送／打包。
+
+#### P07-T53-R01 執行計畫
+> 使用 Superpowers 測試先行與分工驗證。需求：DESIGN P07-T53。直接使用本機專案，勿另建 worktree；各分工無交叉修改，整合後統一提交。
+1. Native：先 RED 測試確切仍在途、期限內且未撤銷的有效 ticket，普通與重要兩級；未派發、純容量排隊、過期／撤銷／完成、學習或手動測試不影響速度。將唯讀 `ai_pacing_level()` 加至 GenesisWorld GDExtension：0 無、1 普通、2 重要（包含有效策略或會議），不改派發或授權；不註冊 MCP 寫入口。再 GREEN Rust workspace、Clippy。
+2. Godot：先 RED 時鐘與偏好測試，使用純自適應節奏控制器（可注入毫秒）；預設 Auto，手動 0.25/0.5/1/2/4/8，原生每 tick 規則不改。低倍率改 timer 時間、整數批次至少一 Tick，原有 2/4/8× 軟預算保留；2 秒回升遲滯、立即降速／手動覆寫，暫停及模式切換不積欠 Tick。main.gd 透過 `world.ai_pacing_level()`，獨立於 AI 偏好、動畫顯示實際速率；全域偏好、教學隔離、雙語選單和 readout，MCP 原既有控制不擴張。GREEN 純時鐘、既有 UI、實際 headless。
+3. 整合：真實合成 loopback 推論 1/5/15/30s（可加速虛擬時間測試）、有效普通／重要／逾時／取消／錯誤、兩模型、手動與無模型；比對同 seed/Tick 快照、無多發 HTTP、世界仍前進；驗證重啟偏好及 UI、教學、暫停、存檔、播放速率。跑 Rust fmt/test/Clippy、Python、Godot 標準 smoke、MCP，獨立複審；記錄真實結果，統一繁中 Commit，不推送／打包。

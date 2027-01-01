@@ -1606,6 +1606,15 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn ai_pacing_level(&self) -> i64 {
+        if self.session.allows_io() {
+            self.ai.pacing_level(&self.sim)
+        } else {
+            0
+        }
+    }
+
+    #[func]
     fn ai_status_json(&self) -> GString {
         GString::from(self.ai.status().as_str())
     }

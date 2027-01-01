@@ -27,6 +27,7 @@ var _states := {}
 var _moving: Array[int] = []
 var _tick := -1
 var _seconds := 0.0
+var _visual_elapsed := 0.0
 var _running := false
 var _speed := 1.0
 var _zoom := 26.0
@@ -100,7 +101,7 @@ func _batch(mesh: Mesh, material: Material, animated: bool) -> MultiMesh:
 
 func set_animation_clock(running: bool,speed: float=1.0) -> void:
 	_running=running
-	_speed=clampf(speed,1.0,8.0) if is_finite(speed) else 1.0
+	_speed=clampf(speed,0.25,8.0) if is_finite(speed) else 1.0
 	_sync_process()
 
 func _sync_process() -> void:
@@ -110,11 +111,12 @@ func state_for(id: int) -> Dictionary:
 	return _states.get(id,{}).duplicate(true)
 
 func render_diagnostics() -> Dictionary:
-	return {"animals":_states.size(),"detailed":_detail_count,"bars":_bar_count,"batches":_models.size()+4,"labels":_labels.size(),"rewards":_reward_count,"ripples":_ripples.instance_count if _ripples!=null else 0,"interpolating":_moving.size(),"animation_seconds":_seconds}
+	return {"animals":_states.size(),"detailed":_detail_count,"bars":_bar_count,"batches":_models.size()+4,"labels":_labels.size(),"rewards":_reward_count,"ripples":_ripples.instance_count if _ripples!=null else 0,"interpolating":_moving.size(),"animation_seconds":_seconds,"animation_speed":_speed,"animation_running":_running}
 
 func reset_animals() -> void:
 	_tick=-1
 	_seconds=0.0
+	_visual_elapsed=0.0
 	_states.clear()
 	_moving.clear()
 	if _coarse==null: return
@@ -134,10 +136,9 @@ func update_animals(entries: Array[Dictionary],zoom: float,tick: int,camera_righ
 	if right.length_squared()>0.5: _bar_basis=Basis(right,Vector3.UP,right.cross(Vector3.UP))
 	var previous: Dictionary={} if tick<_tick else _states
 	var new_tick:=tick!=_tick
-	if tick<_tick or _tick<0:
+	if new_tick:
 		_seconds=float(maxi(0,tick)%640)*0.1
-	elif new_tick and not _running:
-		_seconds=fposmod(_seconds+float((tick-_tick)%640)*0.1,64.0)
+		_visual_elapsed=0.0
 	_tick=tick
 	_motion_material.set_shader_parameter("motion_seconds",_seconds)
 	var rows: Array[Dictionary]=[]
@@ -267,12 +268,14 @@ func set_events(entries: Array[Dictionary], tick: int, chinese: bool) -> void:
 		_ripples.set_instance_color(i,Color("#8ce8ee"))
 
 func _process(delta:float) -> void:
-	_seconds=fposmod(_seconds+minf(delta,0.1)*_speed,64.0)
+	var step_delta:=minf(clampf(delta,0.0,0.1)*_speed,maxf(0.0,maxf(1.0,_speed)*0.1-_visual_elapsed))
+	_visual_elapsed+=step_delta
+	_seconds=fposmod(_seconds+step_delta,64.0)
 	_motion_material.set_shader_parameter("motion_seconds",_seconds)
 	for i in range(_moving.size()-1,-1,-1):
 		var id:=_moving[i]
 		var state:Dictionary=_states[id]
-		state.elapsed=minf(STEP_SECONDS,float(state.elapsed)+minf(delta,0.1)*_speed)
+		state.elapsed=minf(STEP_SECONDS,float(state.elapsed)+step_delta)
 		state.display_position=(state.start as Vector3).lerp(state.target,float(state.elapsed)/STEP_SECONDS)
 		_render_actor(id)
 		if state.elapsed>=STEP_SECONDS: _moving.remove_at(i)

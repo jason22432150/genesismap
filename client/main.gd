@@ -32,6 +32,7 @@ const AIPanel = preload("res://ai_panel.gd")
 const AIWorldWizard = preload("res://ai_world_wizard.gd")
 const LocalAIPreset = preload("res://local_ai_preset.gd")
 const AIThinkingPreferences=preload("res://ai_thinking_preferences.gd")
+const SimulationPacing=preload("res://simulation_pacing.gd")
 const ControlWindow = preload("res://control_window.gd")
 const AITranscriptWindow = preload("res://ai_transcript_window.gd")
 const AISmoke = preload("res://ai_smoke.gd")
@@ -77,7 +78,7 @@ const MINT := HudShell.GOLD
 const MUTED := HudShell.SOFT
 const CREAM := HudShell.INK
 enum Mode { OBSERVER, EDITOR, GOD }
-const SPEEDS := [1, 2, 4, 8]
+const SPEEDS := SimulationPacing.RATES
 const BASE_SECONDS := 0.1
 enum Tool { INSPECT, SELECT, PAINT, FILL, RAISE, LOWER, HEIGHT, SMOOTH, DEPOSIT }
 const INVALID := Vector2i(-1, -1)
@@ -240,7 +241,11 @@ var _save_slot_summary: Label
 var _event_return_button: Button
 var _event_return_slot: MarginContainer
 var _event_view_return: Dictionary = {}
-var speed_index := 0
+var speed_index := SimulationPacing.AUTO
+var _preferred_speed_index := SimulationPacing.AUTO
+var _pacing := SimulationPacing.new()
+var _pacing_native_available := false
+var _pacing_interval := BASE_SECONDS
 # Local nonsecret preference; not part of the saved simulation or model authorization.
 var _ai_performance_preset := 1
 var _ai_thinking_global: Dictionary=AIThinkingPreferences.defaults()
@@ -295,7 +300,8 @@ func _ready() -> void:
 	world.set_player_mode(mode)
 	timeline = Timer.new()
 	timeline.wait_time = BASE_SECONDS
-	timeline.timeout.connect(_run_tick)
+	timeline.one_shot=true
+	timeline.timeout.connect(_on_timeline_timeout)
 	add_child(timeline)
 	var ai_poll := Timer.new()
 	ai_poll.wait_time = 0.4
@@ -303,6 +309,7 @@ func _ready() -> void:
 	ai_poll.timeout.connect(_poll_ai_status)
 	add_child(ai_poll)
 	_read_hud_preferences()
+	_reset_pacing()
 	world.set_ai_performance_preset(_ai_performance_preset)
 	_restore_ai_thinking_global()
 	# Startup God mode enters the same finite, remembered-profile path as an explicit choice.
@@ -806,8 +813,10 @@ func _read_hud_preferences() -> void:
 	hud_font_size = HUD_DEFAULT_FONT_SIZE
 	_ai_performance_preset=1
 	_ai_thinking_global=AIThinkingPreferences.defaults()
+	_preferred_speed_index=SimulationPacing.AUTO
 	var config := ConfigFile.new()
 	if config.load(_hud_path()) == OK:
+		_preferred_speed_index=SimulationPacing.index_for(config.get_value("pacing","speed","auto"))
 		var thinking_pref:=AIThinkingPreferences.normalize(config.get_value("thinking","global",{}))
 		if not thinking_pref.is_empty():_ai_thinking_global=thinking_pref
 		var perf:Variant=config.get_value("performance","ai_preset",1)
@@ -827,6 +836,7 @@ func _read_hud_preferences() -> void:
 			# Old releases wrote an explicit policy/large-text preference but
 			# not a numeric size. Retain that user's existing typography.
 			hud_font_size=0
+	speed_index=_preferred_speed_index
 	HudShell.set_font_family(hud_font_family)
 
 func _save_hud_preferences() -> void:
@@ -838,6 +848,7 @@ func _save_hud_preferences() -> void:
 	config.set_value("interface","font_size",hud_font_size)
 	config.set_value("performance","ai_preset",_ai_performance_preset)
 	config.set_value("thinking","global",_ai_thinking_global)
+	config.set_value("pacing","speed",SimulationPacing.IDS[_preferred_speed_index])
 	if is_instance_valid(observation_layout):
 		observation_layout.store(config)
 		config.set_value("workspace","focus",_workspace_focus)
@@ -1090,8 +1101,8 @@ func _build_fixed_toolbar() -> void:
 	step_button.custom_minimum_size = Vector2(64, 38)
 	step_button.tooltip_text = _tr("暫停時推進一個模擬步數。", "Advance a single tick while paused.")
 	time_panel.add_child(step_button)
-	speed_select = _options(time_panel, ["1×", "2×", "4×", "8×"], "Speed")
-	speed_select.custom_minimum_size = Vector2(70, 38)
+	speed_select = _options(time_panel, ["1×", "2×", "4×", "8×", "0.25×", "0.5×", _tr("AI 自動","AI Auto")], "Speed")
+	speed_select.custom_minimum_size = Vector2(92, 38)
 	speed_select.tooltip_text = _tr("模擬速度", "Simulation speed")
 	speed_select.select(speed_index)
 	speed_select.item_selected.connect(_set_speed)
@@ -1169,16 +1180,79 @@ func _set_ai_performance_preset(index:int) -> bool:
 	var error:String=world.set_ai_performance_preset(index)
 	if not error.is_empty(): return false
 	_ai_performance_preset=index
-	_effective_ticks_per_callback=SPEEDS[speed_index]
+	_effective_ticks_per_callback=_pacing.batch()
 	_save_hud_preferences()
 	_sync_resident_animation()
 	_poll_ai_status()
 	return true
 
+func _pacing_running() -> bool:
+	return not paused and not tutorial_active and mode!=Mode.EDITOR
+
+func _native_pacing_level() -> int:
+	_pacing_native_available=is_instance_valid(world) and world.has_method("ai_pacing_level")
+	return clampi(int(world.ai_pacing_level()),0,2) if _pacing_native_available else 0
+
+func _effective_world_speed() -> float:
+	if not _pacing_running():return _pacing.rate()
+	return float(_effective_ticks_per_callback)*BASE_SECONDS/_pacing_interval
+
+func _speed_change_may_increase(next:int) -> bool:
+	if next==speed_index or next<0 or next>=SPEEDS.size():return false
+	var current_ceiling:float=SimulationPacing.ceiling(speed_index)
+	# Auto can immediately recover to 1×; a fixed pace can also jump above
+	# a currently slowed auto clock even when both have a nominal 1× ceiling.
+	var target:float=SimulationPacing.ceiling(next)
+	return target>current_ceiling or (speed_index==SimulationPacing.AUTO and next!=SimulationPacing.AUTO and target>_pacing.rate())
+
+func _reset_pacing() -> void:
+	_pacing.choose(speed_index,_native_pacing_level() if _pacing_running() and speed_index==SimulationPacing.AUTO else 0)
+	_pacing_native_available=is_instance_valid(world) and world.has_method("ai_pacing_level")
+	_apply_pacing_plan(true)
+
+func _apply_pacing_plan(force:=false) -> void:
+	var interval:=_pacing.interval(BASE_SECONDS)
+	var changed:=not is_equal_approx(interval,_pacing_interval)
+	_pacing_interval=interval
+	if force or changed:
+		_effective_ticks_per_callback=_pacing.batch()
+		if is_instance_valid(timeline):
+			# Never create an active timer just because native pacing changed.
+			# Restart only the previously armed, one-shot interval.
+			var armed:=not timeline.is_stopped()
+			timeline.wait_time=interval
+			if armed and _pacing_running():timeline.start(interval)
+		_sync_resident_animation()
+	_update_time_title()
+
+func _sync_ai_pacing() -> void:
+	if not _pacing_running() or speed_index!=SimulationPacing.AUTO:return
+	var level:=_pacing.current_level
+	var observed:=_pacing.observed_level
+	_pacing.observe(_native_pacing_level(),Time.get_ticks_msec())
+	if level!=_pacing.current_level or observed!=_pacing.observed_level:_apply_pacing_plan()
+
 func _set_speed(next: int) -> void:
-	speed_index = clampi(next, 0, SPEEDS.size() - 1)
-	_effective_ticks_per_callback=SPEEDS[speed_index]
-	_sync_resident_animation()
+	if next==speed_index or next<0 or next>=SPEEDS.size():return
+	speed_index=next
+	_reset_pacing()
+	if is_instance_valid(speed_select):speed_select.select(next)
+	if not tutorial_active:
+		_preferred_speed_index=next
+		_save_hud_preferences()
+	_update_time_title()
+
+func _pacing_reason() -> String:
+	if tutorial_active:return _tr("練習單步","Practice steps")
+	if mode==Mode.EDITOR:return _tr("編輯暫停","Editing paused")
+	if paused:return _tr("手動暫停","Paused")
+	if speed_index!=SimulationPacing.AUTO:return _tr("手動","Manual")
+	if not _pacing_native_available:return _tr("節奏狀態無法讀取","Native pacing unavailable")
+	if _pacing.recovering():return _tr("回升等待","Recovery hold")
+	match _pacing.current_level:
+		2:return _tr("AI 重要決策","Important AI request")
+		1:return _tr("AI 一般決策","Ordinary AI request")
+		_:return _tr("AI 無相關請求","No active AI request")
 
 func _set_display_resolution(index: int) -> void:
 	if index < 0 or index >= resolution_ids.size():
@@ -1239,13 +1313,18 @@ func _update_time_title() -> void:
 	elif paused and _pause_reason=="wizard_cancel": state=_tr("暫停中 · 已取消開局","Paused · setup cancelled")
 	elif paused and _pause_reason=="loaded": state=_tr("暫停中 · 已載入","Paused · save loaded")
 	elif paused and _pause_reason=="tick_error": state=_tr("暫停中 · 步進失敗","Paused · tick failed")
-	if not paused and _effective_ticks_per_callback<SPEEDS[speed_index]:
-		state+=_tr(" · 調節 %d/%d Tick"," · throttled %d/%d ticks") % [_effective_ticks_per_callback,SPEEDS[speed_index]]
+	var speed:=_effective_world_speed()
+	if not paused:
+		state=_tr("執行中","Running")+" · %s× · %s"%[str(speed),_pacing_reason()]
+		if _effective_ticks_per_callback<_pacing.batch():
+			state+=_tr(" · 調節 %d/%d Tick"," · throttled %d/%d ticks")%[_effective_ticks_per_callback,_pacing.batch()]
 	if ui_snapshot.has("tick"):
 		state += " · %s" % ui_snapshot.tick
 	time_status_label.text = state
 	var reason := _pause_reason_text() if paused else ""
-	time_status_label.tooltip_text = state + ("\n" + reason if not reason.is_empty() else "")
+	var pace_detail:=_tr("設定：%s · 排程倍率 %s×（目標 %s Tick/s）\n原因：%s","Mode: %s · Scheduled rate %s× (target %s ticks/s)\nReason: %s")%[_tr("AI 自動","AI Auto") if speed_index==SimulationPacing.AUTO else _tr("手動","Manual"),str(speed),str(0.0 if paused else speed/BASE_SECONDS),_pacing_reason()]
+	time_status_label.tooltip_text = state + "\n" + pace_detail + ("\n" + reason if not reason.is_empty() else "")
+	speed_select.tooltip_text=pace_detail
 	if paused and mode != Mode.EDITOR and not tutorial_active:
 		run_button.tooltip_text=_tr("繼續模擬。","Click to resume simulation.")+ ("\n"+reason if not reason.is_empty() else "")
 	else:
@@ -2062,7 +2141,9 @@ func _set_mode(next: int) -> void:
 	if not world.set_player_mode(next):
 		mode_select.select(mode)
 		return
+	var changed_mode:=mode!=next
 	mode = next
+	if changed_mode:_reset_pacing()
 	if mode == Mode.GOD and not tutorial_active:
 		_restore_remembered_ai_profiles()
 	if mode != Mode.GOD and is_instance_valid(ai_world_wizard) and ai_world_wizard.visible:
@@ -2107,7 +2188,7 @@ func _update_mode_controls() -> void:
 
 func _sync_resident_animation() -> void:
 	var running := not paused and not tutorial_active and mode != Mode.EDITOR
-	var effective_speed:=float(_effective_ticks_per_callback if running else SPEEDS[speed_index])
+	var effective_speed:=_effective_world_speed()
 	if is_instance_valid(world_atmosphere):
 		world_atmosphere.set_animation_clock(running, effective_speed, BASE_SECONDS)
 	if is_instance_valid(world_atlas) and is_instance_valid(world_atlas.resident_layer):
@@ -2154,14 +2235,15 @@ func _note_wizard_cancelled(prior:Dictionary={}) -> void:
 func _set_paused(value: bool, reason: String = "") -> void:
 	var changed := paused != value
 	paused = value
-	if changed and not value: _effective_ticks_per_callback=SPEEDS[speed_index]
 	if not value: _pause_reason=""
 	elif not reason.is_empty(): _pause_reason=reason
 	elif changed: _pause_reason="manual"
 	if paused:
 		timeline.stop()
+		_reset_pacing()
 	else:
-		timeline.start()
+		if changed:_reset_pacing()
+		timeline.start(_pacing_interval)
 	_sync_resident_animation()
 	_update_mode_controls()
 	if changed and is_instance_valid(world_atlas):
@@ -2171,16 +2253,23 @@ func _toggle_run() -> void:
 	if not tutorial_active and mode != Mode.EDITOR:
 		_set_paused(not paused)
 
+# The one-shot schedule never accumulates overdue ticks or replays time
+# lost during a renderer stall. Tests may still call one explicit batch.
+func _on_timeline_timeout() -> void:
+	if not _pacing_running():return
+	_run_tick()
+	if _pacing_running():timeline.start(_pacing_interval)
+
 func _run_tick() -> void:
-	if tutorial_active or paused or mode == Mode.EDITOR:
-		return
-	var advanced:int=world.advance_ticks_budgeted(SPEEDS[speed_index])
+	if not _pacing_running():return
+	var advanced:int=world.advance_ticks_budgeted(_pacing.batch())
 	if advanced<=0:
 		_set_paused(true,"tick_error")
 		message = _tr("無法繼續步進。", "Could not advance the simulation.")
 	elif advanced!=_effective_ticks_per_callback:
 		_effective_ticks_per_callback=advanced
 		_sync_resident_animation()
+	_sync_ai_pacing()
 	_refresh()
 	_maybe_autosave()
 
@@ -2837,6 +2926,9 @@ func _draw_resident_ai_badges() -> void:
 func _poll_ai_status(refresh_panel := true) -> void:
 	if not is_instance_valid(world_atlas) or not is_instance_valid(world):
 		return
+	# Reuse the existing 0.4s public worker-status poll for wall-clock
+	# completion/recovery; native dispatch is sampled synchronously per Tick.
+	_sync_ai_pacing()
 	var state := _read_ai_status()
 	_refresh_workspace_ai(state)
 	if is_instance_valid(ai_transcript_window):
@@ -3594,6 +3686,7 @@ func _enter_tutorial() -> bool:
 	drag_start = INVALID
 	follow_id = 0
 	speed_index = 0
+	_reset_pacing()
 	atlas.turn = 0
 	atlas.zoom = 26.0
 	atlas.show_grid = true
@@ -3623,7 +3716,7 @@ func _leave_tutorial() -> void:
 	follow_id = _practice_previous.follow
 	follow_camera_enabled = _practice_previous.follow_camera
 	speed_index = _practice_previous.speed
-	_effective_ticks_per_callback=SPEEDS[speed_index]
+	_reset_pacing()
 	atlas.turn = _practice_previous.turn
 	atlas.zoom = _practice_previous.zoom
 	atlas.show_grid = _practice_previous.grid

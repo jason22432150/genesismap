@@ -113,10 +113,12 @@ static func _verify(app: Control) -> String:
 
 	# The real Run button enables normal runtime state; a long interval proves
 	# a click displays in that state before the next scheduled simulation tick.
-	app.timeline.wait_time = 20.0
 	await _press_sidebar(app, "RunPause")
 	if app.paused or app.timeline.is_stopped():
 		return "fixture could not enter running Observer"
+	# The real pacing controller sets its interval on resume; park this
+	# isolated fixture after confirming that the production timer armed.
+	app.timeline.stop()
 	before = _counts(atlas)
 	var at := _screen(atlas, atlas.screen_at(RUNNING))
 	InputProbe._click(app, at)
