@@ -602,6 +602,39 @@ func _meeting_reason_name(raw:String) -> String:
 		"round_limit":return _tr("已達討論輪數上限","Discussion round limit reached")
 		_:return _tr("原因未確認","Reason unconfirmed")
 
+# A correction is a host rejection receipt, not another speaker or speech.
+func _meeting_correction_text(group:Dictionary)->String:
+	if group.get("source")!="model" or _meeting_reason(group) not in ["retry_invalid_response","repeated_discussion","agenda_stalled","invalid_meeting_intent"]:return ""
+	var correction:Variant=group.get("correction")
+	if not correction is Dictionary:return ""
+	var task:String=""
+	match correction.get("required_task"):
+		"invite":task=_tr("邀請","Invite")
+		"reply_to_invitation":task=_tr("回覆邀請","Reply to invitation")
+		"discuss":task=_tr("討論","Discuss")
+		"propose":task=_tr("提出條款","Propose")
+		"reply_to_offer":task=_tr("回覆條款","Reply to offer")
+		"clarify_offer":task=_tr("澄清條款","Clarify offer")
+		"confirm_offer":task=_tr("確認條款","Confirm offer")
+		"warn":task=_tr("提出警告","Warn")
+		"reply_to_warning":task=_tr("回覆警告","Reply to warning")
+		"confirm_escalation":task=_tr("確認升級意向","Confirm escalation")
+		"close_discussion":task=_tr("結束或延期討論","Close or defer discussion")
+	if task.is_empty():return ""
+	var detail:String=""
+	match correction.get("reason"):
+		"repeated_speech":
+			var index:Variant=correction.get("prior_turn")
+			var turns:Variant=group.get("turns")
+			if not (index is int or index is float) or not is_finite(float(index)) or float(index)!=floor(float(index)) or not turns is Array or index<1 or index>turns.size():return ""
+			var row:Variant=turns[int(index)-1]
+			if not row is Dictionary or row.get("speaker_kind")!="tribe" or row.get("source")!="model" or row.get("speaker_id")!=correction.get("prior_speaker_id") or row.get("tick")!=correction.get("prior_tick") or row.get("intent")!=correction.get("prior_intent"):return ""
+			detail=_tr("重複第 %d 輪（%s · %s），未計為發言","Repeated turn %d (%s · %s); not counted as speech")%[int(index),_actor("tribe",row.speaker_id),_intent_name(str(row.intent))]
+		"invalid_stage":detail=_tr("回覆不符合會議階段","Response does not match the meeting stage")
+		"invalid_intent_or_response":detail=_tr("回覆不符合允許格式","Response does not match allowed format")
+	if detail.is_empty():return ""
+	return detail+" · "+_tr("所需步驟：","Required step: ")+task
+
 # Native phase is also used for lifecycle bookkeeping. A technical stop
 # is not a participant's diplomatic decision, regardless of that phase.
 func _meeting_reason(group:Dictionary)->String:
@@ -891,6 +924,8 @@ func _show_meeting_header(group:Dictionary)->void:
 		if not status.contains(detail):status+=" · "+detail
 	_meeting_result.text=prefix+status
 	_meeting_result.tooltip_text=_meeting_result.text
+	var correction_detail:=_meeting_correction_text(group)
+	if not correction_detail.is_empty():_meeting_result.tooltip_text+=" · "+correction_detail
 	var wait_detail:=_native_wait_text(group)
 	if not wait_detail.is_empty():
 		_meeting_result.text+=" · "+_native_wait_text(group,_agenda_condensed)
@@ -1208,6 +1243,8 @@ func _show_evidence(group: Dictionary) -> void:
 		elif group.get("outcome_kind")=="fight" and not _ordinary_tick(group).is_empty():
 			_processing.text+="\n"+_tr("原生實際觀察。","Native observation.")
 	if str(group.get("kind",""))=="meeting":
+		var correction_detail:=_meeting_correction_text(group)
+		if not correction_detail.is_empty():_processing.text+="\n"+correction_detail
 		_decision.text=_tr("會議狀態：","Meeting status: ")+_meeting_caption(group)+"\n"+_decision.text
 		var source:=_meeting_source(group)
 		var initiator:=_initiator_name(group)

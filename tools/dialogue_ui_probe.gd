@@ -374,6 +374,19 @@ func _run() -> void:
 			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
 			await settle()
 			check(node(panel,"DialogueTurn_long47")!=null and panel.selected_turn()=="long47","long meeting transcript dropped tail")
+			meeting.source="model"
+			var referenced:Dictionary=meeting.turns[0]
+			meeting.correction={"reason":"repeated_speech","prior_turn":1,"prior_speaker_id":referenced.speaker_id,"prior_tick":referenced.tick,"prior_intent":referenced.intent,"required_task":"reply_to_invitation"}
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},124)
+			await settle()
+			check(result_header.tooltip_text.contains("重複第 1 輪" if zh else "Repeated turn 1") and panel.evidence_text().contains("未計為發言" if zh else "not counted as speech"),"exact correction receipt missing from result/evidence")
+			meeting.correction.prior_speaker_id=999
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},125)
+			await settle()
+			check(not result_header.tooltip_text.contains("重複第 1 輪" if zh else "Repeated turn 1"),"unlinked correction presented as verified")
+			meeting.erase("correction")
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},126)
+			await settle()
 			check(panel.evidence_text().contains("本場派發上限：48 次 · 期限 720 秒" if zh else "Meeting dispatch limit: 48 · 720-second deadline"),"actual meeting frozen limit and deadline missing")
 			for dims in [Vector2i(720,720),Vector2i(1120,720),Vector2i(1920,1080)]:
 				win.size=dims

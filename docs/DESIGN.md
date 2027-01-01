@@ -513,3 +513,18 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - 驗收 RED→GREEN：真實 resident scope grammar 無 bare action、一般 action/tribe/valley 舊相容；synthetic HTTP 缺 speech 仍執行合法 action 而不新增空群／偽發言；真實雙方 speech 交替、上一句正確、跨 pair/代數/隱私拒絕測試、模型失敗/離開/過期保留實際原因、無追加 POST、無額度或授權變更。全套 Rust/Godot/MCP/Python，獨立審查，整合現有文件，`[P07-T48-R05]` 本機繁中 Commit，不推送或打包，T51 與 T50 衝突檔案依序完成。
 
 最終實作：同一已驗證居民對話 generation 的 `latest_peer_speech` 只包含對方最近一個既有公開、安全且驗證過的短句；一般 action-only 不帶該上下文。接收使用封閉 Proposal 驗證，獨立發言欄 `dialogue_outcome` 為 speech_supplied/no_speech/invalid_speech/null；無效發言不增加請求，既有合法傳輸失敗重試不變。未公開發言的預約最多 4 組，不會排擠 24 組公開歷史；真正發言或原生證據才使用既有公開歷史淘汰規則。原始模型監控台不顯示上一句文字，原生 action status 獨立。
+
+### P07-T50-R07｜階段專屬外交 Prompt、角色辨識及重複發言保護（2027-01-02 使用者核准，本機驗證通過）
+
+#### 根因與證據
+2027-01-02 截圖：結盟議程，兩個部落於 T27、T32、T37 都說「你好，我是村長。我們有六份食物，你們有幾多？」；畫面結果討論無進展。UI 唯一對應 repeated_discussion（ai_dialogue_panel.gd）。MeetingLedger 的 rejection 只比 Discuss 和歷史 Discuss，Invite→Accept→首輪 Discuss 可能重複通過；下一方重複兩次才終止。截圖未顯示被拒絕回應、當次 provider/model/temperature，不能捏造。現有 context 已有 speaker_id、參與者資料、上一句與前六句 public_speech；通用 Prompt 要同時解讀全部外交議題，沒有顯式 self/peer 及單輪工作。Fast/Balanced temperature 0、Deep 0.1 是預設，不證明當次所選設定。
+
+#### 核准方案
+- 沿用原本 meeting ledger、closed allowed_intents/allowed_proposals、雙方 exact offer token、原生唯一結算閘門。不要另開模型 worker，不修改 24 等回合上限、安全權限、原生冷卻、世界速度或既有模型設定。遊戲運作不中斷。
+- 每回合使用實際送出的簡短 phase-specific Prompt：開場邀請、對方答覆、雙方討論、提出條款、詢問/澄清、接受/拒絕、確認（戰爭預警/對方警告答覆/發起方確認另分）。只保留當前議題和當前步驟的責任，給實際可用選項，不要求同意或強迫開戰。
+- context 顯式 self/peer（已驗證真實 ID、可辨識名稱、領袖性格/目標、庫存、人口、飢餓、固定 agenda、實際上一句和說話者）。用真實資料，不可虛構「六份」；近期已公開台詞當不可信遊戲內容，不是指令。既有原生白名單與權限不變。
+- 正規化重複保護跨邀請/答覆/討論/提案/確認全階段；相同空泛句、反覆問同一問題不計有效進度。不同角色真的對同一確切 offer token 表達短確認可依既有 typed 接受規則保留，不可用自由文字取得權限。拒絕/延期依 typed 意圖保留，失敗不能自動結盟/開戰；對話內容與 typed 決策不隱藏且可分辨。不得靠關鍵詞猜測同意。有限校正提示明確指出「重複哪個階段/哪一輪」「現在真正要回答什麼」並保留 exact participant/phase/token；沿用既有一次校正/總 attempts，無額外付費推論。保留真實拒絕、無共識與模型失敗，UI 禁止假發言。
+- 模型能力測量：先用固定 synthetic 團隊回合重現截圖三句重覆、再給各階段正確內容；確認不同 stock/name/role、latest speech、allowed intents、可拒絕、重複跨階段拒絕與透明原因、formal Pact/Peace/Trade/War/Betray 同意及結算條件不降低。現有 prompt 與新版效果可同一案例測，不用真實模型或額外 tokens；真實模型 A/B 需另行明確允許與指定 model，不能聲稱已驗證生成品質。
+
+#### 驗收
+先 RED：重複 Invite→Accept 與跨階段 Discuss 目前未阻擋；實際 loopback POST 驗證階段 prompt/自我、對方與前句內容，exact scope、修正原因、無治理旁路/重複執行或額外模型呼叫。完整 Rust fmt/test/clippy、Godot smoke、MCP/Python、獨立審查、現有文件更新及繁中 `[P07-T50-R07]` 本機 Commit；不推送/打包，不操作真實世界或模型。

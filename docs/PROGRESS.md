@@ -636,3 +636,7 @@ cat >> docs/TESTING.md <<'EOF'
 - 修復使用者觀察 29 組中有大量已執行一般行動而沒有真正台詞的原因：原 schema 允許 bare action、ledger 新增空白 placeholder，模型未讀到對方實際上一句。現在只有 exact claimed resident dialogue 才要求合法 action + speech_intent + 公開短句，保留一般 action-only、部落、雙谷、外交原規則。實際對方前一句同 pair/generation 再驗安全性後作不可信遊戲資料，非指令；原始監控台移除該句。
 - 無發言/非法發言與原生 action 決策結果分離，合法動作仍原生驗證；不虛構台詞、不加入無話空組，已有真的對話保留實際結束原因。滿 24 組公開歷史時，至多四組隱藏 reservation 不淘汰既有真實歷史；真的新發言後才照原規則淘汰。無新增模型請求、額度、並行或授權。
 - 最終本機：Rust465/0/7 原有 ignored、fmt、Clippy -D warnings、Python5/5、MCP350/exit0、Godot 全套 smoke exit0（134 GENESIS_*_OK 成功行、130 不同標記名、0 ERROR/SCRIPT ERROR），UI1199/1199，核心 ledger26/26、Provider52/0/1、獨立複審 GO。15 次真實合成 loopback 驗證 exact 廢止守衛/撤離正常原生執行但無發言、同 pair 對話上一句及實際雙方交替、先前發言仍保留且真實 no_speech、普通行動獨立／失效 receipt、無額外 POST；外交 R06 真實議程及監控台 2 次合成請求保持。實際 client dylib SHA256 a4f2983b67dc43d52af341900174709a8544994b30838ac28abd24b8f24290fa。未推送、未打包，未修改使用者設定/存檔、不呼叫真實模型；Windows/Linux CI 未觸發、真實模型文字品質待使用者驗收。
+
+### P07-T50-R07 — 階段專屬外交提示及跨階段重複防護（2027-01-02）
+- 依使用者核准修正開場、回覆、討論等不同階段反覆使用同一句話。模型接收實際 self/peer、當前議題、前一位公開發言、當輪任務與精確原生可用選項；沒有可行提案時是結束討論而不是要求虛構條款。跨階段正規化去重，重複無效發言不算進展；同一精確提案的雙方短確認、真實拒絕/延期保留。一次既有修正機制顯示實際拒絕階段與原因，不增加推論槽、額度或額外機制；原生受保護結算不變。
+- 獨立複審先找出非交易議程及庫存已耗盡情境的錯誤提案提示，修正後 GO。Rust workspace 468/0/7 原有 ignored、fmt、嚴格 Clippy、Python5/5、MCP350；完整 Godot smoke exit0，136 GENESIS_*_OK 行／132 不同標記，0 ERROR/SCRIPT ERROR，UI1203/1203，既有 15 次合成 dialogue wire HTTP 通過。原生 dylib SHA256 1bbd72a1d49d453762c5ce9f617b885fa66cd760a7834fd2e3851a671821cfd0 與 client 相符。未使用真實模型、未修改真實模型設定或存檔、未推送或打包；Windows/Linux CI 尚未觸發。

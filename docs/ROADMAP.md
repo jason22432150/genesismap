@@ -348,3 +348,11 @@
 - [x] 全套 Rust fmt/test/clippy、Python、Godot 完整 smoke、MCP、獨立審查，整合既有文件並 `[P07-T48-R05]` 本機繁中 Commit；不推送或打包，不呼叫真實模型。
 
 本機完整驗收通過：Rust 465/0/7、UI1199/1199、合成 wire15 次、標準 Godot smoke 134 GENESIS_*_OK 成功行、Clippy/Python/MCP/獨立審查 GO；跨平台 CI 尚未觸發，真實模型品質未測，修訂不重計任務。
+
+#### P07-T50-R07 執行計畫（同 T50 修訂；2027-01-02 使用者核准）
+- [x] Ledger RED：Invite/Accept/Discuss 相同回覆、不同角色的同一 offer 短確認、錯誤校正提示/phase/token與嘗試上限回歸。
+- [x] 依 meeting phase/agenda 產生 concise system prompt、self/peer 實際事實與 latest 公開說話者；有限校正詳細原因，只有同一已驗證會議/票據保留對方公開句；保留 typed action/結算/拒絕與原權限。
+- [x] 原生橋接 loopback synthetic replay 使用者截圖和完整正確議程；跨階段重複、兩 side、先討論再確認、原有 pacing/capacity/期限、未新增 POST。UI 如實顯示重複／拒絕／已確認原生結果。
+- [x] 全套 Rust/Godot/MCP/Python 驗證及獨立審查，更新既有文件並繁中本機 Commit；不推送、不打包、不呼叫真實模型。
+
+本機驗收：Rust 468/0/7、Godot 136 成功行／132 不同標記、UI 1203/1203、Python5/5、MCP350、獨立審查 GO。真實模型及 Windows/Linux CI 尚未驗證，修訂不重計任務。
