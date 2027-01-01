@@ -71,7 +71,7 @@ class PreviewArchiveTests(unittest.TestCase):
         # executable MCP control. Future legitimate additions are permitted.
         required_human = {
             "AICapacityProbe", "AIMeetingPeer", "AIMeetingStart", "AIEnvSource", "WizardEnvSource", "AIDialogueMode", "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
-            "AIProfileRemember", "AIProfileForget", "WizardRememberProfile",
+            "AIProfileRemember", "AIProfileForget", "AIProfileSelection", "AIProfileEdit", "AIProfileRemoveConfirm", "AIProfileRemoveCancel", "WizardRememberProfile",
             "DebugMcpToggle", "DebugMcpPair", "AIUnlimitedLocal", "WizardUnlimitedLocal",
             "StartAIWorld", "WizardCancel", "WizardBack", "WizardNext", "WizardFinish",
             "WizardScenario", "WizardMapPreset", "WizardMapSize", "WizardMapSeed", "WizardMapReroll",

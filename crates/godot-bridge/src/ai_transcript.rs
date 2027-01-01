@@ -32,7 +32,7 @@ fn clip(s: &str, bytes: usize) -> (&str, bool) {
     }
     (&s[..end], true)
 }
-fn public_label(s: &str) -> &str {
+pub(crate) fn public_label(s: &str) -> &str {
     // Connection labels are public configuration, not authorization.
     // Refuse obvious secret/endpoint-shaped values even if entered as a label.
     let lower = s.to_ascii_lowercase();
@@ -151,6 +151,36 @@ impl Transcript {
             {
                 row["status"] = json!("cancelled");
                 row["error_kind"] = json!("assignment_revoked");
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch();
+        }
+    }
+
+    /// Cancel only the physical tickets and native receipts owned by the
+    /// removed alias, not every past row for a reused actor.
+    pub(crate) fn cancel_profile_work(&mut self, tickets: &[Ticket], serials: &[u64]) {
+        let mut changed = false;
+        for row in &mut self.rows {
+            let pending = row["status"] == "pending"
+                && tickets.iter().any(|ticket| {
+                    row["id"].as_str().and_then(|id| id.parse::<u64>().ok()) == Some(ticket.serial)
+                        && row["ticket_revision"]
+                            .as_str()
+                            .and_then(|id| id.parse::<u64>().ok())
+                            == Some(ticket.revision)
+                        && row["actor_kind"] == actor(ticket.agent)
+                        && row["actor_id"] == ticket.agent.subject()
+                });
+            let queued = row["status"] == "queued"
+                && serials.iter().any(|serial| {
+                    row["id"].as_str().and_then(|id| id.parse::<u64>().ok()) == Some(*serial)
+                });
+            if pending || queued {
+                row["status"] = json!("cancelled");
+                row["error_kind"] = json!("profile_revoked");
                 changed = true;
             }
         }

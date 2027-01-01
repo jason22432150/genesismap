@@ -2685,9 +2685,72 @@ func revoke_remembered_unlimited(id: String) -> bool:
 			return LocalAIPreset.update_remembered(path, id, finite)
 	return true
 
-func forget_ai_profile(id: String) -> bool:
+# Return only metadata to the panel: never a remembered endpoint or grant.
+func ai_profile_management_metadata() -> Dictionary:
 	var path := _remembered_ai_path()
-	return mode == Mode.GOD and not tutorial_active and not path.is_empty() and not id.is_empty() and LocalAIPreset.update_remembered(path, id)
+	var saved := LocalAIPreset.read_remembered(path) if not path.is_empty() else {"status":"missing","profiles":[]}
+	var rows := {}
+	for source: Dictionary in LocalAIPreset.sources(local_ai_preset):
+		rows[source.profile] = {"source":"env","model":source.model,"unlimited":false}
+	for row: Dictionary in saved.profiles:
+		var locked: bool = rows.has(row.id) or row.get("unlimited",false)
+		rows[row.id] = {"source":"env" if locked else "remembered","model":row.model,"unlimited":bool(row.get("unlimited",false)),"remembered":true}
+	return {"status":"env_invalid" if local_ai_preset.get("status")=="invalid" else saved.status,"rows":rows}
+
+func _profile_remove_memory_snapshot(id: String) -> Dictionary:
+	var path := _remembered_ai_path()
+	var saved := LocalAIPreset.read_remembered(path) if not path.is_empty() else {"status":"missing","profiles":[]}
+	var row: Dictionary = {}
+	for record: Dictionary in saved.profiles:
+		if record.id == id:
+			row = record.duplicate()
+			break
+	var locked := bool(row.get("unlimited",false))
+	# Keep startup source IDs protected even if the file is edited later.
+	for source: Dictionary in LocalAIPreset.sources(local_ai_preset):
+		if source.profile == id: locked = true
+	var source_changed: bool = local_ai_preset.get("status") == "invalid"
+	if DisplayServer.get_name() != "headless" and "--script" not in OS.get_cmdline_args():
+		var current_source := LocalAIPreset.read_source()
+		source_changed = source_changed or current_source != local_ai_preset or current_source.get("status") == "invalid"
+		for source: Dictionary in LocalAIPreset.sources(current_source):
+			if source.profile == id: locked = true
+	return {"path":path,"status":saved.status,"row":row,"locked":locked,"source_changed":source_changed,"source_stamp":JSON.stringify(local_ai_preset).sha256_text()}
+
+# Preview/confirm both capture the native canonical payload and exact memory row.
+# Stored row remains internal; no endpoint is rendered/read through MCP.
+func preview_managed_ai_profile_removal(id: String) -> Dictionary:
+	if mode != Mode.GOD or tutorial_active or id.is_empty() or id == "local" or not world.has_method("ai_profile_remove_preview_json"):
+		return {"error":"unavailable"}
+	var memory := _profile_remove_memory_snapshot(id)
+	if memory.locked or memory.source_changed: return {"error":"env_locked"}
+	if memory.status == "invalid": return {"error":"memory_invalid"}
+	var native: String = world.ai_profile_remove_preview_json(id)
+	var preview: Variant = JSON.parse_string(native)
+	if not preview is Dictionary or preview.get("id") != id: return {"error":"unavailable"}
+	if not preview.get("ok",false):
+		if preview.get("error") != "profile_not_found" or memory.row.is_empty(): return {"error":"unavailable"}
+	return {"id":id,"native":native,"memory":memory,"world":world.get_instance_id(),"preview":preview}
+
+func confirm_managed_ai_profile_removal(ticket: Dictionary) -> String:
+	var id := str(ticket.get("id",""))
+	var current := preview_managed_ai_profile_removal(id)
+	if current.has("error") or current != ticket: return "preview_changed"
+	var memory: Dictionary = current.memory
+	var row: Dictionary = memory.row
+	if not row.is_empty() and not LocalAIPreset.conditional_remembered_replace(memory.path,id,row,{}):
+		return "memory_write_failed"
+	var error := ""
+	if current.preview.get("ok",false):
+		error = world.remove_ai_profile(id,current.native)
+	elif world.ai_profile_remove_preview_json(id) != current.native:
+		error = "preview_changed"
+	if not error.is_empty():
+		if not row.is_empty() and not LocalAIPreset.conditional_remembered_replace(memory.path,id,{},row):
+			return "rollback_failed"
+		return "native_failed"
+	_poll_ai_status()
+	return ""
 
 func _restore_remembered_ai_profiles() -> void:
 	var path := _remembered_ai_path()

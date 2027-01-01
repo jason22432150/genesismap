@@ -1379,6 +1379,33 @@ impl GenesisWorld {
         ))
     }
 
+    /// Human-facing confirmation snapshot; no mutation, URL, key or model
+    /// observation. The raw exact string is required when removing.
+    #[func]
+    fn ai_profile_remove_preview_json(&self, id: GString) -> GString {
+        let id = id.to_string();
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from(
+                serde_json::json!({"ok":false,"id":id,"error":"unauthorized"})
+                    .to_string()
+                    .as_str(),
+            );
+        }
+        GString::from(self.ai.profile_removal_preview(&self.sim, &id).as_str())
+    }
+
+    #[func]
+    fn remove_ai_profile(&mut self, id: GString, expected_preview: GString) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        ai_runtime::message(self.ai.remove_profile(
+            &mut self.sim,
+            &id.to_string(),
+            &expected_preview.to_string(),
+        ))
+    }
+
     #[func]
     fn set_ai_key(&mut self, id: GString, secret: GString) -> GString {
         if !self.session.allows_io() {

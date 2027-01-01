@@ -14,6 +14,17 @@ var status: Label
 var scope: Label
 var feedback: Label
 var profile_status: Label
+var _management_layout: BoxContainer
+var _management_card: PanelContainer
+var _management_select: OptionButton
+var _management_edit: Button
+var _management_remove: Button
+var _management_hint: Label
+var _management_confirm_box: VBoxContainer
+var _management_impact: Label
+var _management_ticket: Dictionary = {}
+var _management_rows: Dictionary = {}
+var _management_id := ""
 var profile_feedback: Label
 var preset_hint: Label
 var _env_source_picker: OptionButton
@@ -261,8 +272,7 @@ func setup(owner_app: Control) -> void:
 	_connection_group.add_child(_profile_actions)
 	_profile_action_buttons=[
 		app._button(app._tr("儲存連線（僅本次工作階段）", "Save profile for this session"), _save_profile, "AIProfileSave"),
-		app._button(app._tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save_profile(true), "AIProfileRemember"),
-		app._button(app._tr("忘記此連線 ID（下次不載入）", "Forget this connection ID for next launch"), _forget_profile, "AIProfileForget")]
+		app._button(app._tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save_profile(true), "AIProfileRemember")]
 	for button in _profile_action_buttons:
 		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		button.tooltip_text=button.text
@@ -301,6 +311,7 @@ func setup(owner_app: Control) -> void:
 	profile_status = app._label("", 12, app.MUTED)
 	profile_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connection_group.add_child(profile_status)
+	_setup_profile_management()
 	_agent_group=app._column(settings_box)
 	_agent_group.add_child(HSeparator.new())
 	_agent_group.add_child(app._label(app._tr("代理配置與限制", "Agent and limits"), 16, app.MINT))
@@ -537,7 +548,9 @@ func _setup_workspace() -> void:
 func set_workspace(enabled: bool) -> void:
 	if workspace_active==enabled: return
 	workspace_active=enabled
-	if not enabled: _discard_model_catalog()
+	if not enabled:
+		_discard_model_catalog()
+		_cancel_profile_removal()
 	_set_card_headings(enabled)
 	_workspace_roomy_state=-1
 	if enabled:
@@ -561,14 +574,9 @@ func set_workspace(enabled: bool) -> void:
 			var style:=Shell.panel_style("card")
 			style.border_color=Shell.LINE
 			card.add_theme_stylebox_override("panel",style)
-		_profile_actions.move_child(_profile_action_buttons[2],0)
-		_profile_actions.move_child(_profile_action_buttons[0],2)
+		_profile_actions.move_child(_profile_action_buttons[0],1)
 		Shell.style_button(_profile_action_buttons[0],"primary")
 		Shell.style_button(_profile_action_buttons[1],"plain")
-		Shell.style_button(_profile_action_buttons[2],"danger")
-		var forget_style: StyleBoxFlat=_profile_action_buttons[2].get_theme_stylebox("normal").duplicate()
-		forget_style.border_color=Shell.FIELD_LINE
-		_profile_action_buttons[2].add_theme_stylebox_override("normal",forget_style)
 		for button: Button in [requires_key,tailnet_http,llama_cpp_compatibility,unlimited_local,key_save,key_remove,pause_on_failure,configure_button,trigger_button]:
 			_workspace_wrapped_buttons.append([button,button.autowrap_mode,button.text_overrun_behavior,button.clip_text])
 			button.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -611,6 +619,9 @@ func set_workspace(enabled: bool) -> void:
 		_workspace_tabs.hide()
 		_workspace_scroll.hide()
 		_workspace_actions.hide()
+		_management_layout.vertical=true
+		_management_card.custom_minimum_size.x=0
+		_management_card.add_theme_stylebox_override("panel",StyleBoxEmpty.new())
 		_connection_cards.vertical=true
 		_model_row.vertical=true
 		_vault_row.vertical=true
@@ -633,6 +644,7 @@ func select_workspace_page(id: String) -> void:
 	if not workspace_active or not id in WORKSPACE_PAGES: return
 	if workspace_page=="connection" and id!="connection":
 		_discard_model_catalog()
+		_cancel_profile_removal()
 		_clear_credential()
 	workspace_page=id
 	for key in WORKSPACE_PAGES: _style_workspace_tab(_workspace_buttons[key],key==id)
@@ -708,7 +720,14 @@ func _resize_workspace() -> void:
 	if not workspace_active or not is_instance_valid(_workspace_scroll): return
 	var usable:=_workspace_scroll.size.x-32.0
 	var threshold:=920.0 if app.hud_font_size<=22 else 1200.0
-	_connection_cards.vertical=usable<threshold
+	# Keep management and form side by side at normal desktop widths.
+	# The inner editor may stack its own two cards at larger type sizes.
+	_management_layout.vertical=usable<1120.0
+	_management_card.custom_minimum_size.x=0.0 if _management_layout.vertical else 320.0
+	var management_style:=Shell.panel_style("card")
+	_management_card.add_theme_stylebox_override("panel",management_style)
+	var form_usable:=usable if _management_layout.vertical else (usable-12.0)*0.73
+	_connection_cards.vertical=form_usable<threshold
 	_place_performance_section(config_toggle.button_pressed and _is_god())
 	_identity_card.size_flags_stretch_ratio=1.0 if _connection_cards.vertical else 1.35
 	_options_card.size_flags_stretch_ratio=1.0
@@ -1024,6 +1043,7 @@ func _show_config(show_settings: bool) -> void:
 	settings_box.visible=configured
 	_sync_workspace_visibility(configured)
 	if not configured:
+		_cancel_profile_removal()
 		_discard_model_catalog()
 		_clear_credential()
 		_reset_tailnet_draft()
@@ -1078,6 +1098,8 @@ func refresh_controls() -> void:
 func refresh(public_state: Variant = null) -> void:
 	refresh_controls()
 	if active_world != app.world:
+		_cancel_profile_removal()
+		_management_id=""
 		_discard_model_catalog()
 		active_world = app.world
 		actor_ids.clear()
@@ -1121,6 +1143,8 @@ func refresh(public_state: Variant = null) -> void:
 		var valid_profiles: Array[String] = ["local"]
 		var option_labels: Array[String] = [app._tr("傳統 AI（離線）", "Traditional AI (offline)")]
 		var model_rows := PackedStringArray()
+		var native_rows := {}
+		var metadata: Dictionary = app.ai_profile_management_metadata()
 		_saved_tailnet_profiles.clear()
 		_capacity_saved.clear()
 		for entry: Dictionary in state.get("profiles", []):
@@ -1152,7 +1176,15 @@ func refresh(public_state: Variant = null) -> void:
 				if not reason.is_empty():
 					row += "\n" + reason
 				row += "\n" + _profile_evidence(entry,evidence.get(id,{}))
+				native_rows[id] = entry
+				var detail: Dictionary = evidence.get(id,{})
+				row += "\n" + _management_source(metadata.rows.get(id,{"source":"unknown" if metadata.status=="invalid" else "session"})) + " · " + app._tr("指派 %d／在途 %d","Assigned %d / in flight %d") % [int(entry.get("assigned",detail.get("assigned",0))),int(entry.get("inflight",detail.get("thinking",0)+detail.get("retiring",0)))]
 				model_rows.append(row)
+		_refresh_management(native_rows,metadata)
+		for id: String in _management_rows:
+			if not native_rows.has(id):
+				var row: Dictionary = _management_rows[id]
+				model_rows.append("%s：%s\n%s · %s · %s" % [id,str(row.get("model","")), _management_source(row),app._tr("不限次數（記憶）","Unlimited (remembered)") if row.get("unlimited",false) else app._tr("有限","Limited"),app._tr("尚未註冊；指派 0／在途 0；無推論","Not registered; assigned 0 / in flight 0; no inference")])
 		_refresh_tailnet_controls()
 		_refresh_capacity_button()
 		if settings_box.visible:
@@ -1527,12 +1559,180 @@ func _profile_note(value: String, tone := "neutral") -> void:
 	Shell.feedback_color(profile_feedback,tone)
 	Shell.feedback_color(feedback,tone)
 
-func _forget_profile() -> void:
-	if not _is_god(): return
-	if app.forget_ai_profile(profile_id.text.strip_edges()):
-		_profile_note(app._tr("已忘記此 ID；目前工作階段的連線不變。", "Forgot this ID; the current session connection remains unchanged."),"success")
-	else:
-		_profile_note(app._tr("未能忘記連線，請確認連線 ID 或設定檔狀態。", "Could not forget the connection; check the ID or preference file."),"error")
+func _setup_profile_management() -> void:
+	_management_layout=BoxContainer.new()
+	_management_layout.name="AIConnectionManagementLayout"
+	_management_layout.vertical=true
+	_management_layout.add_theme_constant_override("separation",12)
+	_management_layout.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_connection_group.add_child(_management_layout)
+	_connection_group.move_child(_management_layout,0)
+	_management_card=PanelContainer.new()
+	_management_card.name="AIConnectionManagementCard"
+	_management_card.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_management_card.size_flags_vertical=Control.SIZE_SHRINK_BEGIN
+	_management_card.size_flags_stretch_ratio=1.0
+	_management_card.add_theme_stylebox_override("panel",StyleBoxEmpty.new())
+	_management_layout.add_child(_management_card)
+	_connection_cards.reparent(_management_layout,false)
+	_connection_cards.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_connection_cards.size_flags_stretch_ratio=2.7
+	var manager: VBoxContainer=app._column(_management_card)
+	manager.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	var title: Label = app._label(app._tr("管理已設定連線","Manage configured connections"),16,app.MINT)
+	manager.add_child(title)
+	_management_select=OptionButton.new()
+	_management_select.name="AIProfileSelection"
+	_management_select.fit_to_longest_item=false
+	_management_select.clip_text=true
+	_management_select.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_management_select.item_selected.connect(_select_managed_profile)
+	manager.add_child(_management_select)
+	var actions:=HFlowContainer.new()
+	actions.add_theme_constant_override("h_separation",8)
+	manager.add_child(actions)
+	_management_edit=app._button(app._tr("編輯選定連線","Edit selected connection"),_edit_managed_profile,"AIProfileEdit")
+	_management_remove=app._button(app._tr("移除選定連線","Remove selected connection"),_preview_profile_removal,"AIProfileForget")
+	Shell.style_button(_management_remove,"danger")
+	for button:Button in [_management_edit,_management_remove]:
+		button.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		actions.add_child(button)
+	_management_hint=app._label("",12,app.MUTED)
+	_management_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	manager.add_child(_management_hint)
+	_management_confirm_box=app._column(manager)
+	_management_impact=app._label("",13,app.MUTED)
+	_management_impact.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_management_confirm_box.add_child(_management_impact)
+	var confirm_actions:=HFlowContainer.new()
+	_management_confirm_box.add_child(confirm_actions)
+	var cancel:Button=app._button(app._tr("取消","Cancel"),_cancel_profile_removal,"AIProfileRemoveCancel")
+	var confirm:Button=app._button(app._tr("確認移除","Confirm removal"),_confirm_profile_removal,"AIProfileRemoveConfirm")
+	Shell.style_button(confirm,"danger")
+	for button:Button in [cancel,confirm]:
+		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		confirm_actions.add_child(button)
+	_management_confirm_box.hide()
+	profile_status.reparent(manager,false)
+
+func _management_source(row: Dictionary) -> String:
+	match row.get("source","session"):
+		"env": return app._tr(".env 來源（受保護）",".env source (protected)")
+		"remembered": return app._tr("手動記住","Remembered manually")
+		"unknown": return app._tr("記憶來源無法驗證","Remembered source unverified")
+		_: return app._tr("僅本次工作階段","Session only")
+
+func _refresh_management(native: Dictionary, metadata: Dictionary) -> void:
+	var next: Dictionary={}
+	for id: String in native:
+		next[id]={"source":"unknown" if metadata.status=="invalid" else "session","model":str(native[id].get("model","")),"unlimited":bool(native[id].get("unlimited",false)),"registered":true}
+		if metadata.rows.has(id): next[id].source=metadata.rows[id].source
+	# A .env draft by itself is not a saved connection. Show persisted rows and
+	# current runtime profiles; merely loading .env doesn't create an alias.
+	for id: String in metadata.rows:
+		if not next.has(id) and metadata.rows[id].get("remembered",false):
+			next[id]=metadata.rows[id].duplicate()
+	if next != _management_rows:
+		_management_rows=next
+		var ids:=next.keys()
+		ids.sort()
+		_management_select.clear()
+		_management_select.add_item(app._tr("選擇連線 ID","Select connection ID"))
+		_management_select.set_item_metadata(0,"")
+		var selected:=0
+		for id: String in ids:
+			_management_select.add_item(id+" · "+_management_source(next[id])+" · "+(app._tr("不限次數","Unlimited") if next[id].get("unlimited",false) else app._tr("有限","Limited"))+" · "+str(next[id].model).left(54))
+			_management_select.set_item_metadata(_management_select.item_count-1,id)
+			if id==_management_id: selected=_management_select.item_count-1
+		_management_select.select(selected)
+		if selected==0:
+			_management_id=""
+			_cancel_profile_removal()
+	_refresh_management_actions(metadata.status)
+
+func _select_managed_profile(index: int) -> void:
+	_cancel_profile_removal()
+	_management_id=str(_management_select.get_item_metadata(index))
+	_refresh_management_actions(app.ai_profile_management_metadata().status)
+
+func _refresh_management_actions(memory_status: String) -> void:
+	var row: Dictionary=_management_rows.get(_management_id,{})
+	var locked: bool=row.get("source","")=="env"
+	var allowed: bool=_is_god() and not app.tutorial_active and not row.is_empty()
+	_management_edit.disabled=not allowed or locked
+	_management_remove.disabled=not allowed or locked or memory_status in ["invalid","env_invalid"] or not app.world.has_method("ai_profile_remove_preview_json")
+	_management_hint.text=app._tr("以所選 ID 為準，與編輯表單無關。","Actions use the selected ID, independently of the edit form.")
+	if locked:
+		_management_hint.text=app._tr(".env 來源受保護；請在專案 .env 修改，程式不會直接移除。",".env sources are protected. Edit the project .env; the app will not remove them.")
+	elif memory_status=="invalid":
+		_management_hint.text=app._tr("記憶設定無效，無法安全移除；請先修復設定檔。","Remembered settings are invalid; repair the preference file before removal.")
+	elif memory_status=="env_invalid":
+		_management_hint.text=app._tr(".env 來源無效，無法確認受保護 ID；修復後重新啟動。","Invalid .env; protected IDs cannot be confirmed. Repair and restart.")
+
+func _edit_managed_profile() -> void:
+	if _management_edit.disabled or not _is_god() or app.tutorial_active: return
+	var row: Dictionary=_management_rows.get(_management_id,{})
+	if row.is_empty(): return
+	_cancel_profile_removal()
+	_discard_model_catalog()
+	_clear_credential()
+	_reset_tailnet_draft()
+	_reset_llama_cpp_draft()
+	_reset_unlimited()
+	_env_source_picker.select(0)
+	profile_id.text=_management_id
+	model.text=str(row.get("model",""))
+	endpoint.text=""
+	requires_key.set_pressed_no_signal(true)
+	_profile_note(app._tr("已載入 ID 和模型；安全起見，請重新輸入網址及必要授權。尚未儲存。","Loaded ID and model; re-enter the URL and required authorization. Not saved."))
+	if workspace_active: _workspace_scroll.ensure_control_visible(profile_id)
+	profile_id.grab_focus()
+
+func _preview_profile_removal() -> void:
+	if _management_remove.disabled or not _is_god() or app.tutorial_active or _management_id.is_empty() or not _management_ticket.is_empty(): return
+	var ticket: Dictionary=app.preview_managed_ai_profile_removal(_management_id)
+	if ticket.has("error"):
+		var note: String=app._tr("無法安全預覽移除，未做變更。","Could not safely preview removal; nothing changed.")
+		if ticket.error=="env_locked": note=app._tr(".env 來源受保護、無效或已變更；請重新啟動後再核對。",".env source is protected, invalid, or changed; restart to review sources.")
+		_profile_note(note,"error")
+		return
+	_management_ticket=ticket
+	var p: Dictionary=ticket.preview
+	var summary: String=app._tr("確定移除 %s（%s）？\n指派 %d · 在途 %d · 等候 %d · 會議 %d · 學習 %d\n受影響的角色回到離線規則；世界、模型檔及金鑰保留。遠端已收到的請求可能繼續。", "Remove %s (%s)?\nAssigned %d · In flight %d · Queued %d · Meetings %d · Learning %d\nAffected actors return to offline rules; world, model files and keys are retained. Already-received remote requests may continue.") % [ticket.id,str(p.get("model",_management_rows[_management_id].get("model",""))),int(p.get("assigned",0)),int(p.get("inflight",0)),int(p.get("queued",0)),int(p.get("meetings",0)),int(p.get("learning",0))]
+	var affected:=PackedStringArray()
+	for actor:Dictionary in p.get("actors",[]):
+		affected.append((app._tr("部落","Tribe") if actor.kind=="tribe" else app._tr("居民","Resident"))+" #"+str(int(actor.id)))
+	if not affected.is_empty(): summary+="\n"+", ".join(affected)
+	if not ticket.memory.row.is_empty(): summary+="\n"+app._tr("下次啟動也不會載入這筆記憶。","This remembered record will also be removed for next launch.")
+	_management_impact.text=summary
+	_management_confirm_box.show()
+
+func _cancel_profile_removal() -> void:
+	_management_ticket.clear()
+	if is_instance_valid(_management_confirm_box): _management_confirm_box.hide()
+
+func _confirm_profile_removal() -> void:
+	if _management_ticket.is_empty() or not _management_confirm_box.is_visible_in_tree() or not _is_god() or app.tutorial_active: return
+	var ticket:=_management_ticket.duplicate(true)
+	_cancel_profile_removal()
+	if ticket.id!=_management_id: return
+	var error: String=app.confirm_managed_ai_profile_removal(ticket)
+	match error:
+		"":
+			if profile_id.text.strip_edges()==ticket.id:
+				_discard_model_catalog()
+				_clear_credential()
+				_reset_tailnet_draft()
+				_reset_llama_cpp_draft()
+				profile_id.text=""
+				endpoint.text=""
+				model.text=""
+			_profile_note(app._tr("已移除 %s；其他連線保留。","Removed %s; other connections retained.")%ticket.id,"success")
+		"memory_write_failed": _profile_note(app._tr("記憶寫入失敗，未移除連線。","Preference write failed; connection was not removed."),"error")
+		"rollback_failed": _profile_note(app._tr("原生移除失敗，且記憶復原失敗；連線仍在，請檢查設定檔。","Native removal failed and preference restoration failed; connection remains. Check preferences."),"error")
+		"native_failed": _profile_note(app._tr("原生移除未完成；記憶已復原。","Native removal was not completed; remembered record restored."),"error")
+		_: _profile_note(app._tr("確認期間狀態已變更；未移除，請重新預覽。","State changed before confirmation. Nothing removed; preview again."),"warning")
 
 func _save_profile(remember := false) -> void:
 	if not _is_god():

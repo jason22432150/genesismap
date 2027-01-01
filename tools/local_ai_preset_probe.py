@@ -38,7 +38,7 @@ def exercise_preset(engine, client, scratch):
             thread.join(timeout=5)
 
 def exercise_remembered(engine, client, scratch):
-    """Two distinct Godot processes; neither may contact the local fixture."""
+    """Three distinct Godot processes; none may contact the local fixture."""
     requests = []
 
     class Fixture(BaseHTTPRequestHandler):
@@ -60,12 +60,17 @@ def exercise_remembered(engine, client, scratch):
         path = str(Path(home) / "remembered.json")
         script = str(Path(__file__).with_name("remembered_ai_profile_probe.gd"))
         try:
-            for mode in ("write", "read"):
+            for mode in ("write", "read", "restart"):
                 result = subprocess.run([str(engine), "--headless", "--path", str(client), "--script", script, "--", mode, path, str(server.server_port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
                 print(result.stdout, end="")
                 result.check_returncode()
                 if "GENESIS_REMEMBERED_AI_" + mode.upper() + "_OK" not in result.stdout or "SCRIPT ERROR:" in result.stdout or requests:
                     raise RuntimeError("Remembered AI profile failed or contacted provider")
+            transaction = subprocess.run([str(engine), "--headless", "--path", str(client), "--script", str(Path(__file__).with_name("profile_remove_storage_probe.gd")), "--", str(server.server_port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
+            print(transaction.stdout, end="")
+            transaction.check_returncode()
+            if "PROFILE_REMOVE_STORAGE failures=0" not in transaction.stdout or "SCRIPT ERROR:" in transaction.stdout or requests:
+                raise RuntimeError("Persisted-only removal transaction failed or contacted provider")
             print("GENESIS_REMEMBERED_AI_ZERO_REQUEST_OK")
         finally:
             server.shutdown()

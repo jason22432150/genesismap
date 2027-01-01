@@ -546,6 +546,33 @@ impl Simulation {
         Ok(())
     }
 
+    /// Native queued model serials; includes duplicates for ownership validation.
+    pub fn pending_model_serials(&self) -> Vec<u64> {
+        self.pending
+            .iter()
+            .filter_map(|command| match command {
+                Command::ModelProposal { serial, .. } => Some(*serial),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Cancel only host-owned model proposals which have not settled yet.
+    /// Preserve the original order and every other native command.
+    pub fn cancel_pending_model_serials(&mut self, serials: &[u64]) -> Vec<u64> {
+        let mut canceled = Vec::new();
+        self.pending.retain(|command| {
+            if let Command::ModelProposal { serial, .. } = command {
+                if serials.contains(serial) {
+                    canceled.push(*serial);
+                    return false;
+                }
+            }
+            true
+        });
+        canceled
+    }
+
     /// A fresh scheduler must not reuse a receipt still in the saved command queue.
     pub fn highest_pending_model_serial(&self) -> u64 {
         self.pending

@@ -184,9 +184,10 @@ static func valid_remembered(row: Variant, allow_unlimited := false) -> bool:
 
 static func read_remembered(path: String) -> Dictionary:
 	var invalid := {"status":"invalid","profiles":[]}
-	if not FileAccess.file_exists(path): return {"status":"missing","profiles":[]}
 	var dir := DirAccess.open(path.get_base_dir())
 	if dir == null or dir.is_link(path.get_file()): return invalid
+	if not FileAccess.file_exists(path):
+		return invalid if dir.dir_exists(path.get_file()) else {"status":"missing","profiles":[]}
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null or file.get_length() > REMEMBERED_MAX_BYTES: return invalid
 	var parser := JSON.new()
@@ -210,6 +211,32 @@ static func update_remembered(path: String, id: String, row: Dictionary = {}) ->
 	if not row.is_empty():
 		if not valid_remembered(row, true) or row.id != id or profiles.size() >= REMEMBERED_MAX_PROFILES: return false
 		profiles.append(row)
+	return _write_remembered(path, state, profiles)
+
+# Compare and replace one exact record; never restore or overwrite unrelated rows.
+static func conditional_remembered_replace(path: String, id: String, expected: Dictionary, replacement: Dictionary) -> bool:
+	var state := read_remembered(path)
+	if state.status == "invalid" or id.is_empty(): return false
+	var current: Dictionary = {}
+	var profiles: Array = state.profiles.duplicate()
+	var index := -1
+	for i in range(profiles.size()):
+		if profiles[i].id == id:
+			index = i
+			current = profiles[i]
+			break
+	if current != expected or (expected.is_empty() and replacement.is_empty()): return false
+	if replacement.is_empty():
+		profiles.remove_at(index)
+	else:
+		if not valid_remembered(replacement, true) or replacement.id != id: return false
+		if index >= 0: profiles[index] = replacement
+		else:
+			if profiles.size() >= REMEMBERED_MAX_PROFILES: return false
+			profiles.append(replacement)
+	return _write_remembered(path, state, profiles)
+
+static func _write_remembered(path: String, state: Dictionary, profiles: Array) -> bool:
 	var dir := DirAccess.open(path.get_base_dir())
 	if dir == null or dir.is_link(path.get_file()): return false
 	var temp := path + ".%s-%s.tmp" % [OS.get_process_id(), Time.get_ticks_usec()]
@@ -219,7 +246,7 @@ static func update_remembered(path: String, id: String, row: Dictionary = {}) ->
 	file.flush()
 	var success := file.get_error() == OK
 	file.close()
-	if success and not dir.is_link(path.get_file()):
+	if success and not dir.is_link(path.get_file()) and read_remembered(path) == state:
 		success = DirAccess.rename_absolute(ProjectSettings.globalize_path(temp), ProjectSettings.globalize_path(path)) == OK
 	else:
 		success = false

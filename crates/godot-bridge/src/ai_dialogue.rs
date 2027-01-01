@@ -750,6 +750,26 @@ impl DialogueLedger {
             self.touch();
         }
     }
+    pub(crate) fn cancel_profile_work(&mut self, serials: &[u64]) {
+        let mut changed = false;
+        for turn in self
+            .groups
+            .iter_mut()
+            .flat_map(|group| group.turns.iter_mut())
+        {
+            if turn.status == "queued"
+                && turn.serial.is_some_and(|serial| serials.contains(&serial))
+            {
+                turn.status = "cancelled".into();
+                turn.error = Some("profile_revoked".into());
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch();
+        }
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -970,7 +990,7 @@ impl DialogueLedger {
                     .find(|t| t.serial == Some(id) && t.speaker == r.agent)
                 {
                     // Old queued reports cannot regress a finished outcome.
-                    if status == "queued" && t.status != "queued" {
+                    if t.status == "cancelled" || (status == "queued" && t.status != "queued") {
                         break;
                     }
                     if t.status != status {

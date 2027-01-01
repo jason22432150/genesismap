@@ -542,3 +542,7 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 本機已原子校正兩組使用者所指定模型（原同名記憶指向錯誤模型）、保留其他連線、原設定保留安全復原副本，未將實際來源納入 Git。原生只讀啟動驗證兩組不限、零請求；目前正在運行的遊戲未停止，下次正常重啟生效。
 - RED→GREEN parser 38/38、八程序合成 HTTP fixture 零請求、Rust 328/0/7 既有 ignored、fmt／Clippy、本機原生只讀註冊通過；獨立複審 GO。未觸發 Windows/Linux CI、未打包或推論。
 - 最終完整標準 Godot smoke exit 0，無 SCRIPT ERROR（舊規格測試更新後整套重跑）；Python 5/5、MCP E2E 319 控制項。
+
+### P07-T51-R01 — 模型連線管理及精確撤權（2027-01-01）
+- 使用者核准既有連線設定頁的管理區：寬窗管理/編輯左右、窄窗堆疊、選定 alias 獨立於表單；顯示實際來源、額度、指派與在途數、影響預覽；.env 與既有持久不限許可受保護，無效/變動來源拒絕刪除。手動模型確認後原子移除記憶及工作階段，以 revision/assignment/ticket/serial 精確撤權；僅受影響代理離線，保留其他 alias、歷史、已結算世界、實體 lease、累計用量及金鑰。未知 native pending 歸屬拒絕操作。MCP 新四項 human-only。
+- RED→GREEN：核心 3 項所有權及孤兒 pending；Bridge 4 項過期預覽/在途/會議/學習；實際四程序零 HTTP、記憶原子替換/取消/過時/寫失敗/僅記憶別名/重建 race/重啟/其他列不變。獨立複審初審問題已修復後 GO。Rust workspace 335/0/7 既有 ignored、fmt/Clippy、完整 Godot smoke 122 成功標記、0 SCRIPT ERROR、Python 5/5、MCP E2E 323 controls。Mac 原生 dylib 已原子部署且 SHA256 一致；未關閉現役遊戲，未改真實 .env/設定、無真實推論、未推送，Windows/Linux CI 尚未觸發。

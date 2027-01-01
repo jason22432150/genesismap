@@ -302,6 +302,7 @@ def main():
         exercise_preset(engine, CLIENT, tmp)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "multi_ai_preset_parser_probe.gd")], "GENESIS_MULTI_AI_PARSER_OK")
         exercise_multi_env(engine, CLIENT, tmp)
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "profile_remove_storage_probe.gd")], "PROFILE_REMOVE_STORAGE failures=0")
         exercise_remembered(engine, CLIENT, tmp)
         exercise_env_unlimited(engine, CLIENT, tmp)
         exercise_transcript(engine, CLIENT, tmp)

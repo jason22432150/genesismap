@@ -125,6 +125,7 @@ pub struct AiRuntime {
     learning_next_priority_ms: u64,
     learning: Learning,
     catalog_worker: Option<Receiver<Result<Vec<String>, ProviderError>>>,
+    catalog_alias: Option<String>,
     catalog_discarded: bool,
     capacity_probe: Option<CapacityProbe>,
     capacities: BTreeMap<String, CapacityEvidence>,
@@ -184,6 +185,7 @@ impl AiRuntime {
             learning_next_priority_ms: 30_000,
             learning: Learning::default(),
             catalog_worker: None,
+            catalog_alias: None,
             catalog_discarded: false,
             capacity_probe: None,
             capacities: BTreeMap::new(),
@@ -373,6 +375,144 @@ impl AiRuntime {
         Ok(())
     }
 
+    /// Stable, non-secret confirmation snapshot. Work ownership follows
+    /// the dispatch/receipt even after an actor is assigned another profile.
+    fn removal_preview(
+        &self,
+        sim: &Simulation,
+        id: &str,
+    ) -> Result<serde_json::Value, &'static str> {
+        let p = self.profiles.get(id).ok_or("profile_not_found")?;
+        if !self.scheduler.profile_removal_safe(sim) {
+            return Err("unattributed_pending_proposal");
+        }
+        let scope = self.scheduler.profile_removal_snapshot(id);
+        let mut meetings = self.meetings.removal_impacts(&scope.actors);
+        for request in self.meeting_requests.iter().filter(|request| {
+            request.queued()
+                && scope.actors.iter().any(
+                    |actor| matches!(actor, AgentId::Tribe(tribe) if request.pair.contains(tribe)),
+                )
+        }) {
+            meetings.push(json!({
+                "kind": "queued", "id": request.id.to_string(), "pair": request.pair,
+            }));
+        }
+        let learning = self.learning.removal_impacts(p.revision);
+        let flights: Vec<_> = scope.physical_flights.iter().map(|t| json!({
+            "serial": t.serial.to_string(), "revision": t.revision.to_string(), "actor": t.agent,
+        })).collect();
+        let pending_serials: Vec<_> = scope.pending_serials.iter().map(u64::to_string).collect();
+        // No advancing clock or unrelated actors' state: a running simulation
+        // may continue during confirmation, while affected identities cannot
+        // be silently replaced by another set with the very same count.
+        Ok(json!({
+            "ok": true, "id": id, "revision": p.revision.to_string(),
+            "model": ai_transcript::public_label(&p.public_model),
+            "world_epoch": self.dialogue_epoch.to_string(),
+            "actors": scope.actors, "assigned": scope.actors.len(),
+            "assignments": scope.assignments,
+            "inflight": flights.len(), "physical_flights": flights,
+            "queued": scope.pending_serials.len() + scope.queued_actors.len(),
+            "pending_serials": pending_serials, "queued_actors": scope.queued_actors,
+            "meetings": meetings.len(), "meeting_impacts": meetings,
+            "learning": learning.len(), "learning_impacts": learning,
+            "capacity_pending": self.capacity_probe.as_ref().is_some_and(|probe| !probe.discarded && probe.alias == id),
+            "catalog_pending": self.catalog_worker.is_some() && !self.catalog_discarded
+                && self.catalog_alias.as_deref() == Some(id),
+        }))
+    }
+
+    pub fn profile_removal_preview(&self, sim: &Simulation, id: &str) -> String {
+        self.removal_preview(sim, id)
+            .unwrap_or_else(|error| {
+                json!({
+                    "ok":false, "id":id, "error":error
+                })
+            })
+            .to_string()
+    }
+
+    /// Remove only the confirmed alias. No fallible operations follow the
+    /// canonical comparison: no keychain/file I/O, no new provider request.
+    pub fn remove_profile(
+        &mut self,
+        sim: &mut Simulation,
+        id: &str,
+        expected_preview: &str,
+    ) -> Result<(), String> {
+        let current = self.removal_preview(sim, id)?;
+        let canonical = current.to_string();
+        if canonical != expected_preview {
+            return Err("profile_preview_changed".into());
+        }
+        let p = self.profiles.get(id).expect("verified by removal_preview");
+        let revision = p.revision;
+        let scope = self.scheduler.profile_removal_snapshot(id);
+        let actors = self.scheduler.revoke_profile(sim, id);
+        let remaining = self.scheduler.profile_removal_snapshot(id);
+        // Only commands that were physically removed from the native queue
+        // are described as cancelled. Already-settled unreported receipts
+        // remain attributable and may still report their genuine outcome.
+        let cancelled: Vec<_> = scope
+            .pending_serials
+            .into_iter()
+            .filter(|serial| !remaining.pending_serials.contains(serial))
+            .collect();
+        self.transcript
+            .cancel_profile_work(&scope.physical_flights, &cancelled);
+        self.dialogue.cancel_profile_work(&cancelled);
+        for actor in actors {
+            self.meetings.cancel_actor(actor);
+            if let AgentId::Tribe(tribe) = actor {
+                let mut changed = false;
+                for request in &mut self.meeting_requests {
+                    if request.queued() && request.pair.contains(&tribe) {
+                        request.state = "cancelled";
+                        request.reason = "authorization_changed";
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.meeting_request_revision = self.meeting_request_revision.saturating_add(1);
+                }
+            }
+        }
+        self.learning.remove_profile(revision);
+        // Never remove a physical worker early; a revoked in-flight job is
+        // acknowledged through the same exact ticket on actual completion.
+        if self
+            .capacity_probe
+            .as_ref()
+            .is_some_and(|probe| probe.alias == id)
+        {
+            self.discard_capacity_probe();
+        }
+        if self.catalog_alias.as_deref() == Some(id) {
+            self.discard_catalog();
+        }
+        self.profiles.remove(id);
+        self.capacities.retain(|key, _| {
+            self.profiles
+                .values()
+                .any(|p| p.profile.backend_key() == *key)
+        });
+        // Actual historical counters remain cumulative even across alias reuse,
+        // but former connection health is not evidence for a future revision.
+        if let Some(usage) = self.usage.get_mut(id) {
+            usage.last_latency_ms = 0;
+            usage.last_error_kind = None;
+            usage.last_response_received_ms = None;
+        }
+        // Cancelled meetings no longer block their innocent counterpart.
+        // This is pure projection, not regular meeting scheduling/dispatch.
+        let now = elapsed_ms(self.clock, Instant::now());
+        let authorized = self.meeting_authorized(now);
+        let blocked = self.meeting_blocked(sim, now, &authorized);
+        self.scheduler.set_meeting_blocked(&blocked);
+        Ok(())
+    }
+
     pub fn discard_capacity_probe(&mut self) {
         if let Some(p) = self.capacity_probe.as_mut() {
             p.discarded = true;
@@ -486,6 +626,7 @@ impl AiRuntime {
             })
             .map_err(|_| "unavailable")?;
         self.catalog_worker = Some(rx);
+        self.catalog_alias = Some(id.into());
         self.catalog_discarded = false;
         Ok(())
     }
@@ -497,6 +638,7 @@ impl AiRuntime {
         if let Some(worker) = self.catalog_worker.as_ref() {
             if !matches!(worker.try_recv(), Err(TryRecvError::Empty)) {
                 self.catalog_worker = None;
+                self.catalog_alias = None;
             }
         }
     }
@@ -515,6 +657,7 @@ impl AiRuntime {
             Err(TryRecvError::Disconnected) => Err(ProviderError::Unavailable),
         };
         self.catalog_worker = None;
+        self.catalog_alias = None;
         match result {
             Ok(models) => json!({"state":"ok","models":models}).to_string(),
             Err(ProviderError::HttpStatus(code)) => {
@@ -763,6 +906,20 @@ impl AiRuntime {
         std::mem::take(&mut self.meeting_events)
     }
 
+    fn meeting_blocked(&self, sim: &Simulation, now: u64, authorized: &[AgentId]) -> Vec<AgentId> {
+        authorized
+            .iter()
+            .copied()
+            .filter(|a| {
+                (self.meetings.has_active(*a) && !self.meetings.can_dispatch(sim, now, *a))
+                    || self
+                        .meeting_requests
+                        .iter()
+                        .any(|r| r.queued() && r.pair.contains(&a.subject()))
+            })
+            .collect()
+    }
+
     fn schedule_meetings(&mut self, sim: &Simulation, events: &[Event], now: u64) {
         let authorized = self.meeting_authorized(now);
         self.meetings
@@ -833,17 +990,7 @@ impl AiRuntime {
                 }
             }
         }
-        let blocked: Vec<_> = authorized
-            .iter()
-            .copied()
-            .filter(|a| {
-                (self.meetings.has_active(*a) && !self.meetings.can_dispatch(sim, now, *a))
-                    || self
-                        .meeting_requests
-                        .iter()
-                        .any(|r| r.queued() && r.pair.contains(&a.subject()))
-            })
-            .collect();
+        let blocked = self.meeting_blocked(sim, now, &authorized);
         self.scheduler.set_meeting_blocked(&blocked);
         for a in self.scheduler.public_agents_at(now) {
             if authorized.contains(&a.id)
@@ -1495,7 +1642,10 @@ impl AiRuntime {
         let profiles:Vec<_>=self.profiles.iter().map(|(id,p)| {
             let usage=self.usage.get(id);
             let capacity = self.capacities.get(&p.profile.backend_key());
+            let scope = self.scheduler.profile_removal_snapshot(id);
             json!({"id":id, "model":p.public_model,
+                "assigned":scope.actors.len(), "inflight":scope.physical_flights.len(),
+                "queued":scope.pending_serials.len() + scope.queued_actors.len(),
                 "backend_capacity":capacity.map_or(1,|c|c.slots),
                 "capacity_status":capacity.map_or("unverified",|c|c.status),
                 "capacity_age_ms":capacity.map(|c|elapsed_ms(self.clock, Instant::now()).saturating_sub(c.checked_ms)),
@@ -1567,6 +1717,302 @@ impl AiRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn preview_value(runtime: &AiRuntime, sim: &Simulation, id: &str) -> serde_json::Value {
+        serde_json::from_str(&runtime.profile_removal_preview(sim, id)).unwrap()
+    }
+
+    #[test]
+    fn profile_removal_preview_is_exact_scoped_and_recreation_gets_new_revision() {
+        let mut runtime = AiRuntime::new();
+        let mut world = Simulation::civilization_demo().unwrap();
+        let endpoint = "http://localhost:54321/v1/chat/completions";
+        for alias in ["a", "b"] {
+            runtime
+                .set_profile(alias, endpoint, "fixture", false, false, true, false)
+                .unwrap();
+        }
+        runtime.configure(&world, 0, 1, "a", 60, 5, false).unwrap();
+        runtime.configure(&world, 0, 2, "b", 60, 5, false).unwrap();
+        let backend = runtime.profiles["a"].profile.backend_key();
+        runtime.capacities.insert(
+            backend.clone(),
+            CapacityEvidence {
+                slots: 2,
+                status: "verified",
+                checked_ms: 1,
+            },
+        );
+        for alias in ["a", "b"] {
+            runtime
+                .scheduler
+                .set_backend_capacity(alias, backend.clone(), 2);
+        }
+        let before = world.snapshot();
+        let preview = runtime.profile_removal_preview(&world, "a");
+        assert_eq!(preview, runtime.profile_removal_preview(&world, "a"));
+        assert!(!preview.contains(endpoint));
+        let value: serde_json::Value = serde_json::from_str(&preview).unwrap();
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["id"], "a");
+        assert_eq!(value["actors"], json!([{"kind":"tribe","id":1}]));
+        assert_eq!(value["assigned"], 1);
+        assert_eq!(value["inflight"], 0);
+        assert_eq!(value["queued"], 0);
+        assert_eq!(value["meetings"], 0);
+        assert_eq!(value["learning"], 0);
+        assert_eq!(
+            preview_value(&runtime, &world, "missing")["error"],
+            "profile_not_found"
+        );
+        // Changing even the current actor's assignment epoch invalidates the
+        // confirmation, despite the same actor/count and profile revision.
+        runtime.configure(&world, 0, 1, "a", 60, 5, false).unwrap();
+        assert_eq!(
+            runtime.remove_profile(&mut world, "a", &preview),
+            Err("profile_preview_changed".into())
+        );
+        assert_eq!(world.snapshot(), before);
+        assert_eq!(
+            runtime.scheduler.assigned_profile(AgentId::Tribe(1)),
+            Some("a")
+        );
+        let current = runtime.profile_removal_preview(&world, "a");
+        let old_revision = runtime.profiles["a"].revision;
+        runtime.remove_profile(&mut world, "a", &current).unwrap();
+        assert!(!runtime.profiles.contains_key("a"));
+        assert_eq!(runtime.scheduler.assigned_profile(AgentId::Tribe(1)), None);
+        assert_eq!(
+            runtime.scheduler.assigned_profile(AgentId::Tribe(2)),
+            Some("b")
+        );
+        assert_eq!(runtime.capacities[&backend].slots, 2);
+        assert_eq!(world.snapshot(), before);
+        assert_eq!(
+            runtime.remove_profile(&mut world, "a", &current),
+            Err("profile_not_found".into())
+        );
+        runtime
+            .set_profile("a", endpoint, "new", false, false, true, false)
+            .unwrap();
+        assert!(runtime.profiles["a"].revision > old_revision);
+        assert_eq!(
+            runtime.remove_profile(&mut world, "a", &current),
+            Err("profile_preview_changed".into())
+        );
+        assert_eq!(runtime.profiles["a"].public_model, "new");
+    }
+
+    #[test]
+    fn profile_removal_cancels_own_pending_receipt_and_historical_flight_not_other_alias() {
+        let mut runtime = AiRuntime::new();
+        runtime.set_performance_preset(PerformancePreset::High);
+        let mut world = Simulation::civilization_demo().unwrap();
+        let endpoint = "http://localhost:54321/v1/chat/completions";
+        for alias in ["a", "b"] {
+            runtime
+                .set_profile(alias, endpoint, "fixture", false, false, true, false)
+                .unwrap();
+        }
+        let backend = runtime.profiles["a"].profile.backend_key();
+        let revision_a = runtime.profiles["a"].revision;
+        let revision_b = runtime.profiles["b"].revision;
+        for alias in ["a", "b"] {
+            runtime
+                .scheduler
+                .set_backend_capacity(alias, backend.clone(), 4);
+        }
+        let people = world.residents();
+        let ids: Vec<_> = people.iter().take(3).map(|p| p.id).collect();
+        for (id, alias) in [(ids[0], "a"), (ids[1], "b"), (ids[2], "a")] {
+            runtime
+                .configure(&world, 1, id as i64, alias, 60, 1, false)
+                .unwrap();
+        }
+        let requests = runtime
+            .scheduler
+            .poll_with_backend_reservations(&world, 1, &[]);
+        assert_eq!(requests.len(), 3);
+        let ticket = |id| {
+            requests
+                .iter()
+                .find(|r| r.ticket.agent == AgentId::Resident(id))
+                .unwrap()
+                .ticket
+        };
+        let a = ticket(ids[0]);
+        let b = ticket(ids[1]);
+        let late = ticket(ids[2]);
+        for (t, rev) in [(a, revision_a), (b, revision_b), (late, revision_a)] {
+            runtime.transcript.dispatch(t, rev, world.tick(), 1, 5000);
+        }
+        for (t, rev) in [(a, revision_a), (b, revision_b)] {
+            runtime
+                .scheduler
+                .complete(&mut world, t, 2, r#"{"action":"rest"}"#)
+                .unwrap();
+            runtime.transcript.complete(
+                t,
+                rev,
+                1,
+                &Completion {
+                    content: r#"{"action":"rest"}"#.into(),
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    total_tokens: None,
+                },
+                "queued",
+                None,
+            );
+        }
+        runtime
+            .workers
+            .insert(late.agent, (late, Arc::new(AtomicBool::new(true))));
+        runtime
+            .configure(&world, 1, ids[2] as i64, "b", 60, 1, false)
+            .unwrap();
+        let preview = runtime.profile_removal_preview(&world, "a");
+        let v: serde_json::Value = serde_json::from_str(&preview).unwrap();
+        assert_eq!(v["assigned"], 1);
+        assert_eq!(v["inflight"], 1);
+        assert_eq!(v["pending_serials"], json!([a.serial.to_string()]));
+        assert_eq!(world.snapshot().pending.len(), 2);
+        let spent = runtime.scheduler.total_attempts();
+        runtime.remove_profile(&mut world, "a", &preview).unwrap();
+        assert_eq!(runtime.scheduler.physical_workers(), 1);
+        assert_eq!(runtime.scheduler.assigned_profile(late.agent), Some("b"));
+        assert_eq!(runtime.scheduler.total_attempts(), spent);
+        assert_eq!(runtime.scheduler.profile_attempts("a"), 2);
+        assert!(
+            matches!(world.snapshot().pending.as_slice(), [genesis_core::Command::ModelProposal { serial, .. }] if *serial == b.serial)
+        );
+        let rows: serde_json::Value = serde_json::from_str(&runtime.transcript()).unwrap();
+        let row = |t: Ticket| {
+            rows["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"].as_str().and_then(|id| id.parse::<u64>().ok()) == Some(t.serial))
+                .unwrap()
+        };
+        assert_eq!(row(a)["status"], "cancelled");
+        assert_eq!(row(b)["status"], "queued");
+        assert_eq!(row(late)["status"], "cancelled");
+        runtime
+            .set_profile("a", endpoint, "replacement", false, false, true, false)
+            .unwrap();
+        runtime
+            .tx
+            .send(WorkerEvent::Finished(Finished {
+                ticket: late,
+                profile: "a".into(),
+                backend,
+                elapsed_ms: 18,
+                completed_ms: 3,
+                revision: revision_a,
+                result: Ok(Completion {
+                    content: r#"{"action":"rest"}"#.into(),
+                    prompt_tokens: Some(71),
+                    completion_tokens: Some(1),
+                    total_tokens: Some(72),
+                }),
+                dialogue: None,
+                meeting: None,
+            }))
+            .unwrap();
+        runtime.tick(&mut world, &[]);
+        assert_eq!(runtime.scheduler.physical_workers(), 0);
+        assert_eq!(runtime.scheduler.assigned_profile(late.agent), Some("b"));
+        assert!(
+            matches!(world.snapshot().pending.as_slice(), [genesis_core::Command::ModelProposal { serial, .. }] if *serial == b.serial)
+        );
+        let usage = &runtime.usage["a"];
+        assert_eq!(usage.last_latency_ms, 0);
+        assert_eq!(usage.last_response_received_ms, None);
+        assert_eq!(usage.last_error_kind, None);
+        assert_eq!(usage.prompt_tokens, 71); // actual historical accounting survives
+        let rows: serde_json::Value = serde_json::from_str(&runtime.transcript()).unwrap();
+        assert!(rows["rows"].as_array().unwrap().iter().any(|r| r["id"]
+            .as_str()
+            .and_then(|id| id.parse::<u64>().ok())
+            == Some(late.serial)
+            && r["status"] == "cancelled"));
+    }
+
+    #[test]
+    fn profile_removal_cancels_only_affected_meeting_and_learning() {
+        let endpoint = "http://localhost:54321/v1/chat/completions";
+        let mut world = Simulation::civilization_demo().unwrap();
+        let mut runtime = AiRuntime::new();
+        for (id, alias) in [(1, "a"), (2, "b"), (3, "c")] {
+            runtime
+                .set_profile(alias, endpoint, "fixture", false, false, true, true)
+                .unwrap();
+            runtime
+                .configure(&world, 0, id, alias, 60, 5, false)
+                .unwrap();
+        }
+        runtime.set_dialogue_mode(true);
+        runtime.start_meeting(&world, 1, 2).unwrap();
+        let other = runtime.profile_removal_preview(&world, "c");
+        assert_eq!(preview_value(&runtime, &world, "a")["meetings"], 1);
+        runtime.remove_profile(&mut world, "c", &other).unwrap();
+        assert!(runtime.meetings.has_active(AgentId::Tribe(1)));
+        let current = runtime.profile_removal_preview(&world, "a");
+        runtime.remove_profile(&mut world, "a", &current).unwrap();
+        assert!(!runtime.meetings.has_active(AgentId::Tribe(1)));
+        assert!(!runtime.meetings.has_active(AgentId::Tribe(2)));
+        assert_eq!(
+            runtime.scheduler.assigned_profile(AgentId::Tribe(2)),
+            Some("b")
+        );
+
+        let mut world = Simulation::valley_demo().unwrap();
+        let mut runtime = AiRuntime::new();
+        for (id, alias) in [(1, "a"), (2, "b")] {
+            runtime
+                .set_profile(alias, endpoint, "fixture", false, false, true, true)
+                .unwrap();
+            runtime
+                .configure(&world, 0, id, alias, 60, 5, false)
+                .unwrap();
+            runtime.set_learning(&world, id, true).unwrap();
+        }
+        assert_eq!(preview_value(&runtime, &world, "a")["learning"], 1);
+        let current = runtime.profile_removal_preview(&world, "a");
+        runtime.remove_profile(&mut world, "a", &current).unwrap();
+        assert!(!runtime.learning.enabled_for(AgentId::Tribe(1)));
+        assert!(runtime.learning.enabled_for(AgentId::Tribe(2)));
+    }
+
+    #[test]
+    fn profile_removal_refuses_unattributed_native_queue() {
+        let mut runtime = AiRuntime::new();
+        let mut world = Simulation::civilization_demo().unwrap();
+        let endpoint = "http://localhost:54321/v1/chat/completions";
+        runtime
+            .set_profile("a", endpoint, "fixture", false, false, true, false)
+            .unwrap();
+        let preview = runtime.profile_removal_preview(&world, "a");
+        let id = world.residents()[0].id;
+        world
+            .queue(genesis_core::Command::ModelProposal {
+                serial: 123456,
+                action: genesis_core::ModelAction::Rest { resident_id: id },
+            })
+            .unwrap();
+        assert_eq!(
+            preview_value(&runtime, &world, "a")["error"],
+            "unattributed_pending_proposal"
+        );
+        let before = world.snapshot();
+        assert_eq!(
+            runtime.remove_profile(&mut world, "a", &preview),
+            Err("unattributed_pending_proposal".into())
+        );
+        assert!(runtime.profiles.contains_key("a"));
+        assert_eq!(world.snapshot(), before);
+    }
+
     #[test]
     fn configured_backend_capacity_is_conservative_and_unverified() {
         let mut runtime = AiRuntime::new();

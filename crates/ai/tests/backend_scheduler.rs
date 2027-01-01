@@ -742,3 +742,192 @@ fn directed_request_exposes_only_actual_preselected_targets() {
         serde_json::json!({})
     );
 }
+
+#[test]
+fn profile_removal_cancels_only_exact_owned_pending_receipts_after_reassignment() {
+    use genesis_core::Command;
+    let mut world = Simulation::civilization_demo().unwrap();
+    let a = AgentId::Tribe(1);
+    let b = AgentId::Tribe(2);
+    let c = AgentId::Tribe(3);
+    let mut scheduler = configured(&[(a, "remove_me"), (b, "keep_me"), (c, "remove_me")]);
+    scheduler.set_backend_capacity("remove_me", "shared".into(), 2);
+    scheduler.set_backend_capacity("keep_me", "shared".into(), 2);
+    let requests = scheduler.poll_with_backend_reservations(&world, 0, &[]);
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        scheduler
+            .complete(
+                &mut world,
+                request.ticket,
+                1,
+                r#"{"action":"build","building":"workshop"}"#,
+            )
+            .unwrap();
+    }
+    let old = requests
+        .iter()
+        .find(|r| r.agent == a)
+        .unwrap()
+        .ticket
+        .serial;
+    let keep = requests
+        .iter()
+        .find(|r| r.agent == b)
+        .unwrap()
+        .ticket
+        .serial;
+    let mut replacement = AgentConfig::local(a);
+    replacement.profile = "keep_me".into();
+    scheduler
+        .configure_with_timing(replacement, DecisionTiming::LlamaCpp)
+        .unwrap();
+    world
+        .queue(Command::SetCombatEnabled { enabled: true })
+        .unwrap();
+    let before = world.snapshot();
+    let preview = scheduler.profile_removal_snapshot("remove_me");
+    assert_eq!(preview.actors, vec![c]);
+    assert_eq!(preview.pending_serials, vec![old]);
+    assert!(preview.physical_flights.is_empty());
+    assert_eq!(preview.assignments.len(), 1);
+    assert_eq!(preview.assignments[0].0, c);
+    assert!(preview.queued_actors.is_empty());
+    scheduler.trigger(c).unwrap();
+    assert_eq!(
+        scheduler
+            .profile_removal_snapshot("remove_me")
+            .queued_actors,
+        vec![c]
+    );
+    assert_eq!(scheduler.revoke_profile(&mut world, "remove_me"), vec![c]);
+    assert_eq!(scheduler.assigned_profile(a), Some("keep_me"));
+    assert_eq!(scheduler.assigned_profile(b), Some("keep_me"));
+    assert!(scheduler.assigned_profile(c).is_none_or(|p| p == "local"));
+    let after = world.snapshot();
+    assert_eq!(after.pending, before.pending.into_iter().filter(|command| !matches!(command, Command::ModelProposal { serial, .. } if *serial == old)).collect::<Vec<_>>());
+    assert!(after.pending.iter().any(
+        |command| matches!(command, Command::ModelProposal { serial, .. } if *serial == keep)
+    ));
+    let events = world.step();
+    let applied = events
+        .iter()
+        .find_map(|event| match event.kind {
+            genesis_core::EventKind::ModelResolved { serial, applied } if serial == keep => {
+                Some(applied)
+            }
+            _ => None,
+        })
+        .expect("unrelated native proposal must resolve");
+    scheduler.notify_events(&world, &events);
+    assert!(scheduler.public_reports().iter().any(|r| r.agent == b
+        && r.decision_id.is_some_and(|id| id.value() == keep)
+        && r.outcome
+            == if applied {
+                PublicOutcome::Executed
+            } else {
+                PublicOutcome::Rejected
+            }));
+    assert!(!scheduler
+        .public_reports()
+        .iter()
+        .any(|r| r.agent == a && r.outcome == PublicOutcome::Executed));
+    assert_eq!(scheduler.profile_attempts("remove_me"), 1);
+}
+
+#[test]
+fn profile_removal_keeps_old_physical_alias_lease_and_new_assignment_safe() {
+    let mut world = Simulation::civilization_demo().unwrap();
+    let a = AgentId::Tribe(1);
+    let b = AgentId::Tribe(2);
+    let mut scheduler = configured(&[(a, "remove_me"), (b, "keep_me")]);
+    scheduler.set_backend_capacity("remove_me", "shared".into(), 1);
+    scheduler.set_backend_capacity("keep_me", "shared".into(), 1);
+    let old = scheduler
+        .poll_with_backend_reservations(&world, 0, &[])
+        .pop()
+        .unwrap();
+    assert_eq!(old.agent, a);
+    let mut replacement = AgentConfig::local(a);
+    replacement.profile = "keep_me".into();
+    scheduler
+        .configure_with_timing(replacement, DecisionTiming::LlamaCpp)
+        .unwrap();
+    let preview = scheduler.profile_removal_snapshot("remove_me");
+    assert!(preview.actors.is_empty());
+    assert_eq!(preview.physical_flights, vec![old.ticket]);
+    assert!(scheduler.revoke_profile(&mut world, "remove_me").is_empty());
+    assert_eq!(scheduler.assigned_profile(a), Some("keep_me"));
+    assert_eq!(scheduler.backend_for_profile("keep_me"), Some("shared"));
+    assert_eq!(scheduler.physical_workers(), 1);
+    assert!(!scheduler.backend_has_capacity("keep_me", &[]));
+    scheduler.set_backend_capacity("remove_me", "shared".into(), 1);
+    let mut restored = AgentConfig::local(a);
+    restored.profile = "remove_me".into();
+    scheduler
+        .configure_with_timing(restored, DecisionTiming::LlamaCpp)
+        .unwrap();
+    assert!(scheduler
+        .poll_with_backend_reservations(&world, 1, &[])
+        .is_empty());
+    assert_eq!(
+        scheduler.complete(&mut world, old.ticket, 2, r#"{"action":"wait"}"#),
+        Err(ScheduleError::UnknownTicket)
+    );
+    assert!(scheduler.backend_has_capacity("keep_me", &[]));
+    assert_eq!(scheduler.profile_attempts("remove_me"), 1);
+    assert_eq!(scheduler.total_attempts(), 1);
+    assert_eq!(
+        scheduler
+            .public_agents()
+            .iter()
+            .find(|p| p.id == a)
+            .unwrap()
+            .limited_attempts,
+        1
+    );
+    assert!(scheduler
+        .profile_removal_snapshot("remove_me")
+        .physical_flights
+        .is_empty());
+}
+
+#[test]
+fn profile_removal_fails_closed_for_orphan_native_receipts_after_world_reset_or_load() {
+    let mut world = Simulation::civilization_demo().unwrap();
+    let a = AgentId::Tribe(1);
+    let mut scheduler = configured(&[(a, "one")]);
+    scheduler.set_backend_capacity("one", "shared".into(), 1);
+    let old = scheduler
+        .poll_with_backend_reservations(&world, 0, &[])
+        .pop()
+        .unwrap();
+    scheduler
+        .complete(
+            &mut world,
+            old.ticket,
+            1,
+            r#"{"action":"build","building":"workshop"}"#,
+        )
+        .unwrap();
+    assert!(scheduler.profile_removal_safe(&world));
+    let before = world.snapshot();
+    assert_eq!(world.pending_model_serials(), vec![old.ticket.serial]);
+    let mut restored_world = Simulation::restore(before.clone()).unwrap();
+    let mut restored_scheduler = configured(&[(a, "one")]);
+    assert!(!restored_scheduler.profile_removal_safe(&restored_world));
+    assert!(restored_scheduler
+        .revoke_profile(&mut restored_world, "one")
+        .is_empty());
+    assert_eq!(restored_world.snapshot(), before);
+    assert_eq!(restored_scheduler.assigned_profile(a), Some("one"));
+
+    scheduler.clear_world();
+    let mut config = AgentConfig::local(a);
+    config.profile = "one".into();
+    scheduler.configure(config).unwrap();
+    assert!(!scheduler.profile_removal_safe(&world));
+    assert!(scheduler.revoke_profile(&mut world, "one").is_empty());
+    assert_eq!(world.snapshot(), before);
+    assert_eq!(scheduler.assigned_profile(a), Some("one"));
+}

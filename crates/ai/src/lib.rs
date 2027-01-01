@@ -765,6 +765,7 @@ struct Live {
 
 struct Flight {
     ticket: Ticket,
+    profile: String,
     // Captured when physically dispatched; never recomputed from an alias.
     backend: String,
     meeting: bool,
@@ -806,6 +807,7 @@ struct Slot {
     work: Work,
 }
 struct PendingReceipt {
+    profile: String,
     agent: AgentId,
     assignment_id: PublicSequence,
     action: Proposal,
@@ -822,6 +824,16 @@ impl PendingReceipt {
             action: Some(self.action),
         }
     }
+}
+
+/// Snapshot of exactly one alias's logical assignments and dispatched work.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProfileRemovalSnapshot {
+    pub actors: Vec<AgentId>,
+    pub assignments: Vec<(AgentId, PublicSequence)>,
+    pub queued_actors: Vec<AgentId>,
+    pub pending_serials: Vec<u64>,
+    pub physical_flights: Vec<Ticket>,
 }
 
 #[derive(Default)]
@@ -1092,6 +1104,87 @@ impl Scheduler {
             flight.revoked = true;
         }
     }
+    /// Alias ownership follows dispatch, even when the actor has since switched.
+    pub fn profile_removal_snapshot(&self, profile: &str) -> ProfileRemovalSnapshot {
+        if profile == LOCAL_PROFILE {
+            return ProfileRemovalSnapshot::default();
+        }
+        ProfileRemovalSnapshot {
+            actors: self
+                .agents
+                .iter()
+                .filter_map(|(&actor, slot)| (slot.config.profile == profile).then_some(actor))
+                .collect(),
+            assignments: self
+                .agents
+                .iter()
+                .filter_map(|(&actor, slot)| {
+                    (slot.config.profile == profile).then_some((actor, slot.assignment_id))
+                })
+                .collect(),
+            queued_actors: self
+                .agents
+                .iter()
+                .filter_map(|(&actor, slot)| {
+                    (slot.config.profile == profile
+                        && (matches!(slot.work, Work::Queued | Work::Retry { .. })
+                            || slot.followup))
+                        .then_some(actor)
+                })
+                .collect(),
+            pending_serials: self
+                .awaiting
+                .iter()
+                .filter_map(|(&serial, receipt)| (receipt.profile == profile).then_some(serial))
+                .collect(),
+            physical_flights: self
+                .flights
+                .values()
+                .filter_map(|flight| (flight.profile == profile).then_some(flight.ticket))
+                .collect(),
+        }
+    }
+    /// Fail closed when a loaded/reset queue contains a model proposal whose
+    /// dispatch ownership is unknown. Duplicated serials are also ambiguous.
+    pub fn profile_removal_safe(&self, world: &Simulation) -> bool {
+        let mut seen = BTreeSet::new();
+        world
+            .pending_model_serials()
+            .into_iter()
+            .all(|serial| seen.insert(serial) && self.awaiting.contains_key(&serial))
+    }
+
+    /// Revoke a single alias, never an entire backend. Physical reservations
+    /// survive until the exact worker retires; cumulative budgets survive
+    /// removal and subsequent re-creation of the profile.
+    pub fn revoke_profile(&mut self, world: &mut Simulation, profile: &str) -> Vec<AgentId> {
+        if profile == LOCAL_PROFILE || !self.profile_removal_safe(world) {
+            return Vec::new();
+        }
+        let scoped = self.profile_removal_snapshot(profile);
+        for serial in world.cancel_pending_model_serials(&scoped.pending_serials) {
+            if let Some(receipt) = self.awaiting.remove(&serial) {
+                self.publish(receipt.report(serial, world.tick(), PublicOutcome::Rejected));
+            }
+        }
+        for ticket in scoped.physical_flights {
+            if let Some(flight) = self.flights.get_mut(&ticket.agent) {
+                if flight.ticket == ticket {
+                    flight.revoked = true;
+                }
+            }
+        }
+        for actor in &scoped.actors {
+            // A currently assigned actor leaves external scheduling entirely.
+            // Native simulation continues; a historical worker may belong to
+            // another alias and must not have its ownership changed.
+            self.agents.remove(actor);
+            self.meeting_blocked.remove(actor);
+        }
+        self.remove_backend_capacity(profile);
+        scoped.actors
+    }
+
     pub fn remove(&mut self, id: AgentId) -> bool {
         self.revoke_flight(id);
         self.agents.remove(&id).is_some()
@@ -1857,6 +1950,7 @@ impl Scheduler {
                 id,
                 Flight {
                     ticket,
+                    profile: request.profile.clone(),
                     backend,
                     meeting: false,
                     timed_out: false,
@@ -1941,6 +2035,7 @@ impl Scheduler {
             return Err(error);
         }
         let receipt = PendingReceipt {
+            profile: live.request.profile.clone(),
             agent: ticket.agent,
             assignment_id: self.agents[&ticket.agent].assignment_id,
             action: Proposal::Wait,
@@ -2024,6 +2119,7 @@ impl Scheduler {
                     return Err(ScheduleError::WorldQueueFull);
                 }
                 let receipt = PendingReceipt {
+                    profile: live.request.profile.clone(),
                     agent: ticket.agent,
                     assignment_id: self.agents[&ticket.agent].assignment_id,
                     action: proposal,
@@ -2111,6 +2207,7 @@ impl Scheduler {
                 return Err(ScheduleError::Stale);
             }
             let receipt = PendingReceipt {
+                profile: live.request.profile.clone(),
                 agent: ticket.agent,
                 assignment_id: self.agents[&ticket.agent].assignment_id,
                 action: proposal,

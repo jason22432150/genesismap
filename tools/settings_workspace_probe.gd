@@ -49,6 +49,11 @@ func _run() -> void:
 		_finish()
 		return
 	check(not cards.vertical,"wide connection cards should be two columns")
+	var management_layout=app.find_child("AIConnectionManagementLayout",true,false)
+	var management_card=app.find_child("AIConnectionManagementCard",true,false)
+	check(management_layout is BoxContainer and management_card is Control,"missing responsive management/card layout")
+	if management_layout == null or management_card == null: _finish();return
+	check(not management_layout.vertical and management_card.get_global_rect().end.x<=cards.get_global_rect().position.x+1,"wide management list must sit beside editor")
 	check(panel.endpoint.is_visible_in_tree() and panel.credential.is_visible_in_tree(),"connection fields not visible")
 	check(panel.endpoint==original_endpoint and panel.credential==original_credential,"original fields were duplicated")
 	check(actions.is_visible_in_tree() and not scroll.is_ancestor_of(actions),"save actions not fixed outside scroll")
@@ -83,16 +88,21 @@ func _run() -> void:
 			check(scroll.size.y>48,"fixed header/footer consume entire scroll "+str([dims,px]))
 			check(center.close_button.is_visible_in_tree(),"close unavailable")
 			check(actions.is_visible_in_tree(),"save actions unavailable")
-			for field in [panel.profile_id,panel.endpoint,panel.model,app.find_child("AIModelProbe",true,false),app.find_child("AIModelCatalog",true,false),panel.requires_key,panel.tailnet_http,panel.llama_cpp_compatibility,panel.unlimited_local,panel.credential,panel.key_save,panel.key_remove]:
+			for field in [panel.profile_id,panel.endpoint,panel.model,app.find_child("AIModelProbe",true,false),app.find_child("AIModelCatalog",true,false),panel.requires_key,panel.tailnet_http,panel.llama_cpp_compatibility,panel.unlimited_local,panel.credential,panel.key_save,panel.key_remove,panel._management_select,panel._management_edit,panel._management_remove]:
 				scroll.ensure_control_visible(field)
 				await settle()
 				check(scroll.get_global_rect().grow(2).encloses(field.get_global_rect()),"connection field unreachable "+str([dims,px,field.name,field.get_global_rect(),scroll.get_global_rect()]))
-			for id in ["AIProfileSave","AIProfileRemember","AIProfileForget"]:
+			for id in ["AIProfileSave","AIProfileRemember"]:
 				var button: Control=app.find_child(id,true,false)
 				actions.ensure_control_visible(button)
 				await settle()
 				check(actions.get_global_rect().grow(2).encloses(button.get_global_rect()),"fixed action unreachable "+str([dims,px,id]))
-			check(cards.vertical==(dims.x<1400 or px>22 and dims.x<1920),"card responsiveness "+str([dims,px]))
+			check(management_layout.vertical==(dims.x<1400),"management responsiveness "+str([dims,px]))
+			if management_layout.vertical:
+				check(management_card.get_global_rect().end.y<=cards.get_global_rect().position.y+1,"narrow list/editor do not stack")
+			else:
+				check(management_card.get_global_rect().end.x<=cards.get_global_rect().position.x+1,"wide list/editor overlap")
+			check(cards.vertical==(dims.x<1400 or px>22),"editor card responsiveness "+str([dims,px]))
 	root.size=Vector2i(1120,720)
 	await settle()
 	panel.credential.text="synthetic-second-secret"

@@ -139,3 +139,7 @@ python3 tools/run_client.py --fetch-engine --smoke
 ### P07-T49-R02 — .env 精確持久不限次數
 - Parser 38/38；實際進階設定及嚮導記住兩組，八個隔離程序覆蓋重啟、來源改變、停用偏好、嚮導普通保存、進階改身分、手動撤回與 MCP 阻擋；兩個合成 HTTP fixture 0 GET/POST。原生本機兩組核准設定讀取均回傳 unlimited=true、requests=0（含 Tailscale 原生路由驗證），不意味模型推論成功。Rust 328/0/7 既有 ignored、fmt／Clippy 通過。獨立審查初審 NO-GO 後修正，複審 GO。
 - 最終完整標準 Godot smoke exit 0，無 SCRIPT ERROR（舊規格測試更新後整套重跑）；Python 5/5、MCP E2E 319 控制項。
+
+### P07-T51 模型連線管理
+- Rust 335 passed／0 failed／7 既有 ignored；fmt、Clippy -D warnings、native bridge build。精確歷史 alias flight/receipt、其他 alias 共用槽不變、孤兒 pending 拒絕、revision、未結算撤權、受影響會議/學習與遲到回覆不復活。
+- 完整 Godot smoke exit 0／122 成功標記／0 SCRIPT ERROR；真實四程序隔離 fixture 零 GET/POST，精確選取、取消、.env 防誤刪與無效、記憶/原生過時、寫入失敗、僅記憶 alias、重建 race、重啟；繁中/英文、720/1120/1920 × 12/22/32、寬窄配置檢查；Python 5/5；MCP E2E 323；獨立複審 GO。未呼叫真實模型或必要遠端 CI。

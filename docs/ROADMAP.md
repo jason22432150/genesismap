@@ -227,3 +227,11 @@
 另行規劃：第三方程式碼模組（Q249）、自動更新（Q280）。通用種族生命週期、稀有血統資料、物種消亡、有限復活／轉生等既有確認需求仍保留，不因特殊玩法延後而取消。宗教、魔法及進階模擬已排入 P07–P14，並非從需求刪除。
 
 - P07-T49-R02（使用者核准）：兩組 .env 獨立不限次數偏好、精確身分持久記憶、路由重驗、明確取消與變更隔離；舊有限設定相容，零自動模型請求。驗收六程序與零 HTTP、既有 UI/MCP、必要 CI。
+
+- P07-T51（使用者核准）：模型清單管理、逐筆立即移除、.env 保護、精確角色與票據撤權、記憶原子更新；新增一項任務。相依 T49-R02、T48-R02、T50。驗收見 DESIGN。
+
+#### P07-T51 實作順序
+1. Native scheduler/核心：新增唯讀 `profile_removal_snapshot(profile)` 回傳 actors、pending_serials、physical_flights；scoped `revoke_profile(sim, profile)` 精確取消未結算 ModelProposal serial，移除角色模型指定、保留物理 lease 與其他 alias；先 RED、GREEN。
+2. Bridge/runtime：`ai_profile_remove_preview_json(id)` 產生無機密的 canonical JSON（ok/id/revision/model/actors/assigned/inflight/queued 等實際資訊）；`remove_ai_profile(id, expected_preview)` 逐字核對當前 canonical 預覽，失效返回錯誤。只有 God 模式、非教學；取消該角色會議/學習與 transcript，保留其他 alias、已結算 history、唯一復用 revision/累計用量。Native 測試在途、同 backend、待結算、重建。
+3. Godot UI/main：把原文字「已設定連線」改為選定 ID（而非表單），.env 受保護，human-only。先唯讀預覽、確認，再精確比對記憶紀錄與 native preview；以同目錄原子保存＋原生移除交易失敗復原；行動後刷新所有列表，不讀/寫真憑證或 .env。保留正常新增與編輯流程。原始忘記入口不得再誤忘別筆，移除舊入口並調整測試／MCP inventory。
+4. 整合驗收：真實 Godot fixture 0 HTTP、停用、確認取消、過時預覽、在途退役、其他模型不變、重啟、記憶寫入失敗、三尺寸與字級繁中/英文、MCP human-only、Rust workspace、fmt/Clippy、完整 smoke。獨立複審後繁中 commit；不推送或打包。

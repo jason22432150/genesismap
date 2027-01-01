@@ -335,6 +335,62 @@ impl Learning {
             self.archive_agent(actor, state);
         }
     }
+    /// Registration revisions are runtime-wide unique. Show current learning
+    /// state plus an outstanding physical job without leaking profile identity
+    /// hashes, captured prompts, replay contents or credentials.
+    pub fn removal_impacts(&self, revision: u64) -> Vec<Value> {
+        let mut impacts: BTreeMap<AgentId, Value> = self
+            .agents
+            .iter()
+            .filter(|(_, state)| state.profile_revision == revision)
+            .map(|(&actor, state)| {
+                (
+                    actor,
+                    json!({
+                        "actor":actor,"generation":state.generation.to_string(),
+                        "enabled":state.enabled,"version":state.current().number,
+                        "evidence":state.cases.len(),"state":state.state,
+                    }),
+                )
+            })
+            .collect();
+        if let Some(job) = self
+            .job
+            .as_ref()
+            .filter(|job| job.profile_revision == revision)
+        {
+            impacts
+                .entry(job.actor)
+                .or_insert_with(|| json!({"actor":job.actor}))["physical_job"] = json!({
+                "generation":job.generation.to_string(),
+                "cancelled":job.cancel.load(Ordering::Acquire)
+            });
+        }
+        impacts.into_values().collect()
+    }
+
+    /// Only revoke learning work owned by this connection revision; keep a
+    /// physically running job's immutable backend reservation until join.
+    pub fn remove_profile(&mut self, revision: u64) {
+        let actors: Vec<_> = self
+            .agents
+            .iter()
+            .filter_map(|(&actor, state)| (state.profile_revision == revision).then_some(actor))
+            .collect();
+        for actor in actors {
+            if let Some(state) = self.agents.remove(&actor) {
+                self.archive_agent(actor, state);
+            }
+        }
+        if let Some(job) = self
+            .job
+            .as_ref()
+            .filter(|job| job.profile_revision == revision)
+        {
+            job.cancel.store(true, Ordering::Release);
+        }
+    }
+
     pub fn remove_agent(&mut self, actor: AgentId) {
         if let Some(state) = self.agents.remove(&actor) {
             self.archive_agent(actor, state);

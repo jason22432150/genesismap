@@ -314,6 +314,31 @@ impl MeetingLedger {
         self.epoch = self.epoch.saturating_add(1);
         self.touched();
     }
+    /// Identity and version only, never model text or undisclosed context.
+    pub fn removal_impacts(&self, actors: &[AgentId]) -> Vec<Value> {
+        self.groups
+            .iter()
+            .filter(|group| {
+                group.phase.active()
+                    && actors
+                        .iter()
+                        .any(|actor| matches!(actor, AgentId::Tribe(id) if group.includes(*id)))
+            })
+            .map(|group| {
+                json!({
+                    "kind":"active","id":group.id.to_string(),"version":group.version.to_string(),
+                    "epoch":group.epoch.to_string(),"pair":group.pair,
+                    "phase":group.phase,"expected":group.expected,
+                    "binding":group.bound.map(|binding| json!({
+                        "serial":binding.ticket.serial.to_string(),
+                        "revision":binding.ticket.revision.to_string(),
+                        "actor":binding.ticket.agent,
+                    })),
+                })
+            })
+            .collect()
+    }
+
     pub fn cancel_actor(&mut self, actor: AgentId) {
         let AgentId::Tribe(id) = actor else { return };
         let mut changed = false;
