@@ -159,3 +159,7 @@ python3 tools/run_client.py --fetch-engine --smoke
 - RED：舊版純時計 48 項條件與九選項 UI 缺少；GREEN：實際 Godot 4.4.1 `GENESIS_PACING_CLOCK_OK`、`GENESIS_PACING_UI_OK`（寫入與兩程序重新開啟），主代理獨立重跑皆 exit0。八手動與 Auto 同種子／Tick 快照一致，實際 0.25、0.5、1、32× timer 及最高 native batch 8，2 秒回升、暫停、教學、編輯、三尺寸/字級與繁中英文顯示；動畫的物理倍率最低放寬至 0.0625，世界規則不變。
 - `GENESIS_PACING_WIRE_OK` 真實隔離 loopback 僅一個 synthetic POST，普通/重要分類與回升使用新版倍率；MCP E2E 344 controls、相容數值 ID（含 `get`/`set`）、真實加速確認／拒絕、`state.speed` 舊欄、`displayed_speed` 與 `target_ticks_per_second`；Python 5/5。既有正式場景拆出 EditorSmoke、ResidentMotionSmoke、ModeContinuitySmoke 與 world atmosphere v20 均通過，獨立複審 GO 已處理額外真實速率測試及無關未使用變數。
 - Rust 原生程式無變更，沿用既有已編譯橋接器；本次未重新聲稱新 SHA 的 Rust workspace 套件通過，未推送／CI。上一次完整標準 Godot smoke 因併行圖形負載時的動畫檢查／程序逾時尚待補驗；安排本次 commit 完整標準運行的補驗，不降低原有檢查標準。
+
+### P07-T50-R02｜外交會議延期回歸（2027-01-01）
+
+Provider schema RED 4，GREEN 46/0/1；Bridge meeting 16/16，loopback 模型協議測試 6 次請求、五輪有效發言及一次精確原生 pact、物理峰值 1；雙語 Godot dialogue UI RED 30+8、最終 389/0。Rust workspace 388/0/7 既有 ignored、fmt、Clippy 嚴格、Python 5/5、MCP 344/exit 0。實際日誌 `target/t50r02-final/{rust,clippy,build,python,mcp}.log`、`target/t50r02-envelope-green/ui.log`。完整標準 smoke 及 Windows/Linux CI 待驗證，不當作已通過；無真實模型。

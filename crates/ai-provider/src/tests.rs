@@ -1208,3 +1208,57 @@ fn tuned_reported_completion_over_budget_cannot_become_proposal() {
         })
     );
 }
+
+#[test]
+fn meeting_tuned_empty_or_malformed_mask_refuses_transport() {
+    use serde_json::json;
+    // Listener never accepts: a rejected preflight must not touch the wire.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    for compatibility in [
+        ProviderCompatibility::LlamaCpp,
+        ProviderCompatibility::Standard,
+    ] {
+        let profile = Profile::new(
+            "fixture",
+            &format!(
+                "http://{}/v1/chat/completions",
+                listener.local_addr().unwrap()
+            ),
+            "fixture",
+            false,
+            100,
+        )
+        .unwrap()
+        .with_compatibility(compatibility);
+        for mask in [
+            vec![],
+            vec![
+                json!({"action":"wait"}),
+                json!({"action":"wait","meeting_intent":"propose"}),
+            ],
+        ] {
+            let tuning = RequestTuning {
+                temperature: 0.0,
+                enable_thinking: false,
+                reasoning_budget: None,
+                available_proposals: Some(mask),
+            };
+            assert_eq!(
+                complete_for_scope_before_observed_tuned(
+                    &profile,
+                    ProposalScope::Meeting,
+                    "choose",
+                    "{}",
+                    128,
+                    Instant::now() + Duration::from_millis(100),
+                    &tuning,
+                    |_| {}
+                )
+                .err(),
+                Some(ProviderError::InvalidRequest)
+            );
+            assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+        }
+    }
+}

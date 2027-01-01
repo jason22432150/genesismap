@@ -436,6 +436,10 @@ func _meeting_reason_name(raw:String) -> String:
 		"authorization_changed":return _tr("模型授權已改變","Model authorization changed")
 		"world_conditions_changed":return _tr("原生條件已改變","Native conditions changed")
 		"model_no_response":return _tr("模型未回覆","No model response")
+		"model_timeout":return _tr("模型回覆逾時","Model response timed out")
+		"model_response_invalid":return _tr("模型回覆不符合規格","Invalid model response")
+		"retry_invalid_response":return _tr("補問中","Retry pending")
+		"attempt_limit":return _tr("已達派發次數上限","Dispatch limit reached")
 		"invalid_meeting_intent","invalid_acceptor","invalid_confirmation":return _tr("無效會議回覆","Invalid meeting response")
 		"participant_declined":return _tr("與會者拒絕","Participant declined")
 		"participant_deferred":return _tr("與會者延期","Participant deferred")
@@ -445,10 +449,23 @@ func _meeting_reason_name(raw:String) -> String:
 		"round_limit":return _tr("已達討論輪數上限","Discussion round limit reached")
 		_:return _tr("原因未確認","Reason unconfirmed")
 
+# Native phase is also used for lifecycle bookkeeping. A technical stop
+# is not a participant's diplomatic decision, regardless of that phase.
+func _meeting_reason(group:Dictionary)->String:
+	var reason:Variant=group.get("reason")
+	if reason==null or str(reason).is_empty():reason=group.get("meeting_reason")
+	return "" if reason==null else str(reason)
+
 func _meeting_caption(group: Dictionary) -> String:
 	if str(group.get("kind",""))!="meeting":return ""
-	if str(group.get("reason",""))=="native_rejected":return _tr("原生結算拒絕","Native settlement rejected")
-	return _meeting_state_name(str(group.get("meeting_state","")))
+	var reason:=_meeting_reason(group)
+	var state:=_meeting_state_name(str(group.get("meeting_state","")))
+	match reason:
+		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","attempt_limit","native_rejected","participant_deferred":
+			return _meeting_reason_name(reason)
+		"retry_invalid_response":
+			return state+" · "+_meeting_reason_name(reason)
+	return state
 
 func _matches(group: Dictionary,turns: Array,query: String) -> bool:
 	if query.is_empty():return true
@@ -651,9 +668,14 @@ func _show_evidence(group: Dictionary) -> void:
 			if bool(offer.get("peer_accepted",false)):
 				_proposal.text+="\n"+_tr("對方已同意（尚未結算）","Peer accepted (not settled)")
 
-		var meeting_reason:=str(group.get("reason",group.get("meeting_reason","")))
-		if not meeting_reason.is_empty() and meeting_reason!="<null>":
+		var meeting_reason:=_meeting_reason(group)
+		if not meeting_reason.is_empty():
 			_processing.text+="\n"+_tr("會議原因：","Meeting reason: ")+_meeting_reason_name(meeting_reason)
+		var dispatched:Variant=group.get("attempts_dispatched")
+		var remaining:Variant=group.get("attempts_remaining")
+		if (dispatched is int or dispatched is float) and (remaining is int or remaining is float):
+			_processing.text+="\n"+_tr("模型派發：%d 次 · 剩餘 %d 次","Model dispatches: %d · %d remaining")%[int(dispatched),int(remaining)]
+
 	_show_facts(selected.get("facts"))
 	_events.text=_tr("不代表由本次發言造成","Not proof of causation")
 	var count:=0

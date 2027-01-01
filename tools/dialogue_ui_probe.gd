@@ -203,6 +203,43 @@ func _run() -> void:
 		check(list.item_count==1 and list.get_item_text(0).contains("等待回覆" if zh else "Awaiting reply"),"meeting state not localized")
 		check(panel.evidence_text().contains("等待回覆" if zh else "Awaiting reply"),"meeting state missing in evidence")
 		check(panel.selected_turn().is_empty(),"pending meeting fabricated a turn")
+	# Technical failures must never be presented as a diplomatic choice or
+	# fabricated speech, even with legacy phase values. A retry stays active.
+	var meeting_cases=[
+		["participant_deferred","deferred","與會者延期","Participant deferred"],
+		["model_no_response","deferred","模型未回覆","No model response"],
+		["model_timeout","deferred","模型回覆逾時","Model response timed out"],
+		["model_response_invalid","deferred","模型回覆不符合規格","Invalid model response"],
+		["attempt_limit","no_consensus","已達派發次數上限","Dispatch limit reached"],
+		["invalid_meeting_intent","deferred","無效會議回覆","Invalid meeting response"],
+		["invalid_acceptor","broken","無效會議回覆","Invalid meeting response"],
+		["invalid_confirmation","broken","無效會議回覆","Invalid meeting response"],
+		["deadline","expired","會議期限已到","Meeting deadline elapsed"],
+		["retry_invalid_response","discussing","補問中","Retry pending"]
+	]
+	for zh in [true,false]:
+		if app.chinese!=zh:app._toggle_language()
+		await settle()
+		for item in meeting_cases:
+			var row:Dictionary=pending.duplicate(true)
+			row.reason=item[0]
+			row.meeting_state=item[1]
+			row.attempts_dispatched=1
+			row.attempts_remaining=11
+			panel.set_data({"enabled":true,"groups":[row]},123)
+			await settle()
+			var expected:String=item[2] if zh else item[3]
+			var label:String=list.get_item_text(0) if list.item_count==1 else ""
+			var meeting_evidence:String=panel.evidence_text()
+			check(label.contains(expected),"meeting reason omitted from caption: "+str([zh,item[0]]))
+			check(meeting_evidence.contains(expected),"meeting reason omitted from evidence: "+str([zh,item[0]]))
+			check(panel.selected_turn().is_empty(),"technical outcome fabricated a turn")
+			check(meeting_evidence.contains("模型派發：1 次 · 剩餘 11 次" if zh else "Model dispatches: 1 · 11 remaining"),"native dispatch evidence omitted")
+			if item[0]!="participant_deferred":
+				check(not label.contains("延期" if zh else "Deferred") and not label.contains("決裂" if zh else "Breakdown"),"technical outcome mislabeled as diplomatic choice: "+str([zh,item[0]]))
+				check(not meeting_evidence.contains("延期" if zh else "Deferred") and not meeting_evidence.contains("決裂" if zh else "Breakdown"),"technical evidence mislabeled as diplomatic choice: "+str([zh,item[0]]))
+			if item[0]=="retry_invalid_response":
+				check(label.contains("討論中" if zh else "Discussing"),"retry hides active meeting state")
 	var raw_fixture={"id":"stale-fixture","actor_kind":"tribe","actor_id":1,"tick":100,"evaluated_tick":251,"observation_age_ticks":151,"response_received":true,"status":"stale","source":"model","model":"fixture","profile":"a","latency_ms":11551,"error_kind":"stale","thinking_strength":"deep","max_output_tokens":512,"timeout_ms":45000,"reasoning_support":"unverified","thinking_enabled":false,"reasoning_budget_applied":null,"available_action_count":3}
 	win._set_dialogue_view(false)
 	win._filtered=[raw_fixture]

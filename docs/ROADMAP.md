@@ -265,3 +265,11 @@
 1. `client/simulation_pacing.gd`／`tools/pacing_clock_probe.gd`：RED 八物理速度、新 Auto、舊穩定索引/ID、實際 2–4 等效倍率與低速間隔；GREEN 分離物理/顯示、既有 batch 最高8，2 秒 recovery。
 2. `client/main.gd`／`client/debug_mcp*`／`tools/pacing_ui_probe.gd`、wire / MCP 及實際受影響 smoke：RED 實際排序與索引對應、保存/重開、標題、真實 Timer、舊 MCP、AI auto 與安全確認、原動畫速率再核對；GREEN 統一選擇與顯示，修復呼叫端同義映射，不放寬 assertions。
 3. 整合驗收純時鐘/UI/MCP/wire/必要受影響回歸及 Rust/Godot 標準 smoke，獨立複審，更新指引與實際證據後繁中 `[P07-T53-R02]` Commit；不推送或打包。
+
+#### P07-T50-R02 執行計畫（原 T50 修訂，不增加總任務數）
+
+依 DESIGN 已核准規格，使用 Superpowers 測試先行，直接於本機專案執行，使用現有文件，不另開 worktree。
+1. Provider：`crates/ai-provider/src/llama.rs` 閉合 grammar 與 exact intent 交集，先 RED 測試，再實作；其他 scope 不變。
+2. Bridge：`ai_meeting.rs`、`ai_runtime.rs` 會議票據、錯誤分類、有限重問、prompt 與合法行動；先單元 RED，再驗證補問後正常結算、二次失敗及撤權／期限。
+3. UI：`client/ai_dialogue_panel.gd` 及既有 smoke fixture，先測試標籤及原因，再實作繁中/英狀態、保留篩選與唯讀邊界。
+4. 整合：核對方案、獨立 code review、Rust workspace fmt/test/clippy、Godot/MCP 回歸，以合成服務驗證無真實模型請求；記錄實際結果後 `[P07-T50-R02]` 本機 Commit；未推送、未打包。

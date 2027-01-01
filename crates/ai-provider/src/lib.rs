@@ -594,6 +594,13 @@ fn complete_with_optional_scope_observed_tuned(
     remaining(deadline)?;
     if let Some(tuning) = tuning {
         tuning.validate(max_output_tokens)?;
+        if scope == Some(ProposalScope::Meeting)
+            && !ProposalScope::Meeting
+                .response_format_narrowed(tuning.available_proposals.as_deref())
+                .has_meeting_choice()
+        {
+            return Err(ProviderError::InvalidRequest);
+        }
     }
     if profile.compatibility() == ProviderCompatibility::LlamaCpp && scope.is_none() {
         return Err(ProviderError::InvalidRequest);

@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 
 const MAX_MEETINGS: usize = 24;
 const MAX_TURNS: usize = 12;
+const MAX_ATTEMPTS: usize = 12;
 const MEETING_DEADLINE_MS: u64 = 180_000;
 const MEETING_REOPEN_MS: u64 = 30_000;
 
@@ -43,7 +44,7 @@ pub(crate) fn parse_response(raw: &str) -> Option<MeetingResponse> {
     #[serde(deny_unknown_fields)]
     struct Wire {
         action: String,
-        meeting_intent: Option<Intent>,
+        meeting_intent: Intent,
         proposal: Option<BilateralAgreement>,
         speech: Option<String>,
     }
@@ -51,14 +52,14 @@ pub(crate) fn parse_response(raw: &str) -> Option<MeetingResponse> {
     if wire.action != "wait" {
         return None;
     }
-    if wire.meeting_intent.is_none() && (wire.proposal.is_some() || wire.speech.is_some()) {
-        return None;
-    }
-    let intent = wire.meeting_intent.unwrap_or(Intent::Defer);
+    let intent = wire.meeting_intent;
     if (intent == Intent::Propose) != wire.proposal.is_some() {
         return None;
     }
     if let Some(text) = wire.speech.as_ref() {
+        if text.chars().count() > 80 {
+            return None;
+        }
         let speech_wire = json!({"action":"wait","speech_intent":"discuss","speech":text});
         genesis_ai::dialogue_wire::parse_turn(&speech_wire.to_string()).ok()?;
     }
@@ -198,7 +199,7 @@ struct Turn {
 }
 impl Turn {
     fn public_intent(&self) -> Value {
-        json!({"speaker_id":self.ticket.agent.subject(),"intent":self.intent,"proposal":self.proposal,"proposal_token":self.offer_token.map(|v|v.to_string()),"tick":self.tick})
+        json!({"speaker_id":self.ticket.agent.subject(),"intent":self.intent,"proposal":self.proposal,"proposal_token":self.offer_token.map(|v|v.to_string()),"tick":self.tick,"public_speech":self.speech})
     }
     fn view(&self, meeting_id: u64) -> Value {
         // Empty text is not an invented quote. The actual typed intent
@@ -230,6 +231,8 @@ struct Meeting {
     offer: Option<Offer>,
     turns: Vec<Turn>,
     native_event: Option<Event>,
+    attempts: usize,
+    invalid_retry_used: bool,
 }
 impl Meeting {
     fn includes(&self, actor: u64) -> bool {
@@ -244,6 +247,36 @@ impl Meeting {
     }
     fn valid(&self, sim: &Simulation) -> bool {
         PairStamp::current(sim, self.pair[0], self.pair[1]) == Some(self.stamp)
+    }
+    fn matches_binding(&self, binding: MeetingBinding, epoch: u64) -> bool {
+        self.phase.active()
+            && self.bound == Some(binding)
+            && self.epoch == epoch
+            && self.version == binding.version
+            && self.offer.map(|o| o.token) == binding.offer_token
+    }
+    fn allows_response(&self, response: &MeetingResponse) -> bool {
+        self.phase
+            .intents(self.stamp.legal_agreement().is_some())
+            .contains(&response.intent)
+            && response
+                .proposal
+                .is_none_or(|p| Some(p) == self.stamp.legal_agreement())
+    }
+    /// A returned invalid intent is not participant speech. The first bad
+    /// completion may release this exact bound ticket for one new authorized
+    /// scheduler dispatch, keeping the current actor/phase/offer unchanged.
+    fn invalidate_response(&mut self, now: u64) -> &'static str {
+        if !self.invalid_retry_used && self.attempts < MAX_ATTEMPTS {
+            self.invalid_retry_used = true;
+            self.bound = None;
+            self.version = self.version.saturating_add(1);
+            self.reason = Some("retry_invalid_response");
+            "retry_invalid_response"
+        } else {
+            self.finish(Phase::Deferred, "invalid_meeting_intent", now);
+            "invalid_meeting_intent"
+        }
     }
     fn finish(&mut self, phase: Phase, reason: &'static str, now: u64) {
         self.phase = phase;
@@ -285,6 +318,7 @@ impl Meeting {
             "meeting_state":self.phase,"status":self.phase,"reason":self.reason,"meeting_reason":self.reason,
             "expected_speaker":if self.phase.active(){Some(self.expected)}else{None},
             "waiting_for_model":self.bound.is_some(),"offer":self.offer.map(Offer::view),
+            "attempts_dispatched":self.attempts,"attempts_remaining":MAX_ATTEMPTS.saturating_sub(self.attempts),"invalid_retry_used":self.invalid_retry_used,
         })
     }
 }
@@ -416,6 +450,8 @@ impl MeetingLedger {
             offer: None,
             turns: Vec::new(),
             native_event: None,
+            attempts: 0,
+            invalid_retry_used: false,
         });
         self.touched();
         Some(id)
@@ -429,6 +465,7 @@ impl MeetingLedger {
             m.phase.active()
                 && m.expected == id
                 && m.bound.is_none()
+                && m.attempts < MAX_ATTEMPTS
                 && now < m.deadline_ms
                 && m.valid(sim)
         })
@@ -465,6 +502,7 @@ impl MeetingLedger {
             "allowed_proposals":agreement.into_iter().collect::<Vec<_>>(),
             "proposal":m.offer.map(Offer::view),
             "turns_remaining":MAX_TURNS.saturating_sub(m.turns.len()),
+            "attempts_remaining":MAX_ATTEMPTS.saturating_sub(m.attempts),"retry_invalid_response":m.reason==Some("retry_invalid_response"),
             "previous_intents":m.turns.iter().rev().take(6).rev().map(Turn::public_intent).collect::<Vec<_>>(),
             "related_world_events":civ.history.iter().rev().filter(|story|story.scope==genesis_core::Scope::Tribe && m.pair.contains(&story.actor)&&m.pair.contains(&story.target)).take(4).collect::<Vec<_>>(),
 
@@ -492,6 +530,7 @@ impl MeetingLedger {
                 && m.version == ctx.version
                 && m.phase.active()
                 && m.bound.is_none()
+                && m.attempts < MAX_ATTEMPTS
                 && AgentId::Tribe(m.expected) == ctx.actor
                 && m.offer.map(|o| o.token) == ctx.offer_token
         })?;
@@ -503,6 +542,7 @@ impl MeetingLedger {
             ticket,
         };
         m.bound = Some(binding);
+        m.attempts += 1;
         self.last_ticket = ticket.serial;
         self.touched();
         Some(binding)
@@ -560,20 +600,94 @@ impl MeetingLedger {
         }
     }
     pub fn fail(&mut self, binding: MeetingBinding, now_ms: u64) {
+        self.fail_with_reason(binding, now_ms, "model_no_response");
+    }
+    pub fn fail_timeout(&mut self, binding: MeetingBinding, now_ms: u64) {
+        self.fail_with_reason(binding, now_ms, "model_timeout");
+    }
+    /// Provider envelope, size or output-budget validation already failed.
+    /// No usable completion reached the meeting parser, and no retry is allowed.
+    pub fn fail_invalid_provider_response(&mut self, binding: MeetingBinding, now_ms: u64) {
+        self.fail_with_reason(binding, now_ms, "model_response_invalid");
+    }
+    fn fail_with_reason(
+        &mut self,
+        binding: MeetingBinding,
+        now_ms: u64,
+        technical_reason: &'static str,
+    ) {
         let now = self.clock(now_ms);
         if let Some(m) = self
             .groups
             .iter_mut()
-            .find(|m| m.phase.active() && m.bound == Some(binding))
+            .find(|m| m.matches_binding(binding, self.epoch))
         {
             let (phase, reason) = if now >= m.deadline_ms {
                 (Phase::Expired, "deadline")
             } else {
-                (Phase::Deferred, "model_no_response")
+                (Phase::Deferred, technical_reason)
             };
             m.finish(phase, reason, now);
             self.touched();
         }
+    }
+    pub fn cancel_binding(&mut self, binding: MeetingBinding, now_ms: u64, stale_world: bool) {
+        let now = self.clock(now_ms);
+        if let Some(m) = self
+            .groups
+            .iter_mut()
+            .find(|m| m.matches_binding(binding, self.epoch))
+        {
+            let (phase, reason) = if now >= m.deadline_ms {
+                (Phase::Expired, "deadline")
+            } else if stale_world {
+                (Phase::Cancelled, "world_conditions_changed")
+            } else {
+                (Phase::Cancelled, "authorization_changed")
+            };
+            m.finish(phase, reason, now);
+            self.touched();
+        }
+    }
+    /// Strict current intent/offer eligibility before retiring the scheduler
+    /// receipt. Invalid response and cancelled/expired authority are distinct.
+    pub fn response_allowed(
+        &self,
+        sim: &Simulation,
+        now_ms: u64,
+        binding: MeetingBinding,
+        response: &MeetingResponse,
+    ) -> bool {
+        let now = now_ms.max(self.last_now_ms);
+        self.groups.iter().any(|m| {
+            m.matches_binding(binding, self.epoch)
+                && now < m.deadline_ms
+                && m.valid(sim)
+                && m.allows_response(response)
+        })
+    }
+    pub fn invalid_response(
+        &mut self,
+        sim: &Simulation,
+        binding: MeetingBinding,
+        now_ms: u64,
+    ) -> Option<&'static str> {
+        let now = self.clock(now_ms);
+        let m = self
+            .groups
+            .iter_mut()
+            .find(|m| m.matches_binding(binding, self.epoch))?;
+        let reason = if now >= m.deadline_ms {
+            m.finish(Phase::Expired, "deadline", now);
+            "deadline"
+        } else if !m.valid(sim) {
+            m.finish(Phase::Cancelled, "world_conditions_changed", now);
+            "world_conditions_changed"
+        } else {
+            m.invalidate_response(now)
+        };
+        self.touched();
+        Some(reason)
     }
     /// Complete a current host-authenticated ticket only. Runtime is
     /// responsible for checking both assignments and profile/world epochs
@@ -586,13 +700,10 @@ impl MeetingLedger {
         response: MeetingResponse,
     ) -> Option<Event> {
         let now = self.clock(now_ms);
-        let m = self.groups.iter_mut().find(|m| {
-            m.phase.active()
-                && m.bound == Some(binding)
-                && m.epoch == self.epoch
-                && m.version == binding.version
-                && m.offer.map(|o| o.token) == binding.offer_token
-        })?;
+        let m = self
+            .groups
+            .iter_mut()
+            .find(|m| m.matches_binding(binding, self.epoch))?;
         if now >= m.deadline_ms {
             m.finish(Phase::Expired, "deadline", now);
             self.touched();
@@ -604,20 +715,13 @@ impl MeetingLedger {
             return None;
         }
         let actor = binding.ticket.agent.subject();
-        let valid_intent = m
-            .phase
-            .intents(m.stamp.legal_agreement().is_some())
-            .contains(&response.intent);
-        if !valid_intent
-            || response
-                .proposal
-                .is_some_and(|p| Some(p) != m.stamp.legal_agreement())
-        {
-            m.finish(Phase::Deferred, "invalid_meeting_intent", now);
+        if !m.allows_response(&response) {
+            m.invalidate_response(now);
             self.touched();
             return None;
         }
         m.bound = None;
+        m.reason = None;
         // New response consumes authority for its old version and invalidates
         // any late response after a counterproposal changes the offer token.
         m.version = m.version.saturating_add(1);
@@ -711,8 +815,12 @@ impl MeetingLedger {
             m.finish(phase, reason, now);
             event
         });
-        if m.phase.active() && m.turns.len() >= MAX_TURNS {
-            m.finish(Phase::NoConsensus, "round_limit", now);
+        if m.phase.active() {
+            if m.turns.len() >= MAX_TURNS {
+                m.finish(Phase::NoConsensus, "round_limit", now);
+            } else if m.attempts >= MAX_ATTEMPTS {
+                m.finish(Phase::NoConsensus, "attempt_limit", now);
+            }
         }
         self.touched();
         result
@@ -762,6 +870,182 @@ mod tests {
     const PROPOSE: &str = r#"{"action":"wait","meeting_intent":"propose","proposal":"pact","speech":"我們互相合作吧。"}"#;
     const DISCUSS: &str = r#"{"action":"wait","meeting_intent":"discuss"}"#;
     const DECLINE: &str = r#"{"action":"wait","meeting_intent":"decline"}"#;
+
+    #[test]
+    fn explicit_speech_length_and_bare_wait_are_strictly_validated() {
+        assert!(parse_response(r#"{"action":"wait"}"#).is_none());
+        assert!(parse_response(r#"{"action":"wait","meeting_intent":null}"#).is_none());
+        for length in [80, 81] {
+            let response =
+                json!({"action":"wait","meeting_intent":"invite","speech":"聊".repeat(length)});
+            assert_eq!(
+                parse_response(&response.to_string()).is_some(),
+                length == 80
+            );
+        }
+        assert!(parse_response(r#"{"action":"wait","meeting_intent":"defer"}"#).is_some());
+    }
+    #[test]
+    fn malformed_or_illegal_intent_retries_once_with_same_actor_offer_and_fresh_ticket() {
+        let mut sim = Simulation::civilization_demo().unwrap();
+        let before = sim.snapshot();
+        let mut ledger = MeetingLedger::default();
+        ledger.open(&sim, 0, 1, 2).unwrap();
+        talk(&mut ledger, &mut sim, 1, 1, 10, INVITE);
+        talk(&mut ledger, &mut sim, 2, 2, 20, ACCEPT);
+        talk(&mut ledger, &mut sim, 1, 3, 30, PROPOSE);
+        let old = ledger.context(&sim, 40, AgentId::Tribe(2)).unwrap();
+        let bound = ledger
+            .bind(
+                &old,
+                Ticket {
+                    serial: 4,
+                    revision: 1,
+                    agent: AgentId::Tribe(2),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            ledger.invalid_response(&sim, bound, 41),
+            Some("retry_invalid_response")
+        );
+        assert!(!ledger.response_recorded(bound));
+        assert_eq!(
+            ledger.view()["groups"][0]["reason"],
+            "retry_invalid_response"
+        );
+        let retry = ledger.context(&sim, 42, AgentId::Tribe(2)).unwrap();
+        assert!(retry.version > old.version);
+        assert_eq!(retry.input["phase"], old.input["phase"]);
+        assert_eq!(retry.input["proposal"], old.input["proposal"]);
+        assert_eq!(
+            retry.input["previous_intents"][0]["public_speech"],
+            "一起討論吧。"
+        );
+        assert!(ledger
+            .bind(
+                &old,
+                Ticket {
+                    serial: 5,
+                    ..bound.ticket
+                }
+            )
+            .is_none());
+        let fresh = ledger
+            .bind(
+                &retry,
+                Ticket {
+                    serial: 5,
+                    ..bound.ticket
+                },
+            )
+            .unwrap();
+        assert!(ledger
+            .complete(&mut sim, 43, bound, parse_response(ACCEPT).unwrap())
+            .is_none());
+        assert!(ledger.invalid_response(&sim, bound, 43).is_none());
+        assert!(!ledger.response_allowed(&sim, 43, fresh, &parse_response(INVITE).unwrap()));
+        assert!(ledger
+            .complete(&mut sim, 44, fresh, parse_response(INVITE).unwrap())
+            .is_none());
+        assert_eq!(
+            ledger.view()["groups"][0]["reason"],
+            "invalid_meeting_intent"
+        );
+        assert_eq!(ledger.view()["groups"][0]["attempts_dispatched"], 5);
+        assert_eq!(
+            ledger.view()["groups"][0]["turns"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(sim.snapshot(), before);
+        assert!(ledger.context(&sim, 45, AgentId::Tribe(2)).is_none());
+    }
+
+    #[test]
+    fn explicitly_deferred_no_response_timeout_deadline_and_revocation_are_distinct() {
+        for expected in [
+            "participant_deferred",
+            "model_no_response",
+            "model_timeout",
+            "model_response_invalid",
+            "deadline",
+            "authorization_changed",
+        ] {
+            let mut sim = Simulation::civilization_demo().unwrap();
+            let before = sim.snapshot();
+            let mut ledger = MeetingLedger::default();
+            ledger.open(&sim, 0, 1, 2).unwrap();
+            let ctx = ledger.context(&sim, 1, AgentId::Tribe(1)).unwrap();
+            let bound = ledger
+                .bind(
+                    &ctx,
+                    Ticket {
+                        serial: 1,
+                        revision: 1,
+                        agent: AgentId::Tribe(1),
+                    },
+                )
+                .unwrap();
+            match expected {
+                "participant_deferred" => {
+                    ledger.complete(&mut sim,2,bound,parse_response(r#"{"action":"wait","meeting_intent":"defer","speech":"糧食不足，稍後再談。"}"#).unwrap());
+                }
+                "model_no_response" => ledger.fail(bound, 2),
+                "model_timeout" => ledger.fail_timeout(bound, 2),
+                "model_response_invalid" => ledger.fail_invalid_provider_response(bound, 2),
+                "deadline" => {
+                    ledger.invalid_response(&sim, bound, MEETING_DEADLINE_MS);
+                }
+                _ => {
+                    ledger.cancel_actor(AgentId::Tribe(2));
+                    assert!(ledger.invalid_response(&sim, bound, 2).is_none());
+                }
+            }
+            let view = ledger.view();
+            assert_eq!(view["groups"][0]["reason"], expected);
+            assert_eq!(view["groups"][0]["attempts_dispatched"], 1);
+            assert!(ledger.context(&sim, 3, AgentId::Tribe(1)).is_none());
+            assert_eq!(sim.snapshot(), before);
+        }
+    }
+
+    #[test]
+    fn invalid_retry_attempts_count_toward_absolute_twelve_dispatch_cap() {
+        let mut sim = Simulation::civilization_demo().unwrap();
+        let before = sim.snapshot();
+        let mut ledger = MeetingLedger::default();
+        ledger.open(&sim, 0, 1, 2).unwrap();
+        let ctx = ledger.context(&sim, 1, AgentId::Tribe(1)).unwrap();
+        let bad = ledger
+            .bind(
+                &ctx,
+                Ticket {
+                    serial: 1,
+                    revision: 1,
+                    agent: AgentId::Tribe(1),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            ledger.invalid_response(&sim, bad, 2),
+            Some("retry_invalid_response")
+        );
+        talk(&mut ledger, &mut sim, 1, 2, 10, INVITE);
+        talk(&mut ledger, &mut sim, 2, 3, 20, ACCEPT);
+        for serial in 4..=12 {
+            let actor = if serial % 2 == 0 { 1 } else { 2 };
+            talk(&mut ledger, &mut sim, actor, serial, serial * 10, DISCUSS);
+        }
+        let view = ledger.view();
+        assert_eq!(view["groups"][0]["attempts_dispatched"], 12);
+        assert_eq!(view["groups"][0]["turns"].as_array().unwrap().len(), 11);
+        assert_eq!(view["groups"][0]["reason"], "attempt_limit");
+        assert!(ledger.context(&sim, 130, AgentId::Tribe(2)).is_none());
+        assert_eq!(sim.snapshot(), before);
+    }
 
     #[test]
     fn bilateral_explicit_acceptance_once_only_and_native_receipt() {
@@ -914,7 +1198,7 @@ mod tests {
         ] {
             assert!(parse_response(raw).is_none(), "{raw}");
         }
-        assert!(parse_response(r#"{"action":"wait"}"#).is_some());
+        assert!(parse_response(r#"{"action":"wait"}"#).is_none());
         let sim = Simulation::civilization_demo().unwrap();
         let mut ledger = MeetingLedger::default();
         ledger.open(&sim, 0, 1, 2).unwrap();

@@ -574,3 +574,9 @@ cat >> docs/TESTING.md <<'EOF'
 ### P07-T53-R02 — 八檔速度與 AI 自動重新基準化（2027-01-01）
 - 依核准舊 0.25× = 新 1×，新增更慢兩檔且保留舊最快 8× 對應新版 32×。新版 0.25/0.5/1/2/4/8/16/32× 對應 0.625/1.25/2.5/5/10/20/40/80 Tick/s；Auto 正常1、一般0.5、重大0.25×。物理速度獨立於顯示，舊索引、偏好 ID、MCP `speed` 及加速確認相容，渲染、暫停、世界時鐘、原生 Tick 及 AI 授權不改。
 - 本機實作及局部驗證通過：時計、寫入/重啟、真實低速及32× timer、相同 Tick 快照、1 synthetic POST、344 MCP、Python 5/5、既有編輯器/角色動作/模式/天氣、獨立複審。完整標準 Godot smoke 與 Windows/Linux CI 尚未驗證，不計新完成任務。詳 TESTING。
+
+### P07-T50-R02 — 修正會議反覆延期（2027-01-01）
+
+- 根因確認：裸 wait 同時存在於觀察候選、provider grammar 與 prompt，且解析缺意圖時預設 Defer。已移除會議裸 wait、去除一般 directed_targets，收緊精確候選和說明。真實公開前文、具體需求與自然繁中發言提示；延期需表達障礙。固定同一會議版本、同一應答方最多補問一次，最多 12 次派發及原 180 秒期限；provider envelope/截斷/預算拒絕、無回覆、逾時不補問；結算權限不變。
+- RED→GREEN Provider 4 個原失敗、46/0/1 既有 ignored；Bridge 16/16，實際合成 HTTP 空白 wait→同方新票據→雙方確認，6 次派發、5 真實有效發言、1 原生 pact 事件、physical peak 1，模擬持續前進。UI 389/389，新增原因不誤列延期。完整 Rust workspace 388 pass/0 fail/7 既有 ignored、fmt、Clippy all-targets -D warnings；Python 5/5，MCP E2E registered=344/exit0；build 與 client native dylib SHA256 同為 3232993311e48fbf1ccb6a3acb224848f9810677533b3bf97208a25a71a4f1f5。獨立審查 GO（provider/UI、核心/提示詞，分類末項已補 389/389 GREEN）。
+- 此修訂直接在本機原專案完成，未推送/打包/真實模型請求。完整標準 Godot smoke 因 Mac 正在執行其他高負載遊戲，與前 T48-R03/T53-R02 共同補驗；Windows/Linux CI 尚未觸發，真實模型和正式任務驗收待驗證，不計作完整任務完成。
