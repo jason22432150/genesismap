@@ -47,6 +47,11 @@ pub enum ProviderError {
     HttpStatus(u16),
     InvalidResponse,
     ResponseTruncated,
+    OutputBudgetExceeded {
+        prompt_tokens: Option<u32>,
+        completion_tokens: u32,
+        total_tokens: Option<u32>,
+    },
     ResponseTooLarge,
 }
 
@@ -67,6 +72,7 @@ impl ProviderError {
             Self::HttpStatus(_) => "http_status",
             Self::InvalidResponse => "invalid_response",
             Self::ResponseTruncated => "response_truncated",
+            Self::OutputBudgetExceeded { .. } => "output_budget_exceeded",
             Self::ResponseTooLarge => "response_too_large",
         }
     }
@@ -90,6 +96,9 @@ impl fmt::Display for ProviderError {
             Self::HttpStatus(code) => write!(f, "Provider returned HTTP {code}"),
             Self::InvalidResponse => f.write_str("Invalid provider response"),
             Self::ResponseTruncated => f.write_str("Provider response ended at the token limit"),
+            Self::OutputBudgetExceeded { .. } => {
+                f.write_str("Provider reported exceeding the requested output budget")
+            }
             Self::ResponseTooLarge => f.write_str("Provider response exceeds limits"),
         }
     }
@@ -290,6 +299,8 @@ pub struct Completion {
     pub prompt_tokens: Option<u32>,
     pub completion_tokens: Option<u32>,
     pub total_tokens: Option<u32>,
+    /// Non-empty, separately returned provider reasoning was detected; never retained.
+    pub reasoning_present: bool,
 }
 
 fn valid_key(key: &str) -> bool {
@@ -455,6 +466,57 @@ pub fn complete_for_scope_before_observed(
     )
 }
 
+/// Native dispatch options; caller must explicitly verify thinking capability
+/// before requesting it. A missing mask retains the static scope grammar.
+#[derive(Clone, Debug)]
+pub struct RequestTuning {
+    pub temperature: f64,
+    pub enable_thinking: bool,
+    pub reasoning_budget: Option<u32>,
+    pub available_proposals: Option<Vec<serde_json::Value>>,
+}
+
+impl RequestTuning {
+    fn validate(&self, max_tokens: u32) -> Result<(), ProviderError> {
+        if !(0.0..=0.7).contains(&self.temperature)
+            || !(64..=MAX_TOKENS).contains(&max_tokens)
+            || self.reasoning_budget.is_some_and(|budget| {
+                !self.enable_thinking || budget == 0 || budget > max_tokens.saturating_sub(128)
+            })
+            || self
+                .available_proposals
+                .as_ref()
+                .is_some_and(|mask| mask.len() > 64)
+        {
+            return Err(ProviderError::InvalidRequest);
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn complete_for_scope_before_observed_tuned(
+    profile: &Profile,
+    scope: ProposalScope,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    deadline: Instant,
+    tuning: &RequestTuning,
+    observe: impl FnOnce(PreparedRequest<'_>),
+) -> Result<Completion, ProviderError> {
+    complete_with_optional_scope_observed_tuned(
+        profile,
+        Some(scope),
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        Some(deadline),
+        Some(tuning),
+        observe,
+    )
+}
+
 fn attempt_deadline(profile: &Profile, requested: Option<Instant>) -> Instant {
     let limit = Instant::now() + Duration::from_millis(profile.timeout_ms);
     requested.map_or(limit, |deadline| deadline.min(limit))
@@ -497,8 +559,42 @@ fn complete_with_optional_scope_observed(
     requested: Option<Instant>,
     observe: impl FnOnce(PreparedRequest<'_>),
 ) -> Result<Completion, ProviderError> {
-    let deadline = attempt_deadline(profile, requested);
+    complete_with_optional_scope_observed_tuned(
+        profile,
+        scope,
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        requested,
+        None,
+        observe,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_with_optional_scope_observed_tuned(
+    profile: &Profile,
+    scope: Option<ProposalScope>,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    requested: Option<Instant>,
+    tuning: Option<&RequestTuning>,
+    observe: impl FnOnce(PreparedRequest<'_>),
+) -> Result<Completion, ProviderError> {
+    let deadline = if tuning.is_some() {
+        // The host scheduler validates and publishes its own absolute deadline.
+        // Preserve it, capped at the approved 45s maximum, rather than secretly
+        // shortening Deep/Balanced through the legacy profile timeout.
+        let cap = Instant::now() + Duration::from_secs(45);
+        requested.map_or(cap, |deadline| deadline.min(cap))
+    } else {
+        attempt_deadline(profile, requested)
+    };
     remaining(deadline)?;
+    if let Some(tuning) = tuning {
+        tuning.validate(max_output_tokens)?;
+    }
     if profile.compatibility() == ProviderCompatibility::LlamaCpp && scope.is_none() {
         return Err(ProviderError::InvalidRequest);
     }
@@ -507,7 +603,7 @@ fn complete_with_optional_scope_observed(
     } else {
         None
     };
-    complete_inner_observed(
+    complete_inner_observed_tuned(
         profile,
         system_prompt,
         observation_json,
@@ -515,6 +611,7 @@ fn complete_with_optional_scope_observed(
         key.as_ref().map(|k| k.as_str()),
         scope,
         deadline,
+        tuning,
         observe,
     )
 }
@@ -531,7 +628,9 @@ struct ChatRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<llama::ResponseFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<u8>,
+    temperature: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget_tokens: Option<u32>,
 }
 #[derive(Serialize)]
 struct Message<'a> {
@@ -554,6 +653,51 @@ struct Content {
     content: Option<String>,
     tool_calls: Option<serde_json::Value>,
     function_call: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "reasoning_presence")]
+    reasoning_content: bool,
+    #[serde(default, deserialize_with = "reasoning_presence")]
+    reasoning: bool,
+}
+/// Consume separate reasoning as a borrowed/string visitor, never retaining
+/// its contents. Unknown non-string variants remain backward compatible.
+fn reasoning_presence<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    struct Presence;
+    impl<'de> serde::de::Visitor<'de> for Presence {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a reasoning field")
+        }
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<bool, E> {
+            Ok(!value.trim().is_empty())
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(false)
+        }
+    }
+    d.deserialize_any(Presence)
 }
 #[derive(Deserialize)]
 struct Usage {
@@ -584,6 +728,7 @@ fn complete_inner(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn complete_inner_observed(
     profile: &Profile,
@@ -593,6 +738,31 @@ fn complete_inner_observed(
     secret: Option<&str>,
     scope: Option<ProposalScope>,
     deadline: Instant,
+    observe: impl FnOnce(PreparedRequest<'_>),
+) -> Result<Completion, ProviderError> {
+    complete_inner_observed_tuned(
+        profile,
+        system_prompt,
+        observation_json,
+        max_output_tokens,
+        secret,
+        scope,
+        deadline,
+        None,
+        observe,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_inner_observed_tuned(
+    profile: &Profile,
+    system_prompt: &str,
+    observation_json: &str,
+    max_output_tokens: u32,
+    secret: Option<&str>,
+    scope: Option<ProposalScope>,
+    deadline: Instant,
+    tuning: Option<&RequestTuning>,
     observe: impl FnOnce(PreparedRequest<'_>),
 ) -> Result<Completion, ProviderError> {
     use ProviderError as E;
@@ -636,9 +806,15 @@ fn complete_inner_observed(
         max_tokens: max_output_tokens,
         stream: false,
         n: 1,
-        chat_template_kwargs: llama_scope.map(|_| llama::ChatTemplateKwargs::WITHOUT_THINKING),
-        response_format: llama_scope.map(ProposalScope::response_format),
-        temperature: llama_scope.map(|_| 0),
+        chat_template_kwargs: llama_scope
+            .map(|_| llama::ChatTemplateKwargs::new(tuning.is_some_and(|t| t.enable_thinking))),
+        response_format: llama_scope.map(|scope| {
+            scope.response_format_narrowed(tuning.and_then(|t| t.available_proposals.as_deref()))
+        }),
+        temperature: tuning
+            .map(|t| serde_json::json!(t.temperature))
+            .or_else(|| llama_scope.map(|_| serde_json::json!(0))),
+        reasoning_budget_tokens: llama_scope.and_then(|_| tuning.and_then(|t| t.reasoning_budget)),
     };
     observe(PreparedRequest {
         profile: (!secret.is_some_and(|key| profile.alias().contains(key)))
@@ -656,6 +832,18 @@ fn complete_inner_observed(
     };
     let completed = decode_response(body, secret)?;
     remaining(deadline)?;
+    if tuning.is_some() {
+        if let Some(completion_tokens) = completed
+            .completion_tokens
+            .filter(|count| *count > max_output_tokens)
+        {
+            return Err(E::OutputBudgetExceeded {
+                prompt_tokens: completed.prompt_tokens,
+                completion_tokens,
+                total_tokens: completed.total_tokens,
+            });
+        }
+    }
     Ok(completed)
 }
 
@@ -957,6 +1145,7 @@ fn decode_response(body: Vec<u8>, secret: Option<&str>) -> Result<Completion, Pr
     {
         return Err(E::InvalidResponse);
     }
+    let reasoning_present = choice.message.reasoning_content || choice.message.reasoning;
     let content = choice.message.content.ok_or(E::InvalidResponse)?;
     if content.trim().is_empty() || content.len() > MAX_CONTENT {
         return Err(E::InvalidResponse);
@@ -972,6 +1161,7 @@ fn decode_response(body: Vec<u8>, secret: Option<&str>) -> Result<Completion, Pr
         prompt_tokens: usage.and_then(|u| u.prompt_tokens),
         completion_tokens: usage.and_then(|u| u.completion_tokens),
         total_tokens: usage.and_then(|u| u.total_tokens),
+        reasoning_present,
     })
 }
 

@@ -4,6 +4,7 @@ extends VBoxContainer
 const Shell = preload("res://hud_shell.gd")
 const BudgetDisplay = preload("res://ai_budget_display.gd")
 const LocalAIPreset = preload("res://local_ai_preset.gd")
+const ThinkingPanel=preload("res://ai_thinking_panel.gd")
 const MAX_REPORTS := 8
 const ROLE_TRIBE := 0
 const ROLE_RESIDENT := 1
@@ -73,7 +74,9 @@ var _learning_limit: OptionButton
 var _learning_limit_apply: Button
 var _learning_actual_limit := -1
 var _learning_commitment := -1
-const WORKSPACE_PAGES := ["connection","assignment","learning","status"]
+const WORKSPACE_PAGES := ["connection","assignment","thinking","learning","status"]
+var _thinking_panel: VBoxContainer
+var _thinking_legacy: Button
 var workspace_page := "connection"
 var workspace_active := false
 var _workspace_title: Label
@@ -363,6 +366,12 @@ func setup(owner_app: Control) -> void:
 	feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_agent_group.add_child(feedback)
 	_setup_learning()
+	_thinking_panel=ThinkingPanel.new()
+	_thinking_panel.setup(app)
+	settings_box.add_child(_thinking_panel)
+	_thinking_panel.hide()
+	_thinking_legacy=app._button(app._tr("思考強度設定","Thinking strength settings"),_open_thinking,"AIThinkingOpen")
+	settings_box.add_child(_thinking_legacy)
 	_setup_workspace()
 	_discard_model_catalog()
 	_show_config(false)
@@ -510,7 +519,7 @@ func _setup_workspace() -> void:
 	_workspace_tabs.add_theme_constant_override("h_separation",8)
 	_workspace_tabs.add_theme_constant_override("v_separation",4)
 	add_child(_workspace_tabs)
-	var captions: Array=[app._tr("連線設定","Connections"),app._tr("代理分配","Agents"),app._tr("學習設定","Learning"),app._tr("運行狀態","Status")]
+	var captions: Array=[app._tr("連線設定","Connections"),app._tr("代理分配","Agents"),app._tr("思考強度","Thinking"),app._tr("學習設定","Learning"),app._tr("運行狀態","Status")]
 	for i in range(WORKSPACE_PAGES.size()):
 		var page_id: String=WORKSPACE_PAGES[i]
 		var button: Button=app._button(captions[i],select_workspace_page.bind(page_id),"AIWorkspace"+page_id.capitalize())
@@ -640,6 +649,11 @@ func set_workspace(enabled: bool) -> void:
 		_learning_section.visible=_learning_available
 		_show_config(config_toggle.button_pressed)
 
+func _open_thinking() -> void:
+	if not _is_god() or app.tutorial_active:return
+	app.settings_center.open("ai",app.active_section)
+	select_workspace_page("thinking")
+
 func select_workspace_page(id: String) -> void:
 	if not workspace_active or not id in WORKSPACE_PAGES: return
 	if workspace_page=="connection" and id!="connection":
@@ -694,7 +708,7 @@ func _sync_workspace_visibility(configured: bool) -> void:
 	_workspace_actions.visible=show_actions
 	profile_feedback.visible=show_actions and not profile_feedback.text.is_empty()
 	_learning_section.visible=_learning_available and workspace_page=="learning"
-	_workspace_empty.visible=(not configured and workspace_page in ["connection","assignment"]) or (workspace_page=="learning" and not _learning_available)
+	_workspace_empty.visible=(not configured and workspace_page in ["connection","assignment","thinking"]) or (workspace_page=="learning" and not _learning_available)
 	_place_performance_section(configured)
 	if workspace_page=="learning":
 		_workspace_empty.text=app._tr("目前世界沒有雙谷學習資料。啟用條件及策略狀態由原生引擎決定。","No Two-Valley learning data in the current world. Native eligibility and strategy status remain authoritative.")
@@ -1041,6 +1055,10 @@ func _is_god() -> bool:
 func _show_config(show_settings: bool) -> void:
 	var configured:=show_settings and _is_god()
 	settings_box.visible=configured
+	_thinking_legacy.visible=not workspace_active
+	_thinking_panel.visible=configured and workspace_active and workspace_page=="thinking"
+	_thinking_panel.set_active(_thinking_panel.visible)
+	_performance_section.visible=not (workspace_active and workspace_page=="thinking")
 	_sync_workspace_visibility(configured)
 	if not configured:
 		_cancel_profile_removal()
@@ -1130,6 +1148,7 @@ func refresh(public_state: Variant = null) -> void:
 		_set_reports_text(app._tr("暫無 AI 狀態。", "No AI status available."))
 		return
 	_refresh_performance(state)
+	_thinking_panel.refresh(state)
 	_meeting_enabled=bool(state.get("dialogue_enabled",false))
 	_meeting_ready.clear()
 	for agent:Dictionary in state.get("agents",[]):
@@ -1899,7 +1918,11 @@ func _profile_error_note(code: String) -> String:
 		"invalid_key","credential_missing","credential_unavailable": return app._tr("API Key 或系統憑證不可用；請檢查授權設定。","API key or keychain unavailable. Check authorization.")
 		"tailnet_unsupported","tailnet_route_unverified": return _tailnet_error(code)
 		"invalid_profile","invalid_request","unavailable","redirect","http_status": return app._tr("連線或 API 要求失敗；請檢查完整網址、服務、金鑰及模型名稱。","Connection or API request failed. Check full endpoint, server, key and model name.")
-		"stale_proposal": return app._tr("模型已回覆，但提案過期；原生遊戲規則保留最新決策權。","Model replied, but proposal expired; current game rules retain decision authority.")
+		"action_unavailable": return app._tr("該行動不在當次派發的允許清單，未執行。","Action unavailable in the dispatch-time list; not executed.")
+		"no_available_action","no_available_actions": return app._tr("當時無可用模型行動，原生規則處理。","No available model action; native rules handle it.")
+		"output_budget_exceeded": return app._tr("服務回報輸出 token 超過請求上限，提案未採用。","Provider-reported output tokens exceeded requested cap; proposal not applied.")
+		"native_rejected","unauthorized": return app._tr("原生重新驗證後拒絕，不代表連線失敗。","Native revalidation rejected action; not a connection failure.")
+		"stale","stale_proposal": return app._tr("模型已回覆，但提案過期；原生遊戲規則保留最新決策權。","Model replied, but proposal expired; current game rules retain decision authority.")
 		"invalid_response","response_truncated","response_too_large","invalid_proposal": return app._tr("模型結果未能使用；檢查模型相容性，或分配離線規則。","Model result unusable. Check compatibility or assign offline rules.")
 		_: return app._tr("最近推論有錯誤；請檢查服務設定或切換離線規則。","A recent inference error occurred. Check server settings or switch to offline rules.")
 
@@ -1909,6 +1932,12 @@ func _profile_evidence(entry: Dictionary,detail: Dictionary) -> String:
 	var current_reports:Array=detail.get("reports",[])
 	var error:=_profile_error_code(entry)
 	rows.append(app._tr("已設定連線","Configured connection"))
+	if entry.has("reasoning_support"):
+		rows.append(app._tr("思考能力已確認","Thinking capability confirmed") if entry.reasoning_support=="confirmed" else app._tr("思考能力未確認；一般推論","Thinking capability unconfirmed; ordinary inference"))
+	var last:Variant=entry.get("last_inference")
+	if last is Dictionary and last.get("thinking_strength") in ["fast","balanced","deep"]:
+		var strength:String={"fast":app._tr("快速","Fast"),"balanced":app._tr("平衡","Balanced"),"deep":app._tr("深度","Deep")}[last.thinking_strength]
+		rows.append(app._tr("最近實際請求：%s · 請求上限 %d token · %d ms","Last actual request: %s · requested cap %d tokens · %d ms")%[strength,int(last.get("max_output_tokens",0)),int(last.get("timeout_ms",0))])
 	var capacity:=maxi(1,int(entry.get("backend_capacity",1)))
 	match str(entry.get("capacity_status","unverified")):
 		"verified":
@@ -1920,7 +1949,7 @@ func _profile_evidence(entry: Dictionary,detail: Dictionary) -> String:
 		_:rows.append(app._tr("容量未驗證；保守使用 %d 槽","Capacity unverified; conservatively using %d slots")%capacity)
 	if entry.get("capacity_pending",false):rows.append(app._tr("容量查詢中（非推論）","Capacity probe pending (not inference)"))
 	var latest_latency:int=int(entry.get("last_latency_ms",0))
-	if error=="stale_proposal":
+	if error in ["stale","stale_proposal"]:
 		if latest_latency>0:rows.append(app._tr("最近回覆耗時","Last reply latency")+" %d ms"%latest_latency)
 	elif int(entry.get("transport_errors",0))>0 and not error.is_empty():
 		if latest_latency>0:rows.append(app._tr("最近嘗試耗時","Last attempt latency")+" %d ms"%latest_latency)

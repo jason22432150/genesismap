@@ -235,3 +235,11 @@
 2. Bridge/runtime：`ai_profile_remove_preview_json(id)` 產生無機密的 canonical JSON（ok/id/revision/model/actors/assigned/inflight/queued 等實際資訊）；`remove_ai_profile(id, expected_preview)` 逐字核對當前 canonical 預覽，失效返回錯誤。只有 God 模式、非教學；取消該角色會議/學習與 transcript，保留其他 alias、已結算 history、唯一復用 revision/累計用量。Native 測試在途、同 backend、待結算、重建。
 3. Godot UI/main：把原文字「已設定連線」改為選定 ID（而非表單），.env 受保護，human-only。先唯讀預覽、確認，再精確比對記憶紀錄與 native preview；以同目錄原子保存＋原生移除交易失敗復原；行動後刷新所有列表，不讀/寫真憑證或 .env。保留正常新增與編輯流程。原始忘記入口不得再誤忘別筆，移除舊入口並調整測試／MCP inventory。
 4. 整合驗收：真實 Godot fixture 0 HTTP、停用、確認取消、過時預覽、在途退役、其他模型不變、重啟、記憶寫入失敗、三尺寸與字級繁中/英文、MCP human-only、Rust workspace、fmt/Clippy、完整 smoke。獨立複審後繁中 commit；不推送或打包。
+
+- P07-T52（使用者核准）：行動可用性與可調式思考強度；相依 T48-R02/T50/T51，新增一項 P07 任務；詳規 DESIGN。分工：
+  1. sim-core 共用唯讀合法條件 API，測試真實 resident care / 鄰居 / trade / build / craft / policy / 雙谷；不複製整個世界、不改存檔／遊戲平衡。
+  2. genesis-ai Scheduler：在派發擷取 exact closed Proposal list、只 wait 時零請求、mask 拒絕、原生二次核對；ThinkingStrength/Fast 128/12s/2、Balanced 256/20s/4、Deep 512/45s/8，0/0/0.1 溫度；typed immutable per-ticket settings 和期限，auto/fixed 選擇，短期 100 Tick不變。
+  3. ai-provider：新增 scoped tuned completion（與舊呼叫相容），schema 與 prompt 僅使用當次 mask／標準端仍嚴格回覆解析；thinking 根據 exact 明確確認支援，reasoning 內容不保留，只使用公開結構化內容及可觀察 usage；合法範圍、不新增任意參數。
+  4. bridge：串接 scheduler/provider/觀察資料／監控，提供 native settings JSON、模型／agent strength override、reset per strength、人工測試推論入口（有界合成驗證，不主動送出真實請求），保持 capacity lease、total attempts、學習/會議語意。
+  5. Godot：既有 AI 頁分離「思考強度」，三組可編輯、恢復預設、自動固定選擇、模型能力證據、監控 status/失敗原因，非秘密偏好持久化，MCP human-only。
+  6. 完整隔離 wire/zero-wait/invalid action/timeout/tick 等測試、三尺寸雙語、Rust/fmt/clippy、Godot smoke、MCP 及獨立驗證；不推送、打包、實機推論除非另核准。

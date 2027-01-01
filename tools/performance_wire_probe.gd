@@ -8,6 +8,9 @@ func fixture(endpoint:String, tag:String, preset:int, count:int)->Object:
 	var w=ClassDB.instantiate("GenesisWorld")
 	check(w.set_player_mode(2) and w.begin_civilization_demo(),"civilization fixture")
 	check(w.set_ai_performance_preset(preset).is_empty(),"preset setter")
+	var thinking:Dictionary=JSON.parse_string(w.ai_thinking_settings_json())
+	thinking.mode="fast"
+	check(w.set_ai_thinking_settings_json(JSON.stringify(load("res://ai_thinking_preferences.gd").wire(thinking))).is_empty(),"independent fixed Fast thinking policy")
 	check(w.set_ai_profile_with_options("fixture",endpoint,tag,false,false,true).is_empty(),"profile fixture")
 	check(int(status(w).profiles[0].backend_capacity)==1 and status(w).profiles[0].capacity_status=="unverified","unknown provider must default to one slot")
 	check(w.begin_ai_capacity_probe("fixture").is_empty(),"explicit fixture slot probe")

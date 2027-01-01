@@ -143,3 +143,7 @@ python3 tools/run_client.py --fetch-engine --smoke
 ### P07-T51 模型連線管理
 - Rust 335 passed／0 failed／7 既有 ignored；fmt、Clippy -D warnings、native bridge build。精確歷史 alias flight/receipt、其他 alias 共用槽不變、孤兒 pending 拒絕、revision、未結算撤權、受影響會議/學習與遲到回覆不復活。
 - 完整 Godot smoke exit 0／122 成功標記／0 SCRIPT ERROR；真實四程序隔離 fixture 零 GET/POST，精確選取、取消、.env 防誤刪與無效、記憶/原生過時、寫入失敗、僅記憶 alias、重建 race、重啟；繁中/英文、720/1120/1920 × 12/22/32、寬窄配置檢查；Python 5/5；MCP E2E 323；獨立複審 GO。未呼叫真實模型或必要遠端 CI。
+
+### P07-T52-R01 — 行動可用性與思考強度
+- 全 workspace 367/0/7 既有 ignored、fmt／嚴格 Clippy；Python 5/5；MCP E2E 344（新增設定為 human-only）。原生遮罩、只 Wait 零 POST、精確目標、不可用提案拒絕、票據期限與強度、輸出用量超限、固定 lease、學習 v5/live replay、正確認知能力及隱私均有回歸；雙語 3 種寬度 × 3 字級設定頁、獨立兩程序原生強度持久與恰一合成 POST 通過。
+- Godot 4.4.1 標準 smoke 第二次至居民 activity 之前 119 OK 標記，當次 exit 1（舊 fixture 的 Rest 時機不符合實際派發遮罩）；修正 fixture 的合法資源與派發/執行時機，不改產品或降低原驗收。獨立 review GO；實際 resident activity 3 次合成 POST、GENESIS_RESIDENT_AI_ACTIVITY_RUNTIME_OK；尾端 GENESIS_PLAYABLE_NATIVE_OK、GENESIS_TUTORIAL_ISOLATION_OK、GENESIS_WELCOME_FIT_OK、GENESIS_OVERVIEW_RESET_OK 均成功、無 SCRIPT ERROR。完整測試範圍分段通過，無單次完整 exit 0 宣稱。證據位於 target/t52-root-validation。Native SHA-256 303469e582f8b47df1278367892a066be644e0376da333d95a3f5bc318ae4290。未呼叫真實模型；Windows/Linux CI 尚未觸發。

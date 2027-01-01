@@ -5,7 +5,7 @@ var failures: Array[String] = []
 var transcript
 const VALID_MODEL := "fixture-transcript-valid"
 const INVALID_MODEL := "fixture-transcript-invalid"
-const VALID_RESPONSE := '{"action":"wait"}'
+const VALID_RESPONSE := '{"action":"civilization","choice":"pact"}'
 const INVALID_RESPONSE := '{"action":"fixture_invalid"}'
 const WITHHELD := "[withheld: not a valid public game proposal]"
 const MARKER := "fixture-reasoning-must-not-leak"
@@ -110,7 +110,7 @@ func _exercise(entry: Control) -> void:
 		check(false, "graphical test has no native subwindow support")
 		return
 	app._set_mode(app.Mode.GOD)
-	check(app.world.begin_valley_demo(), "cannot create synthetic valley")
+	check(app.world.begin_civilization_demo(), "cannot create synthetic civilization with real resident social actions")
 	app._after_world_change()
 	await settle()
 	var url := "http://127.0.0.1:%s/v1/chat/completions" % args[0]
@@ -159,10 +159,11 @@ func _exercise(entry: Control) -> void:
 		check(false, "native transcript failed to retain actual successful response and withheld rejected record")
 		return
 	check(requests() == 2, "native model scheduler did not issue exactly two finite attempts")
+	check(app.ui_snapshot.civilization.history.any(func(row): return row.model and row.action=="pact" and int(row.actor)==1), "valid response never produced exact native pact")
 	check(found_valid.get("actor_kind") == "tribe" and int(found_valid.get("actor_id", -1)) == 1, "tribe transcript owner differs from actual assignment")
 	check(found_invalid.get("actor_kind") == "resident" and int(found_invalid.get("actor_id", -1)) == resident_id, "resident transcript owner differs from actual assignment")
 	check(str(found_valid.get("profile")) == "transcript-tribe" and str(found_invalid.get("profile")) == "transcript-resident", "transcript mixed provider aliases")
-	check(found_valid.get("status") == "accepted" and found_invalid.get("status") == "rejected", "valid and invalid model outcomes are not distinguishable")
+	check(found_valid.get("status") == "applied" and found_invalid.get("status") == "rejected", "valid and invalid model outcomes are not distinguishable: %s/%s" % [found_valid.get("status"),found_invalid.get("status")])
 	for row: Dictionary in [found_valid, found_invalid]:
 		check(not str(row.get("id", "")).is_empty() and not str(row.get("system", "")).is_empty() and not str(row.get("observation", "")).is_empty(), "native requested model lacks actual prompt or observation")
 		check(int(row.get("latency_ms", -1)) >= 0 and int(row.get("prompt_tokens", -1)) == 12 and int(row.get("completion_tokens", -1)) == 3, "actual native latency or token usage missing")
@@ -184,7 +185,7 @@ func _exercise(entry: Control) -> void:
 	check(transcript._rows.size() == actual_rows.size() and transcript._list.item_count >= 2, "list omitted retained native records")
 	check(select_filter(transcript._scope_filter, "tribe"), "scope filter has no stable tribe entry")
 	await settle()
-	check(transcript._list.item_count == 1, "tribe scope filter did not isolate the actual tribe attempt")
+	check(transcript._list.item_count == 1, "tribe scope filter did not isolate the actual tribe attempt: %s" % str(transcript._filtered.map(func(row):return [row.get("actor_kind"),row.get("actor_id"),row.get("status"),row.get("model")])))
 	transcript._list.select(0)
 	transcript._list.item_selected.emit(0)
 	await settle()

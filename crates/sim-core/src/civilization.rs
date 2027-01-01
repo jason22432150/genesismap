@@ -401,83 +401,47 @@ impl Civilization {
     pub(crate) fn paired(&self, a: u64, b: u64) -> bool {
         self.people.get(&a).is_some_and(|p| p.partner == Some(b))
     }
-    fn social(
-        &mut self,
-        residents: &mut [Resident],
-        tick: u64,
-        id: u64,
-        choice: SocialChoice,
-        model: bool,
-    ) -> bool {
-        let Some(i) = residents.iter().position(|r| r.id == id && r.health > 0) else {
-            return false;
-        };
-        let Some(person) = self.people.get(&id) else {
-            return false;
-        };
-        let last = if model {
-            person.last_model_decision
-        } else {
-            person.last_decision
-        };
-        if last != 0 && tick.saturating_sub(last) < SOCIAL_PERIOD {
-            return false;
-        }
-        if matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
-            let resident = &mut residents[i];
-            let Some(tribe) = resident.tribe_id else {
-                return false;
+    fn social_actor_ready(&self, resident: &Resident, tick: u64, model: bool) -> bool {
+        self.people.get(&resident.id).is_some_and(|person| {
+            let last = if model {
+                person.last_model_decision
+            } else {
+                person.last_decision
             };
-            if choice == SocialChoice::Guard {
-                if resident.combat_duty == CombatDuty::Guard
-                    || !resident.is_adult()
-                    || resident.health < 45
-                    || resident.energy < 20
-                    || self
+            resident.health > 0 && (last == 0 || tick.saturating_sub(last) >= SOCIAL_PERIOD)
+        })
+    }
+    fn social_guard_available(&self, resident: &Resident, choice: SocialChoice) -> bool {
+        let Some(tribe) = resident.tribe_id else {
+            return false;
+        };
+        match choice {
+            SocialChoice::Guard => {
+                resident.combat_duty != CombatDuty::Guard
+                    && resident.is_adult()
+                    && resident.health >= 45
+                    && resident.energy >= 20
+                    && !self
                         .cultures
                         .get(&tribe)
                         .is_some_and(|c| c.stance == BattleStance::Withdrawing)
-                {
-                    return false;
-                }
-                resident.combat_duty = CombatDuty::Guard;
-            } else {
-                if resident.combat_duty != CombatDuty::Guard {
-                    return false;
-                }
-                resident.combat_duty = CombatDuty::Civilian;
-                if matches!(
-                    resident.activity,
-                    Activity::Fighting | Activity::Withdrawing
-                ) {
-                    resident.activity = Activity::Idle;
-                    resident.nav = Default::default();
-                }
             }
-            let p = self.people.get_mut(&id).unwrap();
-            p.last_decision = tick;
-            if model {
-                p.last_model_decision = tick;
-            }
-            self.record(Story {
-                tick,
-                actor: id,
-                target: 0,
-                scope: Scope::Resident,
-                action: if choice == SocialChoice::Guard {
-                    StoryAction::Guard
-                } else {
-                    StoryAction::Flee
-                },
-                model,
-                amount: 1,
-            });
-            return true;
+            SocialChoice::Flee => resident.combat_duty == CombatDuty::Guard,
+            _ => false,
         }
-        let r = &residents[i];
-        let choice_target = residents
-            .iter()
-            .enumerate()
+    }
+    fn social_target<'a, K>(
+        &self,
+        r: &Resident,
+        residents: impl Iterator<Item = (K, &'a Resident)>,
+        choice: SocialChoice,
+    ) -> Option<K> {
+        if choice == SocialChoice::Care && r.food == 0 {
+            return None;
+        }
+        let id = r.id;
+        let person = self.people.get(&id)?;
+        let selected = residents
             .filter(|(_, x)| {
                 x.id != id
                     && x.health > 0
@@ -520,9 +484,76 @@ impl Civilization {
                     std::cmp::Reverse(x.id),
                 )
             })
-            .map(|(j, _)| j);
+            .filter(|(_, target)| {
+                self.bonds.len() < BONDS
+                    || self
+                        .bonds
+                        .binary_search_by_key(&key(id, target.id), |v| (v.a, v.b))
+                        .is_ok()
+            });
+        selected.map(|(j, _)| j)
+    }
+    fn social(
+        &mut self,
+        residents: &mut [Resident],
+        tick: u64,
+        id: u64,
+        choice: SocialChoice,
+        model: bool,
+        expected_target: Option<u64>,
+    ) -> bool {
+        let Some(i) = residents.iter().position(|r| r.id == id && r.health > 0) else {
+            return false;
+        };
+        if !self.social_actor_ready(&residents[i], tick, model) {
+            return false;
+        }
+        if matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
+            if expected_target.is_some() {
+                return false;
+            }
+            let resident = &mut residents[i];
+            if !self.social_guard_available(resident, choice) {
+                return false;
+            }
+            if choice == SocialChoice::Guard {
+                resident.combat_duty = CombatDuty::Guard;
+            } else {
+                resident.combat_duty = CombatDuty::Civilian;
+                if matches!(
+                    resident.activity,
+                    Activity::Fighting | Activity::Withdrawing
+                ) {
+                    resident.activity = Activity::Idle;
+                    resident.nav = Default::default();
+                }
+            }
+            let p = self.people.get_mut(&id).unwrap();
+            p.last_decision = tick;
+            if model {
+                p.last_model_decision = tick;
+            }
+            self.record(Story {
+                tick,
+                actor: id,
+                target: 0,
+                scope: Scope::Resident,
+                action: if choice == SocialChoice::Guard {
+                    StoryAction::Guard
+                } else {
+                    StoryAction::Flee
+                },
+                model,
+                amount: 1,
+            });
+            return true;
+        }
+        let choice_target = self.social_target(&residents[i], residents.iter().enumerate(), choice);
         let Some(j) = choice_target else { return false };
         let target = residents[j].id;
+        if expected_target.is_some_and(|expected| expected != target) {
+            return false;
+        }
         let (action, delta, amount) = match choice {
             SocialChoice::Befriend => (StoryAction::Befriend, 12, 12),
             SocialChoice::Court => (StoryAction::Court, 16, 16),
@@ -705,6 +736,17 @@ impl Civilization {
 
 // Canonical, deterministic living peers shared by normal civic action
 // selection and the dispatch-time host target preview.
+fn civic_guard_change(r: &Resident, withdraw: bool, current: usize, max_guards: usize) -> bool {
+    if withdraw {
+        r.combat_duty == CombatDuty::Guard
+    } else {
+        r.combat_duty != CombatDuty::Guard
+            && r.is_adult()
+            && r.health >= 60
+            && r.energy >= 20
+            && current < max_guards
+    }
+}
 fn civic_peers(tribes: &[Tribe], residents: &[Resident], id: u64) -> Vec<u64> {
     let Some(source) = tribes.iter().find(|t| t.id == id) else {
         return Vec::new();
@@ -1060,7 +1102,79 @@ impl Simulation {
         s.combat_enabled = true;
         Self::restore(s.snapshot())
     }
+    pub(crate) fn social_action_available(&self, id: u64, choice: SocialChoice, tick: u64) -> bool {
+        if !matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
+            return self.social_target_at(id, choice, tick).is_some();
+        }
+        if !self.combat_enabled && matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
+            return false;
+        }
+        let Some(c) = &self.civilization else {
+            return false;
+        };
+        let mut query = self.world.query::<&Resident>();
+        let Some((_, actor)) = query.iter().find(|(_, r)| r.id == id) else {
+            return false;
+        };
+        if !c.social_actor_ready(actor, tick, true) {
+            return false;
+        }
+        c.social_guard_available(actor, choice)
+    }
+
+    fn social_target_at(&self, id: u64, choice: SocialChoice, tick: u64) -> Option<u64> {
+        if matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
+            return None;
+        }
+        let c = self.civilization.as_ref()?;
+        let mut query = self.world.query::<&Resident>();
+        let (_, actor) = query.iter().find(|(_, r)| r.id == id)?;
+        if !c.social_actor_ready(actor, tick, true) {
+            return None;
+        }
+        c.social_target(
+            actor,
+            self.world
+                .query::<&Resident>()
+                .iter()
+                .map(|(_, r)| (r.id, r)),
+            choice,
+        )
+    }
+
+    /// Host-selected exact directed social target, not a model-supplied ID.
+    /// The snapshot may change while a response is pending; never retarget it.
+    pub fn social_expected_target(&self, id: u64, choice: SocialChoice) -> Option<u64> {
+        self.social_target_at(id, choice, self.tick)
+    }
+
+    /// Session-only synchronous settlement; successful social actions retain
+    /// their actual native Story receipt. Native social actions emit no separate
+    /// EventKind, so Some(empty) means a real Story was applied, not a fake event.
+    pub fn settle_social_target(
+        &mut self,
+        id: u64,
+        choice: SocialChoice,
+        expected: u64,
+    ) -> Option<Vec<Event>> {
+        if expected == 0 || self.social_expected_target(id, choice) != Some(expected) {
+            return None;
+        }
+        self.social_decision_scoped(id, choice, true, Some(expected))
+            .then(Vec::new)
+    }
+
     pub(crate) fn social_decision(&mut self, id: u64, choice: SocialChoice, model: bool) -> bool {
+        self.social_decision_scoped(id, choice, model, None)
+    }
+
+    fn social_decision_scoped(
+        &mut self,
+        id: u64,
+        choice: SocialChoice,
+        model: bool,
+        expected_target: Option<u64>,
+    ) -> bool {
         if !self.combat_enabled && matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
             return false;
         }
@@ -1071,11 +1185,15 @@ impl Simulation {
             .world
             .query::<&Resident>()
             .iter()
+            // Exact-target settlement already selected against the entire live
+            // world synchronously, with exclusive &mut access. Only these two
+            // resident records can be affected by the native social action.
+            .filter(|(_, r)| expected_target.is_none_or(|target| r.id == id || r.id == target))
             .map(|(h, r)| (h, r.clone()))
             .collect();
         r.sort_unstable_by_key(|(_, r)| r.id);
         let mut people: Vec<_> = r.iter().map(|(_, r)| r.clone()).collect();
-        if !c.social(&mut people, self.tick, id, choice, model) {
+        if !c.social(&mut people, self.tick, id, choice, model, expected_target) {
             return false;
         }
         for ((h, _), person) in r.into_iter().zip(people) {
@@ -1083,20 +1201,98 @@ impl Simulation {
         }
         true
     }
+    fn civic_actor_ready(
+        &self,
+        id: u64,
+        choice: CivilizationChoice,
+        model: bool,
+        tick: u64,
+        residents: &[Resident],
+    ) -> bool {
+        if !self.combat_enabled
+            && matches!(
+                choice,
+                CivilizationChoice::DeclareWar
+                    | CivilizationChoice::Defend
+                    | CivilizationChoice::Withdraw
+                    | CivilizationChoice::FoodDispute
+            )
+        {
+            return false;
+        }
+        let Some(culture) = self.civilization.as_ref().and_then(|c| c.cultures.get(&id)) else {
+            return false;
+        };
+        let last = if model {
+            culture.last_model_decision
+        } else {
+            culture.last_decision
+        };
+        living(residents, id) && (last == 0 || tick.saturating_sub(last) >= CIVIC_PERIOD)
+    }
+
+    pub(crate) fn civic_action_available(
+        &self,
+        id: u64,
+        choice: CivilizationChoice,
+        tick: u64,
+    ) -> bool {
+        if directed_civic(choice) {
+            return self.civic_expected_target(id, choice).is_some();
+        }
+        if choice == CivilizationChoice::FoodDispute {
+            return false;
+        }
+        let residents = self.residents();
+        if !self.civic_actor_ready(id, choice, true, tick, &residents) {
+            return false;
+        }
+        let culture = &self
+            .civilization
+            .as_ref()
+            .expect("validated civilization")
+            .cultures[&id];
+        match choice {
+            CivilizationChoice::Faith => true,
+            CivilizationChoice::FoundNation => economy::model_economy_available(
+                &self.map,
+                &self.tribes,
+                &residents,
+                TribeAction::FoundNation { tribe_id: id },
+            ),
+            CivilizationChoice::Defend | CivilizationChoice::Withdraw => {
+                let withdraw = choice == CivilizationChoice::Withdraw;
+                let desired = if withdraw {
+                    BattleStance::Withdrawing
+                } else {
+                    BattleStance::Defending
+                };
+                let roster = residents
+                    .iter()
+                    .filter(|r| r.tribe_id == Some(id) && r.health > 0);
+                let current = roster
+                    .clone()
+                    .filter(|r| r.combat_duty == CombatDuty::Guard)
+                    .count();
+                let max_guards = (roster.clone().count() / 3).clamp(1, 4);
+                culture.stance != desired
+                    || roster
+                        .into_iter()
+                        .any(|r| civic_guard_change(r, withdraw, current, max_guards))
+            }
+            _ => false,
+        }
+    }
+
     /// Preview the same deterministic, fully eligible current target the
     /// ordinary model-directed policy would select. Host stores this value at
     /// dispatch; the model itself supplies neither IDs nor trade parameters.
     pub fn civic_expected_target(&self, id: u64, choice: CivilizationChoice) -> Option<u64> {
-        if !directed_civic(choice)
-            || (choice == CivilizationChoice::DeclareWar && !self.combat_enabled)
-        {
+        if !directed_civic(choice) {
             return None;
         }
-        let c = self.civilization.as_ref()?;
-        let culture = c.cultures.get(&id)?;
-        let last = culture.last_model_decision;
         let residents = self.residents();
-        if !living(&residents, id) || (last != 0 && self.tick.saturating_sub(last) < CIVIC_PERIOD) {
+        if !self.civic_actor_ready(id, choice, true, self.tick, &residents) {
             return None;
         }
         let source = self.tribes.iter().find(|t| t.id == id)?;
@@ -1172,16 +1368,8 @@ impl Simulation {
         expected_target: Option<u64>,
         events: &mut Vec<EventKind>,
     ) -> bool {
-        if self.civilization.is_none()
-            || !self.combat_enabled
-                && matches!(
-                    choice,
-                    CivilizationChoice::DeclareWar
-                        | CivilizationChoice::Defend
-                        | CivilizationChoice::Withdraw
-                        | CivilizationChoice::FoodDispute
-                )
-        {
+        let residents = self.residents();
+        if !self.civic_actor_ready(id, choice, model, self.tick, &residents) {
             return false;
         }
         let quote = if choice == CivilizationChoice::FoodDispute {
@@ -1195,21 +1383,8 @@ impl Simulation {
         } else {
             None
         };
-        let residents = self.residents();
-        let Some(c) = self.civilization.as_mut() else {
-            return false;
-        };
-        let Some(culture) = c.cultures.get(&id) else {
-            return false;
-        };
-        let last = if model {
-            culture.last_model_decision
-        } else {
-            culture.last_decision
-        };
-        if !living(&residents, id) || (last != 0 && self.tick.saturating_sub(last) < CIVIC_PERIOD) {
-            return false;
-        }
+        let c = self.civilization.as_mut().expect("validated civilization");
+        let culture = &c.cultures[&id];
         let mut others = civic_peers(&self.tribes, &residents, id);
         if let Some(target) = expected_target {
             others.retain(|other| *other == target);
@@ -1262,15 +1437,7 @@ impl Simulation {
                 let max_guards = (roster.len() / 3).clamp(1, 4);
                 let mut count = 0;
                 for r in roster {
-                    let change = if withdraw {
-                        r.combat_duty == CombatDuty::Guard
-                    } else {
-                        r.combat_duty != CombatDuty::Guard
-                            && r.is_adult()
-                            && r.health >= 60
-                            && r.energy >= 20
-                            && current + count < max_guards
-                    };
+                    let change = civic_guard_change(r, withdraw, current + count, max_guards);
                     if change {
                         if let Some((_, p)) = self
                             .world

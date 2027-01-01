@@ -376,3 +376,29 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 5. 本機 .env 未載入或格式錯誤不允許默默變更已記憶授權；保護匹配 ID 與人工確認的記憶。MCP 無刪除／重寫權限，不新增網路、外部工具或憑證操作。
 
 **架構／驗收**：Godot AI panel 原清單、LocalAIPreset 記憶保存、main 刷新；Rust GenesisWorld/AiRuntime scoped preflight + remove，Scheduler scoped ticket/receipt cancellation，native queue exact serial，dialogue/meeting/learning 的 actor 細粒度撤權及保留物理 leases。保持 Rust 1.94.0 / Godot 4.4.1，現有檔案，不新依賴、不改存檔 schema。測試：無指派、已指派、在途完成後拒絕舊票據、待結算精確 serial、其他 alias 同服務仍正常、移除→重建不復活、記憶寫失敗／取消不改動、.env 鎖定、重啟只有保留下來的來源、雙語三尺寸字級、MCP human-only、完整本機 regression + Windows/Linux CI（推送需依使用者授權）。先隔離 fixture 零真實推論，確認設計後再開發。
+
+### P07-T52（2027-01-01 使用者核准實作）— 可執行行動過濾與可調式思考強度
+
+實機觀察：qwen3-8b-q6_k Tick 2 在 30,000 ms timeout，無回覆；無法判定後端冷啟動或排隊，不能稱模型離線。Tick 302 trade 2,731 ms／28 Tick stale；Tick 352、388 trade 1,234／1,352 ms unauthorized，T388 實際 directed_targets 只有 betray、無 trade；T427 resident care 1,020 ms 被原生拒絕，觀察自身食物 0，而 care 需要有食物。T340 trade、T365 set_policy/craft、T378 care 已執行。近期實際 prompt 仍用 trade/care 範例及廣泛選項，模型回傳合法 JSON 卻常選不可用策略；不是 IP、金鑰或不限額度問題。
+
+方案比較：全面深度推理容易加重延遲與 token、仍可能選錯行動；單獨擴大逾時／放寬原生驗證會採用失效世界資料；推薦 A) 先把每次真實可用行動供模型和 schema 選擇、B) 再分級調整推論強度；保留二次原生核對與現有物理槽位、預算、取消/學習/外交會議機制。
+
+#### 三組可編輯初始預設（與 AI 效能排程設定分開）
+| 強度 | 適用事件 | 總輸出上限 | temperature | 每次壁鐘上限 | 觀察歷史 |
+| --- | --- | --- | --- | --- | --- |
+| 快速 Fast | 居民及急迫短期 | 128 tokens | 0.0 | 12 秒 | 2 筆 |
+| 平衡 Balanced | 一般部落政策/建造/生產 | 256 tokens | 0.0 | 20 秒 | 4 筆 |
+| 深度 Deep | 外交會議、已允許的長程策略、重大危機 | 512 tokens | 0.1 | 45 秒（長程才適用） | 8 筆 |
+
+預設選擇「自動」：按事件與角色決定上述強度，可選固定單一強度或在模型／代理層覆寫；每組可獨立修改總輸出 64–512、溫度 0–0.7、單次逾時 5–45 秒、歷史 0–8、思考開關，另提供每組恢復預設；範圍有限且存本機非秘密偏好。深度思考只在使用者首次確認 exact endpoint/model/能力後才允許，未知模型明示「未確認，使用一般推論」；Fast/Balanced 預設 thinking off，Deep 預設對已確認相容模型才 on。標準 OpenAI 相容服務不臆測支援 reasoning 欄位；llama.cpp 按實際版本及 template 支援的 chat_template_kwargs.enable_thinking 啟用。若額外 reasoning budget 可驗證，Deep 預設 256 且保留至少 128 給最終格式，否則僅 total max_tokens；不能假稱精確控制模型內部推理，reasoning_content 不保存、不顯示或轉發。不得移除嚴格 JSON、ID、權限、大小或原生執行檢查。
+
+#### 運作時序
+1. 原生唯讀 eligibility 產出同一派發快照的可用行動與理由；與實際操作共用既有規則（不可重新寫一套不一致條件）。先抽取交易/外交 directed_targets、居民社交/照顧、建造/加工等現有合法性、雙谷原生 forecast 與會議專屬 intent。用 typed action/choice pairs，依 scope 組建限制清單；llama.cpp 精確縮小 schema 枚舉，標準端點提示與 native schema 同樣核驗。只有 wait 等合法動作時由原生直接處理，不為等待浪費額外 LLM 請求；沒有任何模型指派/離線世界仍保留全部玩法。不得因模型回傳非法選擇隨便替換行動。
+2. 自動強度只由真實事件重要性決定；短期具體交易、照顧等不因選深度而放寬 100 Tick 或 target 身份；長程策略、會議仍須有界有效期限且依當前世界二次核對。按 cap、快照與時間進既有非同步 queue；不暫停世界、不突破 per-backend/global 1/2/4 併發、1–2 次現有重試、學習額度等規則。
+3. 回覆時明確區分 timeout（未收到）、stale（觀察或具體目標失效）、當初無可用行動、原生結算資源/條件不成立。監控台顯示實際 strength、已送的 token cap/timeout、公開 proposal、機器可核實的拒絕說明；只顯示公開遊戲意圖，不能把內部 reasoning 或失敗報告假稱成功。首次冷啟動可由使用者明確按一次「測試推論／預熱」作有限樣本；不自動 POST，不改遊戲，不自動連真實付費服務；實際模型支援與品質必須另測且經使用者授權。
+
+#### 驗收
+先 fixture RED→GREEN；exact action masks + schema 對照 native legality、food=0 無 care、無 trade、可用 trade、過期不改選別人、無可用行動零 LLM、長短有效期不混用；Fast/Balanced/Deep 各參數與 fallback 相容、provider 不支援/輸出含 reasoning/截斷、強度變更不重用舊 ticket、低配/平衡/高效能併發同樣上限；UI 三尺寸雙語/字級、自訂/恢復及重啟、MCP 維持 human-only、獨立審查/整套本機 regression，推送/跨平台 CI/真實模型推論依使用者授權。來源：llama.cpp 官方 server README 與 server-common.cpp（enable_thinking/response_format/reasoning_content），不能由現有模型名稱推斷實機支援。
+
+- 使用者 13:50 提供 qwen35 外部介面實際畫面：短輸入 11 tokens/0.2s、回覆顯示 1,330 tokens/52s/25.19 tk/s；Reasoning 可見但未展開。該單次樣本顯示深度模式大幅增加延遲，不能推論所有請求或 API 版本能力。以 25.19 tk/s 估算 128/256/512 tokens 約 5.1/10.2/20.3 秒生成（尚不含 prompt/排隊），維持已核准有限 preset，不提高居民的短觀察有效期，不自行呼叫真實服務。
+- 13:53 使用者補充截圖：外部介面 Off/Low 512/Medium 2,048/High 8,192/Max unlimited 推理模式；選 Low 後同一 qwen35 簡短招呼顯示 535 tokens／20 秒／25.51 tk/s（不是 GenesisMap 實測或 API 能力證明）。推理額度與總生成額度分開；若 API 能獨立限制推理，Deep 預設推理 256、總生成上限 512，至少保留 128 給結構化 final。可調推理額度以不超過總上限減保留額為準；不允許遊戲部署成無限推理或未確認自動請求。以觀察速度估算聊天 Medium 約 80s、High 約 321s，均不適合普通即時遊戲決策。

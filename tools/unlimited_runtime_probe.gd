@@ -13,19 +13,16 @@ func _run() -> void:
 	root.add_child(scene)
 	var world: Object = scene.get("world")
 	var endpoint := "http://127.0.0.1:%s/v1/chat/completions" % args[0]
-	if not world.set_player_mode(2) or not world.begin_world_sized(42, 12, 12):
-		_fail("could not create isolated world")
+	if not world.set_player_mode(2) or not world.begin_civilization_demo():
+		_fail("could not create isolated civilization world with genuine social actions")
 		return
-	var founded := false
-	for x in range(12):
-		for y in range(12):
-			if world.terrain_code(x, y) != 3 and world.queue_tribe(0, 6, x, y):
-				founded = true
-				break
-		if founded:
-			break
-	if not founded or world.advance_ticks(1) != 1:
-		_fail("fixture camp unavailable")
+	var thinking: Dictionary = JSON.parse_string(world.ai_thinking_settings_json())
+	thinking.mode = "fast"
+	for preset: Dictionary in thinking.presets.values():
+		for field: String in ["max_tokens", "timeout_ms", "temperature_milli", "history_limit", "reasoning_budget_tokens"]:
+			preset[field] = int(preset[field])
+	if not world.set_ai_thinking_settings_json(JSON.stringify(thinking)).is_empty():
+		_fail("could not select explicit Fast budget")
 		return
 	if not world.set_ai_profile_with_budget_mode("unbounded", endpoint, "llama-unlimited", false, false, true, true).is_empty() \
 			or not world.set_ai_profile_with_options("bounded", endpoint, "llama-finite", false, false, true).is_empty():

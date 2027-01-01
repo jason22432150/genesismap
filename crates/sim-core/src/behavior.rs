@@ -226,6 +226,19 @@ pub(crate) fn can_request_rest(resident: &Resident, tick: u64) -> bool {
             .is_multiple_of(ACTION_INTERVAL)
 }
 
+fn can_override_rest(resident: &Resident, choice: &Choice) -> bool {
+    !(matches!(choice, Choice::Eat)
+        || resident.food == 0 && resident.hunger >= 70 && resident.energy > 18)
+}
+pub(crate) fn model_rest_available(resident: &Resident, tick: u64) -> bool {
+    if !can_request_rest(resident, tick) {
+        return false;
+    }
+    // Native life_step ages each resident before behavior. Only this one
+    // resident is copied, never the world or its map.
+    let mut next = resident.clone();
+    next.age_tick().is_none() && can_override_rest(&next, &utility(&next))
+}
 pub(crate) fn run(
     map: &mut Map,
     residents: &mut [Resident],
@@ -243,14 +256,12 @@ pub(crate) fn run(
             continue;
         }
         let choice = utility(resident);
-        let choice = if rest_requests.contains_key(&resident.id)
-            && !matches!(choice, Choice::Eat)
-            && !(resident.food == 0 && resident.hunger >= 70 && resident.energy > 18)
-        {
-            Choice::Rest
-        } else {
-            choice
-        };
+        let choice =
+            if rest_requests.contains_key(&resident.id) && can_override_rest(resident, &choice) {
+                Choice::Rest
+            } else {
+                choice
+            };
         match choice {
             Choice::Eat => {
                 resident.food -= 1;

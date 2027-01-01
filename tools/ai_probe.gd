@@ -32,6 +32,29 @@ func _run() -> void:
 	if not world.configure_ai_agent(0, 1, "probe-1", 3600, 1).is_empty() or not world.trigger_ai_agent(0, 1).is_empty():
 		_fail("could not schedule bounded test request")
 		return
+	# With no native action besides wait, the host must skip inference entirely.
+	if world.advance_ticks(1) != 1:
+		_fail("wait-only native fallback did not advance")
+		return
+	var empty_status: Dictionary = JSON.parse_string(world.ai_status_json())
+	var skipped := false
+	for report in empty_status.reports:
+		skipped = skipped or report.get("reason") == "no_available_actions"
+	var empty_live: Dictionary = JSON.parse_string(world.view_json())
+	if not skipped or int(empty_status.profiles[0].requests) != 0 or empty_live.tribes[0].economy.settlement:
+		_fail("food-free camp incorrectly dispatched or built settlement")
+		return
+	# Prepare a genuine legal Settlement choice. The synthetic server deliberately
+	# returns Warehouse instead, which is unavailable until a Settlement exists.
+	if not world.begin_tribal_demo():
+		_fail("funded fixture preparation unavailable")
+		return
+	if not world.queue_tribe_harvest(1, 5, 7, 1, 12) or not world.queue_tribe_harvest(1, 7, 7, 2, 12) or world.advance_ticks(1) != 1:
+		_fail("could not fund legal settlement action")
+		return
+	if not world.configure_ai_agent(0, 1, "probe-1", 3600, 1).is_empty() or not world.trigger_ai_agent(0, 1).is_empty():
+		_fail("could not schedule available native action")
+		return
 	if not world.set_player_mode(0):
 		_fail("could not select observer")
 		return
@@ -49,15 +72,15 @@ func _run() -> void:
 			return
 		var rejected := false
 		for report in status.reports:
-			if report.outcome == "rejected":
+			if report.outcome == "fallback" and report.get("reason") == "action_unavailable":
 				rejected = true
 		if rejected and int(status.profiles[0].usage_reported) == 1:
 			if int(status.profiles[0].requests) != 1 or int(status.profiles[0].total_tokens) != 15 or int(status.profiles[0].transport_errors) != 0:
 				_fail("mock provider token/attempt accounting")
 				return
 			var live: Dictionary = JSON.parse_string(world.view_json())
-			if live.tribes[0].economy.settlement:
-				_fail("model built a settlement without resources")
+			if live.tribes[0].economy.warehouse:
+				_fail("model built an unavailable warehouse")
 				return
 			print("GENESIS_AI_TRANSPORT_OK")
 			quit(0)

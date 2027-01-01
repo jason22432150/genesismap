@@ -818,6 +818,72 @@ impl Simulation {
         self.combat_enabled
     }
 
+    fn granary_available_at(&self, tribe_id: u64, tick: u64) -> bool {
+        let round = tick.div_ceil(COUNCIL_PERIOD);
+        let donor = (round.saturating_sub(1) % 2) + 1;
+        self.valley.is_some()
+            && tribe_id == donor
+            && self
+                .world
+                .query::<&Resident>()
+                .iter()
+                .any(|(_, r)| r.tribe_id == Some(tribe_id) && r.health > 0)
+    }
+    fn crisis_available_at(&self, tribe_id: u64, round: u64, tick: u64) -> bool {
+        tick.div_ceil(COUNCIL_PERIOD) == round
+            && round != 0
+            && self
+                .valley
+                .as_ref()
+                .is_some_and(|v| v.crisis_mandate.is_none())
+            && self
+                .valley_crisis_at(round)
+                .is_some_and(|q| q.actor == tribe_id && q.eligible)
+    }
+
+    /// Read-only model admission preview. Immediate directed choices use
+    /// the captured current candidate; queued actions use the next native
+    /// tick (the command loop runs after advancing the tick).
+    /// This is not a promise that a later response remains executable.
+    pub fn model_action_is_available(&self, action: &ModelAction) -> bool {
+        let Some(next) = self.tick.checked_add(1) else {
+            return false;
+        };
+        match *action {
+            ModelAction::Social {
+                resident_id,
+                choice,
+            } => {
+                if matches!(choice, SocialChoice::Guard | SocialChoice::Flee) {
+                    self.social_action_available(resident_id, choice, next)
+                } else {
+                    self.social_expected_target(resident_id, choice).is_some()
+                }
+            }
+            ModelAction::Civilization { tribe_id, choice } => {
+                self.civic_action_available(tribe_id, choice, next)
+            }
+            ModelAction::FoodDispute {
+                tribe_id,
+                expected_target,
+            } => self
+                .food_dispute_quote(tribe_id)
+                .is_some_and(|q| q.eligible && q.target == Some(expected_target)),
+            ModelAction::Granary { tribe_id, .. } => self.granary_available_at(tribe_id, next),
+            ModelAction::Crisis {
+                tribe_id, round, ..
+            } => self.crisis_available_at(tribe_id, round, next),
+            ModelAction::Rest { resident_id } => self
+                .world
+                .query::<&Resident>()
+                .iter()
+                .any(|(_, r)| r.id == resident_id && behavior::model_rest_available(r, next)),
+            _ => action.tribe_action().is_some_and(|a| {
+                economy::model_economy_available(&self.map, &self.tribes, &self.residents(), a)
+            }),
+        }
+    }
+
     pub fn step(&mut self) -> Vec<Event> {
         self.step_with_ai_control([false; 2], &[])
     }
@@ -937,13 +1003,7 @@ impl Simulation {
                         EventKind::ModelResolved { serial, applied }
                     } else if let ModelAction::Granary { tribe_id, choice } = action {
                         let round = self.tick.div_ceil(COUNCIL_PERIOD);
-                        let donor = (round.saturating_sub(1) % 2) + 1;
-                        let alive = tribe_id == donor
-                            && self
-                                .world
-                                .query::<&Resident>()
-                                .iter()
-                                .any(|(_, r)| r.tribe_id == Some(tribe_id) && r.health > 0);
+                        let alive = self.granary_available_at(tribe_id, self.tick);
                         let applied = if let Some(v) = self.valley.as_mut().filter(|_| alive) {
                             v.mandates[(tribe_id - 1) as usize] = Some(Mandate { round, choice });
                             true
@@ -957,11 +1017,7 @@ impl Simulation {
                         choice,
                     } = action
                     {
-                        let current_round = self.tick.div_ceil(COUNCIL_PERIOD);
-                        let eligible = current_round == round
-                            && self
-                                .valley_crisis_at(round)
-                                .is_some_and(|q| q.actor == tribe_id && q.eligible);
+                        let eligible = self.crisis_available_at(tribe_id, round, self.tick);
                         let applied = if let Some(v) = self
                             .valley
                             .as_mut()

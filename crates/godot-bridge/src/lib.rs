@@ -2,6 +2,7 @@
 mod ai_dialogue;
 mod ai_meeting;
 mod ai_runtime;
+mod ai_thinking;
 mod ai_transcript;
 mod motion_history;
 mod valley_learning;
@@ -1292,6 +1293,47 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn ai_thinking_settings_json(&self) -> GString {
+        GString::from(self.ai.thinking_settings_json().as_str())
+    }
+
+    #[func]
+    fn set_ai_thinking_settings_json(&mut self, value: GString) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        ai_runtime::message(
+            self.ai
+                .set_thinking_settings_json(&self.sim, &value.to_string()),
+        )
+    }
+
+    #[func]
+    fn begin_ai_model_reasoning_probe(&mut self, alias: GString, enable_thinking: bool) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        ai_runtime::message(
+            self.ai
+                .begin_reasoning_probe(&alias.to_string(), enable_thinking),
+        )
+    }
+
+    #[func]
+    fn poll_ai_model_reasoning_probe(&mut self) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            self.ai.discard_reasoning_probe();
+            return GString::from(r#"{"state":"error","error":"unauthorized"}"#);
+        }
+        GString::from(self.ai.poll_reasoning_probe().as_str())
+    }
+
+    #[func]
+    fn discard_ai_model_reasoning_probe(&mut self) {
+        self.ai.discard_reasoning_probe();
+    }
+
+    #[func]
     fn start_ai_meeting(&mut self, initiator: i64, peer: i64) -> GString {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
             return GString::from("unauthorized");
@@ -1582,6 +1624,7 @@ impl GenesisWorld {
         self.mode = role;
         if !role.allows(Capability::ManageTribes) {
             self.ai.discard_capacity_probe();
+            self.ai.discard_reasoning_probe();
         }
         if role != Role::Editor {
             self.session.mark_used();

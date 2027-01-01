@@ -5,6 +5,8 @@ const InputProbe = preload("res://continuous_atlas_smoke.gd")
 const REST_TILE := Vector2i(28, 28)
 const FALLBACK_TILE := Vector2i(33, 30)
 const CAMP := Vector2i(21, 21)
+const WOOD := Vector2i(20, 21)
+const STONE := Vector2i(22, 21)
 const RAW := "T25_RAW_NEVER_DISPLAY"
 const THINKING := "AI 思考中"
 const VALIDATED := "AI：等待執行"
@@ -65,12 +67,16 @@ func _exercise() -> String:
 		for offset: Vector2i in [Vector2i.LEFT, Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN]:
 			if not world.edit_brush(tile.x + offset.x, tile.y + offset.y, 0, 0, 3, 0).ok:
 				return "could not prepare stable resident positions"
+	if not world.deposit_brush(WOOD.x, WOOD.y, 0, 2, 22, 100).ok or not world.deposit_brush(STONE.x, STONE.y, 0, 3, 22, 100).ok:
+		return "could not prepare real settlement resources"
 	app._after_world_change()
 	app._set_mode(app.Mode.GOD)
 	if not world.queue_tribe(0, 4, CAMP.x, CAMP.y) \
 			or not world.queue_resident_at(3, REST_TILE.x, REST_TILE.y) \
 			or not world.queue_resident_at(3, FALLBACK_TILE.x, FALLBACK_TILE.y) or not _advance():
 		return "could not create the synthetic tribe and two independent residents"
+	if not world.queue_tribe_harvest(1, WOOD.x, WOOD.y, 1, 12) or not world.queue_tribe_harvest(1, STONE.x, STONE.y, 2, 12) or not _advance():
+		return "could not fund the tribe's legal settlement action"
 	var resting_id := _id_at(REST_TILE)
 	var fallback_id := _id_at(FALLBACK_TILE)
 	if resting_id <= 0 or fallback_id <= 0 or resting_id == fallback_id:
@@ -93,14 +99,14 @@ func _exercise() -> String:
 	# behavior engine processes Rest at the resident's 4-tick cadence.
 	for _i in 70:
 		var person := _person(resting_id)
-		if int(person.get("energy", 100)) <= 80 and (int(app.ui_snapshot.tick) + 3 + resting_id) % 4 == 0:
+		if int(person.get("energy", 100)) <= 80 and (int(app.ui_snapshot.tick) + 2 + resting_id) % 4 == 0:
 			break
 		if world.advance_ticks(1) != 1:
 			return "native time did not run while preparing resident fatigue"
 		app.ui_snapshot = JSON.parse_string(world.view_json())
 	app._refresh()
 	var before := _person(resting_id)
-	if int(before.get("energy", 100)) > 80 or (int(app.ui_snapshot.tick) + 3 + resting_id) % 4 != 0:
+	if int(before.get("energy", 100)) > 80 or (int(app.ui_snapshot.tick) + 2 + resting_id) % 4 != 0:
 		return "natural fatigue or rest cadence could not be prepared"
 	if not _start(1, resting_id, "activity-rest"):
 		return "real scheduler refused the important resident binding"
@@ -126,6 +132,12 @@ func _exercise() -> String:
 			or _badge(resting_id).get("text", "") != THINKING:
 		return "resuming lost an otherwise active resident indication"
 
+	# Dispatch legality checks the native tick immediately after dispatch.
+	# The queued reply is consumed on a separate Tick, so keep the real
+	# worker pending for three more ticks and execute at the next cadence.
+	for _phase_tick in 3:
+		if not _advance():
+			return "native simulation stopped while a real request was held"
 	var held_tick := int(app.ui_snapshot.tick)
 	if not await _release("activity-rest", 1, resting_id):
 		return "held resident completion could not return through the real transport"
@@ -163,6 +175,16 @@ func _exercise() -> String:
 		return "native executed frame capture failed"
 
 	app._set_mode(app.Mode.GOD)
+	# The malformed-response test also needs a genuine eligible request.
+	for _i in 80:
+		var person := _person(fallback_id)
+		if int(person.get("energy", 100)) <= 80 and int(person.get("hunger", 100)) < 70 and (int(app.ui_snapshot.tick) + 2 + fallback_id) % 4 == 0:
+			break
+		if not _advance():
+			return "native time stopped while preparing fallback fixture"
+	var fallback_before := _person(fallback_id)
+	if int(fallback_before.get("energy", 100)) > 80 or int(fallback_before.get("hunger", 100)) >= 70 or (int(app.ui_snapshot.tick) + 2 + fallback_id) % 4 != 0:
+		return "malformed-response fixture has no genuine available Rest"
 	if not await _pick(FALLBACK_TILE, fallback_id) or not _start(1, fallback_id, "activity-rejected"):
 		return "could not safely route the invalid proposal fixture"
 	app._set_mode(app.Mode.OBSERVER)

@@ -105,6 +105,27 @@ impl Transcript {
         }));
     }
 
+    /// Immutable metadata from the single dispatch (not current editable settings).
+    pub(crate) fn dispatch_tuning(&mut self, ticket: Ticket, revision: u64, evidence: &Value) {
+        if let Some(row) = self.current(ticket, revision) {
+            for field in [
+                "thinking_strength",
+                "max_output_tokens",
+                "timeout_ms",
+                "temperature_milli",
+                "history_limit",
+                "thinking_enabled",
+                "reasoning_support",
+                "reasoning_budget_applied",
+                "learning_fixed",
+                "available_action_count",
+            ] {
+                row[field] = evidence[field].clone();
+            }
+            self.touch();
+        }
+    }
+
     pub(crate) fn prepared(
         &mut self,
         ticket: Ticket,
@@ -243,7 +264,24 @@ impl Transcript {
             row["prompt_tokens"] = json!(completion.prompt_tokens);
             row["completion_tokens"] = json!(completion.completion_tokens);
             row["total_tokens"] = json!(completion.total_tokens);
+            row["reasoning_present"] = json!(completion.reasoning_present);
             self.trim();
+            self.touch();
+        }
+    }
+
+    pub(crate) fn usage_only(
+        &mut self,
+        ticket: Ticket,
+        revision: u64,
+        prompt: Option<u32>,
+        completion: Option<u32>,
+        total: Option<u32>,
+    ) {
+        if let Some(row) = self.current(ticket, revision) {
+            row["prompt_tokens"] = json!(prompt);
+            row["completion_tokens"] = json!(completion);
+            row["total_tokens"] = json!(total);
             self.touch();
         }
     }
@@ -304,6 +342,9 @@ impl Transcript {
                 }) {
                     if row["status"] != status {
                         row["status"] = json!(status);
+                        if report.outcome == PublicOutcome::Rejected {
+                            row["error_kind"] = json!("native_rejected");
+                        }
                         self.touch();
                     }
                 }
@@ -352,6 +393,8 @@ pub(crate) fn error_kind(error: ScheduleError) -> &'static str {
         ScheduleError::Timeout => "timeout",
         ScheduleError::Budget => "budget",
         ScheduleError::InvalidProposal => "invalid_proposal",
+        ScheduleError::ActionUnavailable => "action_unavailable",
+        ScheduleError::NoAvailableAction => "no_available_actions",
         ScheduleError::Unauthorized => "unauthorized",
         ScheduleError::WorldQueueFull => "world_queue_full",
         ScheduleError::ProviderFailure => "provider_failure",
@@ -399,6 +442,7 @@ mod tests {
                 prompt_tokens: None,
                 completion_tokens: None,
                 total_tokens: None,
+                reasoning_present: false,
             },
             "queued",
             None,
@@ -435,6 +479,7 @@ mod tests {
                     prompt_tokens: None,
                     completion_tokens: None,
                     total_tokens: None,
+                    reasoning_present: false,
                 },
                 "queued",
                 None,
@@ -470,6 +515,7 @@ mod tests {
                 prompt_tokens: Some(42),
                 completion_tokens: None,
                 total_tokens: None,
+                reasoning_present: false,
             },
             "accepted",
             None,
@@ -484,6 +530,7 @@ mod tests {
                 prompt_tokens: None,
                 completion_tokens: None,
                 total_tokens: None,
+                reasoning_present: false,
             },
             "rejected",
             Some("invalid_proposal"),
@@ -508,6 +555,7 @@ mod tests {
                 prompt_tokens: Some(42),
                 completion_tokens: None,
                 total_tokens: None,
+                reasoning_present: false,
             },
             "accepted",
             None,

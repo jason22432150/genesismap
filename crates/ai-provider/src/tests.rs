@@ -981,3 +981,230 @@ fn capacity_probe_tailnet_refuses_unverified_transport() {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     assert!(p.uses_tailscale_http());
 }
+
+#[test]
+fn tuned_scopes_intersect_exact_actions_and_discard_reasoning() {
+    use serde_json::json;
+    let (url, worker) = server(|mut stream| {
+        let (_, body) = request(&mut stream);
+        assert_eq!(body["temperature"], json!(0.1));
+        assert_eq!(body["max_tokens"], 512);
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(body["reasoning_budget_tokens"], 256);
+        let branches = body["response_format"]["json_schema"]["schema"]["anyOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(branches.len(), 6); // wait + rest + guard; each with optional speech.
+        assert!(branches.iter().all(|b| b["additionalProperties"] == false));
+        let social: Vec<_> = branches
+            .iter()
+            .filter(|b| b["properties"]["action"]["enum"] == json!(["social"]))
+            .collect();
+        assert_eq!(social.len(), 2);
+        assert!(social
+            .iter()
+            .all(|b| b["properties"]["choice"]["enum"] == json!(["guard"])));
+        assert!(!body["response_format"].to_string().contains("care"));
+        respond(&mut stream, "200 OK", &json!({"choices":[{"message":{"content":"{\"action\":\"social\",\"choice\":\"guard\"}", "reasoning_content":"PRIVATE_CANARY"},"finish_reason":"stop"}]}).to_string());
+    });
+    let profile = Profile::new("fixture", &url, "fixture", false, 2_000)
+        .unwrap()
+        .with_compatibility(ProviderCompatibility::LlamaCpp);
+    let tuning = RequestTuning {
+        temperature: 0.1,
+        enable_thinking: true,
+        reasoning_budget: Some(256),
+        available_proposals: Some(vec![
+            json!({"action":"rest"}),
+            json!({"kind":"social","choice":"guard"}),
+            json!({"action":"civilization","choice":"trade"}),
+            json!({"action":"social","choice":"care","extra":true}),
+        ]),
+    };
+    let result = complete_for_scope_before_observed_tuned(
+        &profile,
+        ProposalScope::DialogueChronicleResident,
+        "choose",
+        "{}",
+        512,
+        Instant::now() + Duration::from_secs(2),
+        &tuning,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.content, r#"{"action":"social","choice":"guard"}"#);
+    assert!(result.reasoning_present);
+    worker.join().unwrap();
+}
+
+#[test]
+fn tuned_standard_has_no_unverified_reasoning_fields_and_truncation_is_not_success() {
+    use serde_json::json;
+    let (url, worker) = server(|mut stream| {
+        let (_, body) = request(&mut stream);
+        assert_eq!(body["temperature"], json!(0.7));
+        assert_eq!(body["max_tokens"], 512);
+        for forbidden in [
+            "chat_template_kwargs",
+            "reasoning_budget_tokens",
+            "response_format",
+        ] {
+            assert!(body.get(forbidden).is_none());
+        }
+        respond(&mut stream,"200 OK",&json!({"choices":[{"message":{"content":"{\"action\":\"wait\"}","reasoning_content":"PRIVATE_CANARY"},"finish_reason":"length"}]}).to_string());
+    });
+    let profile = Profile::new("fixture", &url, "fixture", false, 2_000).unwrap();
+    let tuning = RequestTuning {
+        temperature: 0.7,
+        enable_thinking: true,
+        reasoning_budget: Some(256),
+        available_proposals: Some(vec![]),
+    };
+    assert!(matches!(
+        complete_for_scope_before_observed_tuned(
+            &profile,
+            ProposalScope::ChronicleTribe,
+            "choose",
+            "{}",
+            512,
+            Instant::now() + Duration::from_secs(2),
+            &tuning,
+            |_| {}
+        ),
+        Err(ProviderError::ResponseTruncated)
+    ));
+    worker.join().unwrap();
+}
+
+#[test]
+fn tuned_invalid_options_or_expired_deadline_never_open_socket() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let profile = Profile::new(
+        "fixture",
+        &format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        ),
+        "fixture",
+        false,
+        2_000,
+    )
+    .unwrap()
+    .with_compatibility(ProviderCompatibility::LlamaCpp);
+    for (temp, thinking, budget, tokens) in [
+        (0.8, false, None, 128),
+        (f64::NAN, false, None, 128),
+        (0.1, false, Some(1), 512),
+        (0.1, true, Some(385), 512),
+        (0.1, true, Some(0), 512),
+        (0.1, false, None, 513),
+    ] {
+        let tuning = RequestTuning {
+            temperature: temp,
+            enable_thinking: thinking,
+            reasoning_budget: budget,
+            available_proposals: None,
+        };
+        assert!(matches!(
+            complete_for_scope_before_observed_tuned(
+                &profile,
+                ProposalScope::Tribe,
+                "choose",
+                "{}",
+                tokens,
+                Instant::now() + Duration::from_secs(1),
+                &tuning,
+                |_| panic!("invalid preflight")
+            ),
+            Err(ProviderError::InvalidRequest)
+        ));
+    }
+    let tuning = RequestTuning {
+        temperature: 0.0,
+        enable_thinking: false,
+        reasoning_budget: None,
+        available_proposals: None,
+    };
+    assert!(matches!(
+        complete_for_scope_before_observed_tuned(
+            &profile,
+            ProposalScope::Tribe,
+            "choose",
+            "{}",
+            128,
+            Instant::now(),
+            &tuning,
+            |_| panic!("expired preflight")
+        ),
+        Err(ProviderError::Timeout)
+    ));
+    assert!(matches!(listener.accept(),Err(err) if err.kind()==std::io::ErrorKind::WouldBlock));
+}
+
+#[test]
+fn tuned_deadline_is_host_bound_not_legacy_profile_timeout() {
+    let (url, worker) = server(|mut stream| {
+        request(&mut stream);
+        thread::sleep(Duration::from_millis(250));
+        let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", REPLY.len(), REPLY).as_bytes());
+    });
+    let profile = Profile::new("fixture", &url, "fixture", false, 100).unwrap();
+    let tuning = RequestTuning {
+        temperature: 0.0,
+        enable_thinking: false,
+        reasoning_budget: None,
+        available_proposals: None,
+    };
+    let result = complete_for_scope_before_observed_tuned(
+        &profile,
+        ProposalScope::Tribe,
+        "choose",
+        "{}",
+        128,
+        Instant::now() + Duration::from_secs(2),
+        &tuning,
+        |_| {},
+    );
+    worker.join().unwrap();
+    assert!(
+        result.is_ok(),
+        "a tuned host-authorized deadline must not silently inherit the old 100ms timeout"
+    );
+}
+
+#[test]
+fn tuned_reported_completion_over_budget_cannot_become_proposal() {
+    use serde_json::json;
+    let (url, worker) = server(|mut stream| {
+        let (_, body) = request(&mut stream);
+        assert_eq!(body["max_tokens"], 512);
+        respond(&mut stream,"200 OK",&json!({"choices":[{"message":{"content":"{\"action\":\"wait\"}","reasoning_content":"PRIVATE"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":513,"total_tokens":533}}).to_string());
+    });
+    let profile = Profile::new("fixture", &url, "fixture", false, 2_000).unwrap();
+    let tuning = RequestTuning {
+        temperature: 0.0,
+        enable_thinking: false,
+        reasoning_budget: None,
+        available_proposals: None,
+    };
+    let result = complete_for_scope_before_observed_tuned(
+        &profile,
+        ProposalScope::Tribe,
+        "choose",
+        "{}",
+        512,
+        Instant::now() + Duration::from_secs(2),
+        &tuning,
+        |_| {},
+    );
+    worker.join().unwrap();
+    assert_eq!(
+        result.err(),
+        Some(ProviderError::OutputBudgetExceeded {
+            prompt_tokens: Some(20),
+            completion_tokens: 513,
+            total_tokens: Some(533)
+        })
+    );
+}

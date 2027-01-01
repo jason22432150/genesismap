@@ -62,6 +62,11 @@ def run_resident_ai_activity_probe(godot, client=ROOT / "client", *, capture=Non
                         or any(key in body for key in ("tools", "functions", "tool_choice"))
                     ):
                         raise ValueError("unexpected model scope or options")
+                    available = json.loads(body["messages"][1]["content"])["available_actions"]
+                    if scope == "resident" and {"action": "rest"} not in available:
+                        raise ValueError("resident fixture did not carry genuinely available Rest")
+                    if scope == "tribe" and len(available) <= 1:
+                        raise ValueError("tribe fixture had no genuinely available action")
                     with lock:
                         requests[model] += 1
                         if requests[model] != 1:

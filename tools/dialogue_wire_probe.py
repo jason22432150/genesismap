@@ -56,6 +56,13 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
                     reply = replies[model]
                     if model == "dialogue-west" and seen[model] == 2:
                         reply = {"action":"civilization","choice":"faith","speech_intent":"accept","speech":"好，我們繼續照顧居民。"}
+                chosen = {key: value for key, value in reply.items() if key not in ("speech", "speech_intent")}
+                if model == "dialogue-west" and seen[model] == 2:
+                    # The early second action is now rejected by the exact dispatch
+                    # mask rather than being sent to a known-ineligible native queue.
+                    assert chosen not in observation["available_actions"]
+                else:
+                    assert chosen in observation["available_actions"]
                 if model == "dialogue-revoked": time.sleep(0.20)
                 body = json.dumps({"choices": [{"message": {"role": "assistant", "content": json.dumps(reply, ensure_ascii=False)}, "finish_reason": "stop"}]}, ensure_ascii=False).encode()
                 self.send_response(200)

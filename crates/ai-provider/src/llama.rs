@@ -39,9 +39,9 @@ pub(crate) struct ChatTemplateKwargs {
 }
 
 impl ChatTemplateKwargs {
-    pub(crate) const WITHOUT_THINKING: Self = Self {
-        enable_thinking: false,
-    };
+    pub(crate) fn new(enable_thinking: bool) -> Self {
+        Self { enable_thinking }
+    }
 }
 
 #[derive(Serialize)]
@@ -81,6 +81,159 @@ impl ProposalScope {
             Self::DialogueChronicleResident => Self::ChronicleResident,
             other => other,
         }
+    }
+
+    /// Intersect the static grammar with exact action/argument pairs from a
+    /// trusted dispatch snapshot. Invalid/mismatched entries cannot widen it.
+    pub(crate) fn response_format_narrowed(self, available: Option<&[Value]>) -> ResponseFormat {
+        let mut format = self.response_format();
+        let Some(available) = available else {
+            return format;
+        };
+        if self == Self::ValleyReflection {
+            return format;
+        }
+        let branches = format.json_schema.schema["anyOf"]
+            .as_array_mut()
+            .expect("static scope");
+        if self == Self::Meeting {
+            branches.retain_mut(|branch| {
+                let properties = branch["properties"]
+                    .as_object_mut()
+                    .expect("closed meeting");
+                let Some(intent) = properties.get("meeting_intent") else {
+                    return true;
+                };
+                let choices = intent["enum"].as_array().expect("static meeting intents");
+                let matches = |candidate: &Value| {
+                    let Some(object) = candidate.as_object() else {
+                        return false;
+                    };
+                    object.get("action") == Some(&json!("wait"))
+                        && object
+                            .get("meeting_intent")
+                            .is_some_and(|value| choices.contains(value))
+                        && if let Some(spec) = properties.get("proposal") {
+                            object.len() == 3
+                                && object.get("proposal").is_some_and(|p| {
+                                    spec["enum"]
+                                        .as_array()
+                                        .expect("static proposal enum")
+                                        .contains(p)
+                                })
+                        } else {
+                            object.len() == 2
+                        }
+                };
+                // Static Meeting grammar separates `propose` from all other
+                // intents, so independent enum intersections cannot form an
+                // unapproved cross-product of intents and agreements.
+                let intents: Vec<_> = choices
+                    .iter()
+                    .filter(|intent| {
+                        available.iter().any(|candidate| {
+                            matches(candidate) && candidate["meeting_intent"] == **intent
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if intents.is_empty() {
+                    return false;
+                }
+                let proposals = properties.get("proposal").map(|spec| {
+                    spec["enum"]
+                        .as_array()
+                        .expect("static proposal enum")
+                        .iter()
+                        .filter(|p| {
+                            available
+                                .iter()
+                                .any(|candidate| matches(candidate) && candidate["proposal"] == **p)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                });
+                properties.insert(
+                    "meeting_intent".into(),
+                    json!({"type":"string","enum":intents}),
+                );
+                if let Some(proposals) = proposals {
+                    if proposals.is_empty() {
+                        return false;
+                    }
+                    properties.insert("proposal".into(), json!({"type":"string","enum":proposals}));
+                }
+                true
+            });
+            return format;
+        }
+        branches.retain_mut(|branch| {
+            let properties = branch["properties"]
+                .as_object_mut()
+                .expect("closed static scope");
+            let name = properties["action"]["enum"][0]
+                .as_str()
+                .expect("static name")
+                .to_owned();
+            if name == "wait" {
+                return true;
+            }
+            let argument = properties
+                .keys()
+                .find(|key| !matches!(key.as_str(), "action" | "speech" | "speech_intent"))
+                .cloned();
+            let matching = available.iter().filter_map(|entry| {
+                let entry = entry.as_object()?;
+                let kind = entry
+                    .get("action")
+                    .or_else(|| entry.get("kind"))?
+                    .as_str()?;
+                if kind != name || entry.len() != 1 + usize::from(argument.is_some()) {
+                    return None;
+                }
+                if let Some(arg) = &argument {
+                    entry.get(arg).cloned()
+                } else {
+                    Some(Value::Null)
+                }
+            });
+            let Some(arg) = argument.as_ref() else {
+                return matching.count() > 0;
+            };
+            let old = &properties[arg];
+            let allowed: Vec<Value> = matching
+                .filter(|value| {
+                    if let Some(values) = old["enum"].as_array() {
+                        values.contains(value)
+                    } else {
+                        value.as_u64().is_some_and(|n| {
+                            Some(n) >= old["minimum"].as_u64() && Some(n) <= old["maximum"].as_u64()
+                        })
+                    }
+                })
+                .collect();
+            // Preserve original order and remove duplicates. Integer choices
+            // become an exact enum, not a wider interval containing holes.
+            let choices: Vec<Value> = if let Some(original) = old["enum"].as_array() {
+                original
+                    .iter()
+                    .filter(|v| allowed.contains(v))
+                    .cloned()
+                    .collect()
+            } else {
+                (old["minimum"].as_u64().expect("static min")
+                    ..=old["maximum"].as_u64().expect("static max"))
+                    .map(Value::from)
+                    .filter(|v| allowed.contains(v))
+                    .collect()
+            };
+            if choices.is_empty() {
+                return false;
+            }
+            properties.insert(arg.clone(), json!({"type":old["type"],"enum":choices}));
+            true
+        });
+        format
     }
 
     pub(crate) fn response_format(self) -> ResponseFormat {
@@ -405,5 +558,136 @@ mod meeting_schema_tests {
                 assert_eq!(props.len(), 1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod narrowed_schema_tests {
+    use super::*;
+
+    #[test]
+    fn exact_tribe_choices_preserve_holes_and_cannot_introduce_other_actions() {
+        let mask = vec![
+            json!({"action":"craft","batches":1}),
+            json!({"kind":"craft","batches":3}),
+            json!({"action":"craft","batches":5}),
+            json!({"action":"civilization","choice":"pact"}),
+            json!({"action":"civilization","choice":"trade", "extra":true}),
+            json!({"action":"social","choice":"care"}),
+            json!({"action":"set_policy","policy":"subsistence"}),
+        ];
+        let narrowed = serde_json::to_value(
+            ProposalScope::ChronicleTribe.response_format_narrowed(Some(&mask)),
+        )
+        .unwrap();
+        let branches = narrowed["json_schema"]["schema"]["anyOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(branches.len(), 4);
+        let craft = branches
+            .iter()
+            .find(|b| b["properties"]["action"]["enum"] == json!(["craft"]))
+            .unwrap();
+        assert_eq!(craft["properties"]["batches"]["enum"], json!([1, 3]));
+        let civic = branches
+            .iter()
+            .find(|b| b["properties"]["action"]["enum"] == json!(["civilization"]))
+            .unwrap();
+        assert_eq!(civic["properties"]["choice"]["enum"], json!(["pact"]));
+        let trade = [json!({"action":"civilization","choice":"trade"})];
+        let trade = serde_json::to_value(
+            ProposalScope::ChronicleTribe.response_format_narrowed(Some(&trade)),
+        )
+        .unwrap();
+        assert_eq!(
+            trade["json_schema"]["schema"]["anyOf"][1]["properties"]["choice"]["enum"],
+            json!(["trade"])
+        );
+        let wait =
+            serde_json::to_value(ProposalScope::ChronicleTribe.response_format_narrowed(Some(&[])))
+                .unwrap();
+        assert_eq!(
+            wait["json_schema"]["schema"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn reflection_and_legacy_meetings_keep_special_closed_static_grammar() {
+        let scope = ProposalScope::ValleyReflection;
+        assert_eq!(
+            serde_json::to_value(scope.response_format_narrowed(Some(&[]))).unwrap(),
+            serde_json::to_value(scope.response_format()).unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod narrowed_meeting_tests {
+    use super::*;
+    fn grammar(mask: &[Value]) -> Vec<Value> {
+        serde_json::to_value(ProposalScope::Meeting.response_format_narrowed(Some(mask))).unwrap()
+            ["json_schema"]["schema"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+    #[test]
+    fn inviting_meeting_limits_exact_intents_and_speech() {
+        let choices = [
+            json!({"action":"wait"}),
+            json!({"action":"wait","meeting_intent":"invite"}),
+            json!({"action":"wait","meeting_intent":"defer"}),
+            json!({"action":"wait","meeting_intent":"end"}),
+            json!({"action":"wait","meeting_intent":"accept","unexpected":true}),
+            json!({"action":"build","meeting_intent":"accept"}),
+            json!({"action":"wait","meeting_intent":"discuss","proposal":"pact"}),
+        ];
+        let branches = grammar(&choices);
+        assert_eq!(branches.len(), 3);
+        assert_eq!(branches[0]["required"], json!(["action"]));
+        for b in &branches[1..] {
+            assert_eq!(
+                b["properties"]["meeting_intent"]["enum"],
+                json!(["invite", "defer", "end"])
+            );
+            assert!(b["properties"].get("proposal").is_none());
+            assert_eq!(b["additionalProperties"], false);
+        }
+        assert_eq!(branches[2]["properties"]["speech"]["maxLength"], 80);
+        assert_eq!(grammar(&[]).len(), 1);
+    }
+    #[test]
+    fn proposed_meeting_only_offers_exact_agreements() {
+        let choices = [
+            json!({"action":"wait","meeting_intent":"propose","proposal":"pact"}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"peace","extra":true}),
+            json!({"action":"wait","meeting_intent":"propose","proposal":"war"}),
+            json!({"action":"wait","meeting_intent":"accept"}),
+        ];
+        let branches = grammar(&choices);
+        assert_eq!(branches.len(), 5);
+        for b in branches.iter().skip(1) {
+            let p = &b["properties"];
+            if p["meeting_intent"]["enum"] == json!(["propose"]) {
+                assert_eq!(p["proposal"]["enum"], json!(["pact"]));
+                assert!(b["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("proposal")));
+            } else {
+                assert_eq!(p["meeting_intent"]["enum"], json!(["accept"]));
+                assert!(p.get("proposal").is_none());
+            }
+        }
+        let legacy =
+            serde_json::to_value(ProposalScope::Meeting.response_format_narrowed(None)).unwrap();
+        assert_eq!(
+            legacy,
+            serde_json::to_value(ProposalScope::Meeting.response_format()).unwrap()
+        );
     }
 }

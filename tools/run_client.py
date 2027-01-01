@@ -19,6 +19,7 @@ from chronicle_probe import exercise_chronicle
 from battle_probe import exercise_battle
 from wizard_probe import exercise_wizard
 from local_ai_preset_probe import exercise_preset, exercise_remembered, exercise_multi_env, exercise_env_unlimited
+from thinking_settings_fixture import exercise_thinking_settings
 from transcript_window_probe import exercise_transcript
 from resident_ai_activity_probe import run_resident_ai_activity_probe
 from settings_ux_probe import exercise_settings_ux
@@ -85,16 +86,22 @@ def mock_provider_process(check, *, llama_cpp=False, unlimited=False):
                     expected_models = ("llama-unlimited", "llama-finite") if unlimited else ("llama-resident", "llama-tribe", "llama-truncated")
                     if model not in expected_models or scope != ("tribe" if model == "llama-tribe" else "resident"):
                         raise ValueError("wrong scoped integration fixture")
+                    available = json.loads(payload["messages"][1]["content"])["available_actions"]
+                    if model == "llama-resident" and {"action":"rest"} not in available:
+                        raise ValueError("real Rest is not a native candidate")
                     received.append(model)
                     action = '{"action":"rest"}' if scope == "resident" and not unlimited else '{"action":"wait"}'
                     finish = "length" if model == "llama-truncated" else "stop"
                 else:
                     if model != "fixture-model" or any(field in payload for field in (
-                        "response_format", "chat_template_kwargs", "temperature",
-                    )):
+                        "response_format", "chat_template_kwargs",
+                    )) or payload.get("temperature") != 0 or payload.get("max_tokens") != 256:
                         raise ValueError("default model provider received compatibility fields")
+                    available = json.loads(payload["messages"][1]["content"])["available_actions"]
+                    if {"action": "build", "building": "settlement"} not in available or {"action": "build", "building": "warehouse"} in available:
+                        raise ValueError("fixture did not expose the exact available action list")
                     received.append("ok")
-                    action, finish = '{"action":"build","building":"settlement"}', "stop"
+                    action, finish = '{"action":"build","building":"warehouse"}', "stop"
                 message = {"role": "assistant", "content": action}
                 if finish == "length":
                     message = {"role": "assistant", "content": "", "reasoning_content": "fixture-reasoning-must-not-leak"}
@@ -126,30 +133,44 @@ def mock_provider_process(check, *, llama_cpp=False, unlimited=False):
 
 
 def validate_mock_llama(payload, scope):
+    expected_cap = 128
     if (payload.get("chat_template_kwargs") != {"enable_thinking": False}
-            or payload.get("temperature") != 0 or payload.get("max_tokens") != 128
+            or payload.get("temperature") != 0 or payload.get("max_tokens") != expected_cap
             or payload.get("stream") is not False or payload.get("n") != 1):
         raise ValueError("llama.cpp options changed")
     fmt = payload["response_format"]
     schema = fmt["json_schema"]
     if fmt.get("type") != "json_schema" or schema.get("strict") is not True or not schema.get("name"):
         raise ValueError("not a strict named JSON schema")
-    cases = {}
+    exact = set()
+    allowed = {
+        "resident": {"wait": None, "rest": None, "social": ("choice", {"befriend", "betray", "court", "care", "guard", "flee"})},
+        "tribe": {"wait": None, "build": ("building", {"settlement", "warehouse", "workshop"}),
+                  "craft": ("batches", {1, 2, 3, 4}), "set_policy": ("policy", {"subsistence", "craft", "territorial"})},
+    }[scope]
+    seen = set()
     for branch in schema["schema"]["anyOf"]:
         fields = branch["properties"]
         action, = fields["action"]["enum"]
-        if (action in cases or branch.get("type") != "object" or branch.get("additionalProperties") is not False
+        if (action in seen or action not in allowed or branch.get("type") != "object" or branch.get("additionalProperties") is not False
                 or set(branch["required"]) != set(fields)):
-            raise ValueError("schema has missing, duplicate or extra fields")
-        cases[action] = {k: v for k, v in fields.items() if k != "action"}
-    want = {"wait": {}, "rest": {}} if scope == "resident" else {
-        "wait": {},
-        "build": {"building": {"type": "string", "enum": ["settlement", "warehouse", "workshop"]}},
-        "craft": {"batches": {"type": "integer", "minimum": 1, "maximum": 4}},
-        "set_policy": {"policy": {"type": "string", "enum": ["subsistence", "craft", "territorial"]}},
-    }
-    if cases != want:
-        raise ValueError("wire schema is not the full scoped game-only allowlist")
+            raise ValueError("schema has invalid, duplicate or extra fields")
+        seen.add(action)
+        arg = allowed[action]
+        if arg is None:
+            if set(fields) != {"action"}:
+                raise ValueError("unexpected action arguments")
+            exact.add(json.dumps({"action": action}, sort_keys=True))
+        else:
+            key, values = arg
+            field = fields[key]
+            if set(fields) != {"action", key} or not field["enum"] or not set(field["enum"]) <= values:
+                raise ValueError("invalid exact argument enum")
+            exact.update(json.dumps({"action": action, key: value}, sort_keys=True) for value in field["enum"])
+    observation = json.loads(payload["messages"][1]["content"])
+    expected = {json.dumps(value, sort_keys=True) for value in observation["available_actions"]}
+    if exact != expected or len(exact) < 2 or json.dumps({"action": "wait"}, sort_keys=True) not in exact:
+        raise ValueError("wire grammar differs from actual native action mask")
 
 
 def main():
@@ -281,6 +302,8 @@ def main():
         exercise_settings_ux(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_workspace_probe.gd")], "GENESIS_SETTINGS_WORKSPACE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "settings_workspace_probe.gd"), "--", "en"], "GENESIS_SETTINGS_WORKSPACE_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "thinking_settings_probe.gd")], "GENESIS_THINKING_SETTINGS_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "thinking_settings_probe.gd"), "--", "en"], "GENESIS_THINKING_SETTINGS_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "observation_timeline_probe.gd")], "GENESIS_OBSERVATION_TIMELINE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "design_system_probe.gd")], "GENESIS_DESIGN_SYSTEM_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "control_window_probe.gd")], "GENESIS_CONTROL_WINDOW_OK")
@@ -304,6 +327,7 @@ def main():
         exercise_multi_env(engine, CLIENT, tmp)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "profile_remove_storage_probe.gd")], "PROFILE_REMOVE_STORAGE failures=0")
         exercise_remembered(engine, CLIENT, tmp)
+        exercise_thinking_settings(engine, CLIENT, tmp)
         exercise_env_unlimited(engine, CLIENT, tmp)
         exercise_transcript(engine, CLIENT, tmp)
         run_resident_ai_activity_probe(engine, CLIENT)

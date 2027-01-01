@@ -8,7 +8,7 @@ mod proposal;
 
 use genesis_core::{Activity, Command, Economy, Event, EventKind, Simulation, Species};
 pub use proposal::{Proposal, MAX_RESPONSE_BYTES};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const MAX_AGENTS: usize = 32;
@@ -87,6 +87,79 @@ impl PerformancePreset {
         }
     }
 }
+/// Per-decision inference policy, separate from worker capacity.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingStrength {
+    Fast,
+    #[default]
+    Balanced,
+    Deep,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingMode {
+    #[default]
+    Auto,
+    Fast,
+    Balanced,
+    Deep,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThinkingPreset {
+    pub max_tokens: u16,
+    pub timeout_ms: u64,
+    pub temperature_milli: u16,
+    pub history_limit: u8,
+    pub reasoning_budget_tokens: u16,
+    /// Desired thinking, not an assertion that a provider supports it.
+    pub thinking: bool,
+}
+impl ThinkingStrength {
+    pub const fn preset(self) -> ThinkingPreset {
+        let (max_tokens, timeout_ms, temperature_milli, history_limit, thinking) = match self {
+            Self::Fast => (128, 12_000, 0, 2, false),
+            Self::Balanced => (256, 20_000, 0, 4, false),
+            Self::Deep => (512, 45_000, 100, 8, true),
+        };
+        ThinkingPreset {
+            max_tokens,
+            timeout_ms,
+            temperature_milli,
+            history_limit,
+            reasoning_budget_tokens: if thinking { 256 } else { 0 },
+            thinking,
+        }
+    }
+}
+impl ThinkingMode {
+    fn select(self, actor: AgentId, major: bool, meeting: bool) -> ThinkingStrength {
+        match self {
+            Self::Fast => ThinkingStrength::Fast,
+            Self::Balanced => ThinkingStrength::Balanced,
+            Self::Deep => ThinkingStrength::Deep,
+            Self::Auto if meeting || major => ThinkingStrength::Deep,
+            Self::Auto if matches!(actor, AgentId::Resident(_)) => ThinkingStrength::Fast,
+            Self::Auto => ThinkingStrength::Balanced,
+        }
+    }
+}
+impl ThinkingPreset {
+    pub fn validate(self) -> bool {
+        (64..=512).contains(&self.max_tokens)
+            && (5_000..=45_000).contains(&self.timeout_ms)
+            && self.temperature_milli <= 700
+            && self.history_limit <= 8
+            && self.reasoning_budget_tokens <= self.max_tokens.saturating_sub(128)
+            && (!self.thinking || self.max_tokens >= 128)
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SelectedThinking {
+    strength: ThinkingStrength,
+    preset: ThinkingPreset,
+}
 /// Wall-clock limits are explicit policies, never values supplied by a model.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DecisionTiming {
@@ -121,6 +194,25 @@ const DIRECTED_CHOICES: [genesis_core::CivilizationChoice; 5] = [
     genesis_core::CivilizationChoice::DeclareWar,
 ];
 const MAX_IMMEDIATE_EVENTS: usize = 64;
+
+const DIRECTED_SOCIAL_CHOICES: [genesis_core::SocialChoice; 4] = [
+    genesis_core::SocialChoice::Care,
+    genesis_core::SocialChoice::Befriend,
+    genesis_core::SocialChoice::Court,
+    genesis_core::SocialChoice::Betray,
+];
+fn directed_social_choice(proposal: Proposal) -> Option<(genesis_core::SocialChoice, usize)> {
+    let Proposal::Social { choice } = proposal else {
+        return None;
+    };
+    DIRECTED_SOCIAL_CHOICES
+        .iter()
+        .position(|c| *c == choice)
+        .map(|index| (choice, index))
+}
+fn skip_provider_for_mask(mask: &[Proposal], meeting_expected: bool) -> bool {
+    !meeting_expected && mask == [Proposal::Wait]
+}
 
 fn directed_choice(proposal: Proposal) -> Option<(genesis_core::CivilizationChoice, usize)> {
     let Proposal::Civilization { choice } = proposal else {
@@ -252,6 +344,9 @@ pub enum ScheduleError {
     Timeout,
     Budget,
     InvalidProposal,
+    ActionUnavailable,
+    #[serde(rename = "no_available_actions")]
+    NoAvailableAction,
     Unauthorized,
     WorldQueueFull,
     ProviderFailure,
@@ -358,12 +453,25 @@ impl Observation {
         if preset == PerformancePreset::High {
             return serde_json::to_string(self);
         }
-        let mut wire = serde_json::to_value(self)?;
         let (history, battles, memories, councils) = if preset == PerformancePreset::Low {
             (4, 3, 3, 2)
         } else {
             (12, 6, 6, 3)
         };
+        self.wire_json_with_limits(history, battles, memories, councils)
+    }
+    pub fn wire_json_with_history(&self, limit: u8) -> Result<String, serde_json::Error> {
+        let n = usize::from(limit.min(8));
+        self.wire_json_with_limits(n, n, n, n)
+    }
+    fn wire_json_with_limits(
+        &self,
+        history: usize,
+        battles: usize,
+        memories: usize,
+        councils: usize,
+    ) -> Result<String, serde_json::Error> {
+        let mut wire = serde_json::to_value(self)?;
         fn head(value: &mut serde_json::Value, n: usize) {
             if let Some(a) = value.as_array_mut() {
                 a.truncate(n);
@@ -625,6 +733,13 @@ impl Observation {
     }
 }
 
+/// Exact current candidates for replay or native inspection; no model call.
+pub fn available_proposals_for(world: &Simulation, actor: AgentId) -> Vec<Proposal> {
+    Observation::current(world, actor).map_or_else(Vec::new, |observation| {
+        Proposal::available(world, actor, &observation, None, None)
+    })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Request {
     pub ticket: Ticket,
@@ -641,9 +756,49 @@ pub struct Request {
     // serialization. Runtime explicitly publishes this readonly evidence.
     #[serde(skip)]
     directed_targets: Option<[Option<u64>; DIRECTED_CHOICES.len()]>,
+    #[serde(skip)]
+    social_targets: Option<[Option<u64>; DIRECTED_SOCIAL_CHOICES.len()]>,
+    #[serde(skip)]
+    available_proposals: Option<Vec<Proposal>>,
+    #[serde(skip)]
+    thinking: Option<SelectedThinking>,
 }
 
 impl Request {
+    pub fn available_proposals(&self) -> Option<&[Proposal]> {
+        self.available_proposals.as_deref()
+    }
+    pub fn available_proposals_json(&self) -> Vec<serde_json::Value> {
+        self.available_proposals()
+            .unwrap_or_default()
+            .iter()
+            .map(Proposal::wire_json)
+            .collect()
+    }
+    pub fn thinking_strength(&self) -> Option<ThinkingStrength> {
+        self.thinking.map(|selected| selected.strength)
+    }
+    pub fn thinking_preset(&self) -> Option<ThinkingPreset> {
+        self.thinking.map(|selected| selected.preset)
+    }
+    pub fn social_targets_json(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        if let Some(targets) = self.social_targets {
+            for (choice, target) in DIRECTED_SOCIAL_CHOICES.into_iter().zip(targets) {
+                if let Some(id) = target {
+                    let key = match choice {
+                        genesis_core::SocialChoice::Care => "care",
+                        genesis_core::SocialChoice::Befriend => "befriend",
+                        genesis_core::SocialChoice::Court => "court",
+                        genesis_core::SocialChoice::Betray => "betray",
+                        _ => unreachable!("closed directed social choices"),
+                    };
+                    map.insert(key.to_owned(), serde_json::json!(id));
+                }
+            }
+        }
+        serde_json::Value::Object(map)
+    }
     pub fn directed_targets_json(&self) -> serde_json::Value {
         let mut map = serde_json::Map::new();
         if let Some(targets) = self.directed_targets {
@@ -741,17 +896,33 @@ struct Decision {
     strategy: Option<StrategyFacts>,
     backend_aware: bool,
     directed_targets: Option<[Option<u64>; DIRECTED_CHOICES.len()]>,
+    social_targets: Option<[Option<u64>; DIRECTED_SOCIAL_CHOICES.len()]>,
+    available_proposals: Option<Vec<Proposal>>,
+    thinking: Option<SelectedThinking>,
+    meeting_expected: bool,
+    major_event: bool,
 }
 impl Decision {
     fn attempt_ms(&self) -> u64 {
-        if self.strategy.is_some() {
+        if let Some(selected) = self.thinking {
+            if self.meeting_expected || self.strategy.is_some() {
+                selected.preset.timeout_ms
+            } else {
+                selected.preset.timeout_ms.min(20_000)
+            }
+        } else if self.strategy.is_some() {
             STRATEGY_ATTEMPT_MS
         } else {
             self.timing.attempt_ms()
         }
     }
     fn decision_ms(&self) -> u64 {
-        if self.strategy.is_some() {
+        if self.thinking.is_some() {
+            self.attempt_ms()
+                .saturating_mul(2)
+                .saturating_add(RETRY_DELAY_MS)
+                .min(STRATEGY_TOTAL_MS)
+        } else if self.strategy.is_some() {
             STRATEGY_TOTAL_MS
         } else {
             self.timing.decision_ms()
@@ -857,6 +1028,13 @@ pub struct Scheduler {
     // Transient runtime gate for the non-current participants of a meeting.
     meeting_blocked: BTreeSet<AgentId>,
     backend_mode: bool,
+    action_filter_enabled: bool,
+    thinking_mode: ThinkingMode,
+    thinking_presets: [Option<ThinkingPreset>; 3],
+    profile_thinking: BTreeMap<String, ThinkingMode>,
+    agent_thinking: BTreeMap<AgentId, ThinkingMode>,
+    meeting_expected: BTreeSet<AgentId>,
+    learning_fixed_actors: BTreeSet<AgentId>,
     priority_next: bool,
     profile_attempts: BTreeMap<String, u32>,
     total_attempts: u32,
@@ -869,6 +1047,68 @@ pub struct Scheduler {
 impl Scheduler {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub fn set_action_filter_enabled(&mut self, enabled: bool) {
+        self.action_filter_enabled = enabled;
+    }
+    pub fn set_thinking_mode(&mut self, mode: ThinkingMode) {
+        self.thinking_mode = mode;
+    }
+    pub fn set_thinking_preset(
+        &mut self,
+        strength: ThinkingStrength,
+        preset: ThinkingPreset,
+    ) -> Result<(), ScheduleError> {
+        if !preset.validate() {
+            return Err(ScheduleError::InvalidConfig);
+        }
+        self.thinking_presets[strength as usize] = Some(preset);
+        Ok(())
+    }
+    pub fn set_profile_thinking_mode(&mut self, profile: &str, mode: Option<ThinkingMode>) {
+        if let Some(mode) = mode {
+            self.profile_thinking.insert(profile.to_owned(), mode);
+        } else {
+            self.profile_thinking.remove(profile);
+        }
+    }
+    pub fn set_agent_thinking_mode(&mut self, actor: AgentId, mode: Option<ThinkingMode>) {
+        if let Some(mode) = mode {
+            self.agent_thinking.insert(actor, mode);
+        } else {
+            self.agent_thinking.remove(&actor);
+        }
+    }
+    pub fn set_meeting_expected(&mut self, actors: &[AgentId]) {
+        self.meeting_expected = actors.iter().copied().collect();
+    }
+    pub fn set_learning_fixed_actors(&mut self, actors: &[AgentId]) {
+        self.learning_fixed_actors = actors.iter().copied().collect();
+    }
+    pub fn charge_manual_probe(
+        &mut self,
+        profile: &str,
+        unlimited: bool,
+    ) -> Result<(), ScheduleError> {
+        if profile == LOCAL_PROFILE
+            || profile.is_empty()
+            || profile.len() > MAX_PROFILE_LEN
+            || !profile
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        {
+            return Err(ScheduleError::InvalidConfig);
+        }
+        if !unlimited {
+            if self.total_attempts >= MAX_GLOBAL_ATTEMPTS
+                || self.profile_attempts(profile) >= MAX_PROFILE_ATTEMPTS
+            {
+                return Err(ScheduleError::Budget);
+            }
+            self.total_attempts += 1;
+            *self.profile_attempts.entry(profile.to_owned()).or_default() += 1;
+        }
+        Ok(())
     }
     pub fn performance_preset(&self) -> PerformancePreset {
         self.performance
@@ -1182,6 +1422,7 @@ impl Scheduler {
             self.meeting_blocked.remove(actor);
         }
         self.remove_backend_capacity(profile);
+        self.profile_thinking.remove(profile);
         scoped.actors
     }
 
@@ -1199,6 +1440,9 @@ impl Scheduler {
         self.cursor = None;
         self.priority_next = false;
         self.meeting_blocked.clear();
+        self.meeting_expected.clear();
+        self.learning_fixed_actors.clear();
+        self.agent_thinking.clear();
         for flight in self.flights.values_mut() {
             flight.revoked = true;
         }
@@ -1427,9 +1671,12 @@ impl Scheduler {
     }
     fn same_clock(world: &Simulation, decision: &Decision, now: u64) -> bool {
         let elapsed = now.saturating_sub(decision.started_ms);
-        elapsed < decision.timing.decision_ms()
-            && (decision.strategy.is_none() || elapsed < decision.timing.attempt_ms())
-            && world.seed() == decision.seed
+        (if let Some(selected) = decision.thinking {
+            elapsed < selected.preset.timeout_ms.min(20_000)
+        } else {
+            elapsed < decision.timing.decision_ms()
+                && (decision.strategy.is_none() || elapsed < decision.timing.attempt_ms())
+        }) && world.seed() == decision.seed
             && world.tick() >= decision.tick
             && world.tick() - decision.tick <= MAX_OBSERVATION_TICKS
     }
@@ -1498,6 +1745,7 @@ impl Scheduler {
         retriable: bool,
     ) {
         if retriable
+            && !live.decision.meeting_expected
             && live.request.attempt < MAX_ATTEMPTS_PER_DECISION
             && Self::fresh(world, &live.decision, id, now)
             && now
@@ -1708,6 +1956,33 @@ impl Scheduler {
                 .is_none_or(|reserved| self.backend_has_capacity(profile, reserved));
             let backend = self.backend_key(profile).to_owned();
             let observed_latency = self.backend_latency_ms.get(&backend).copied().unwrap_or(0);
+            let filter_enabled = self.action_filter_enabled;
+            let fixed_learning = self.learning_fixed_actors.contains(&id);
+            let mode = self
+                .agent_thinking
+                .get(&id)
+                .or_else(|| self.profile_thinking.get(profile))
+                .copied()
+                .unwrap_or(self.thinking_mode);
+            let presets = self.thinking_presets;
+            let choose_thinking = |major, meeting| {
+                filter_enabled.then(|| {
+                    if fixed_learning {
+                        return SelectedThinking {
+                            strength: ThinkingStrength::Fast,
+                            preset: ThinkingPreset {
+                                history_limit: 4,
+                                ..ThinkingStrength::Fast.preset()
+                            },
+                        };
+                    }
+                    let strength = mode.select(id, major, meeting);
+                    SelectedThinking {
+                        strength,
+                        preset: presets[strength as usize].unwrap_or_else(|| strength.preset()),
+                    }
+                })
+            };
             let slot = self.agents.get_mut(&id).expect("known agent");
             if slot.paused {
                 continue;
@@ -1811,7 +2086,58 @@ impl Scheduler {
                         self.fallback(id, tick, ScheduleError::Stale);
                         continue;
                     }
-                    (*decision, attempt)
+                    let mut decision = *decision;
+                    if decision.thinking
+                        != choose_thinking(decision.major_event, decision.meeting_expected)
+                    {
+                        self.fallback(id, tick, ScheduleError::Stale);
+                        continue;
+                    }
+                    if filter_enabled {
+                        let Some(observation) = Observation::current(world, id) else {
+                            self.fallback(id, tick, ScheduleError::Stale);
+                            continue;
+                        };
+                        if let AgentId::Tribe(actor) = id {
+                            if decision.directed_targets.is_some() {
+                                decision.directed_targets = Some(
+                                    DIRECTED_CHOICES
+                                        .map(|choice| world.civic_expected_target(actor, choice)),
+                                );
+                            }
+                        }
+                        if let AgentId::Resident(actor) = id {
+                            if decision.social_targets.is_some() {
+                                decision.social_targets = Some(
+                                    DIRECTED_SOCIAL_CHOICES
+                                        .map(|choice| world.social_expected_target(actor, choice)),
+                                );
+                            }
+                        }
+                        let mask = Proposal::available(
+                            world,
+                            id,
+                            &observation,
+                            decision.directed_targets,
+                            decision.social_targets,
+                        );
+                        if skip_provider_for_mask(&mask, decision.meeting_expected) {
+                            self.report(
+                                id,
+                                tick,
+                                PublicOutcome::LocalRules,
+                                Some(ScheduleError::NoAvailableAction),
+                            );
+                            continue;
+                        }
+                        decision.tick = tick;
+                        decision.observation = observation;
+                        decision.available_proposals = Some(mask);
+                        if decision.strategy.is_some() {
+                            decision.strategy = StrategyFacts::capture(world, id);
+                        }
+                    }
+                    (decision, attempt)
                 }
                 Work::Idle | Work::Queued => {
                     if !crisis_role {
@@ -1841,18 +2167,15 @@ impl Scheduler {
                         continue;
                     };
                     slot.revision = revision;
-                    let strategy = if backend_aware
-                        && slot.timing == DecisionTiming::LlamaCpp
-                        && !observation.in_valley()
+                    let meeting_expected = self.action_filter_enabled
+                        && self.meeting_expected.contains(&id)
                         && matches!(id, AgentId::Tribe(_))
-                    {
-                        StrategyFacts::capture(world, id)
-                    } else {
-                        None
-                    };
+                        && observation.in_civilization()
+                        && !observation.in_valley();
                     let directed_targets = match id {
                         AgentId::Tribe(actor)
                             if backend_aware
+                                && !meeting_expected
                                 && observation.in_civilization()
                                 && !observation.in_valley() =>
                         {
@@ -1862,6 +2185,64 @@ impl Scheduler {
                             )
                         }
                         _ => None,
+                    };
+                    let social_targets = match id {
+                        AgentId::Resident(actor)
+                            if self.action_filter_enabled && observation.in_civilization() =>
+                        {
+                            Some(
+                                DIRECTED_SOCIAL_CHOICES
+                                    .map(|choice| world.social_expected_target(actor, choice)),
+                            )
+                        }
+                        _ => None,
+                    };
+                    let available_proposals = self.action_filter_enabled.then(|| {
+                        if meeting_expected {
+                            vec![Proposal::Wait]
+                        } else {
+                            Proposal::available(
+                                world,
+                                id,
+                                &observation,
+                                directed_targets,
+                                social_targets,
+                            )
+                        }
+                    });
+                    if available_proposals
+                        .as_ref()
+                        .is_some_and(|p| skip_provider_for_mask(p, meeting_expected))
+                    {
+                        self.report(
+                            id,
+                            tick,
+                            PublicOutcome::LocalRules,
+                            Some(ScheduleError::NoAvailableAction),
+                        );
+                        continue;
+                    }
+                    let thinking = choose_thinking(major || crisis_role, meeting_expected);
+                    let strategy = if backend_aware
+                        && (slot.timing == DecisionTiming::LlamaCpp || thinking.is_some())
+                        && available_proposals.as_ref().is_none_or(|choices| {
+                            choices.iter().any(|p| {
+                                matches!(
+                                    p,
+                                    Proposal::SetPolicy { .. }
+                                        | Proposal::Civilization {
+                                            choice: genesis_core::CivilizationChoice::Defend
+                                                | genesis_core::CivilizationChoice::Withdraw
+                                        }
+                                )
+                            })
+                        })
+                        && !observation.in_valley()
+                        && matches!(id, AgentId::Tribe(_))
+                    {
+                        StrategyFacts::capture(world, id)
+                    } else {
+                        None
                     };
                     (
                         Decision {
@@ -1874,6 +2255,11 @@ impl Scheduler {
                             strategy,
                             backend_aware,
                             directed_targets,
+                            social_targets,
+                            available_proposals,
+                            thinking,
+                            meeting_expected,
+                            major_event: major || crisis_role,
                         },
                         1,
                     )
@@ -1928,6 +2314,9 @@ impl Scheduler {
                 attempt,
                 deadline_ms,
                 directed_targets: decision.directed_targets,
+                social_targets: decision.social_targets,
+                available_proposals: decision.available_proposals.clone(),
+                thinking: decision.thinking,
             };
             slot.last_external_tick = Some(tick);
             slot.last_external_ms = Some(now);
@@ -1986,6 +2375,7 @@ impl Scheduler {
             || slot.config.profile == LOCAL_PROFILE
             || slot.paused
             || !live.decision.backend_aware
+            || self.action_filter_enabled && !live.decision.meeting_expected
             || !matches!(ticket.agent, AgentId::Tribe(_))
             || live.decision.observation.in_valley()
             || !live.decision.observation.in_civilization()
@@ -2057,7 +2447,7 @@ impl Scheduler {
             .get(&ticket.agent)
             .is_some_and(|f| f.ticket == ticket && f.meeting);
         let live = self.acknowledge(ticket)?;
-        if meeting {
+        if meeting || live.decision.meeting_expected {
             self.fallback(ticket.agent, world.tick(), ScheduleError::Unauthorized);
             return Err(ScheduleError::Unauthorized);
         }
@@ -2067,6 +2457,14 @@ impl Scheduler {
         }
         let verified = (|| {
             let mut proposal = Proposal::parse(json)?;
+            if live
+                .decision
+                .available_proposals
+                .as_ref()
+                .is_some_and(|mask| !mask.contains(&proposal))
+            {
+                return Err(ScheduleError::ActionUnavailable);
+            }
             let valley = live.decision.observation.in_valley();
             let crisis = live.decision.observation.in_valley_crisis();
             if crisis {
@@ -2082,6 +2480,50 @@ impl Scheduler {
                 || (valley && !matches!(proposal, Proposal::Granary { .. } | Proposal::Wait))
             {
                 return Err(ScheduleError::Unauthorized);
+            }
+            if let Some((choice, index)) =
+                directed_social_choice(proposal).filter(|_| live.decision.social_targets.is_some())
+            {
+                let AgentId::Resident(actor) = ticket.agent else {
+                    return Err(ScheduleError::Unauthorized);
+                };
+                if !Self::same_clock(world, &live.decision, now)
+                    || !Observation::current(world, ticket.agent)
+                        .is_some_and(|o| live.decision.observation.civilization_identity(&o))
+                {
+                    return Err(ScheduleError::Stale);
+                }
+                let expected = live
+                    .decision
+                    .social_targets
+                    .and_then(|targets| targets[index])
+                    .ok_or(ScheduleError::Unauthorized)?;
+                if world.social_expected_target(actor, choice) != Some(expected) {
+                    return Err(ScheduleError::Stale);
+                }
+                // Native immediate social settlement records Story, no separate
+                // event or pending command; the core again validates the pair.
+                let receipt = PendingReceipt {
+                    profile: live.request.profile.clone(),
+                    agent: ticket.agent,
+                    assignment_id: self.agents[&ticket.agent].assignment_id,
+                    action: proposal,
+                };
+                if self.immediate_events.len() >= MAX_IMMEDIATE_EVENTS {
+                    return Err(ScheduleError::WorldQueueFull);
+                }
+                let outcome = match world.settle_social_target(actor, choice, expected) {
+                    Some(events) => {
+                        debug_assert!(
+                            events.is_empty(),
+                            "social mutation writes native story only"
+                        );
+                        self.immediate_events.extend(events);
+                        PublicOutcome::Executed
+                    }
+                    None => PublicOutcome::Rejected,
+                };
+                return Ok(receipt.report(ticket.serial, world.tick(), outcome));
             }
             // A council vote is a conditional policy, not an immediate spend.
             // Its mandate expires at the council boundary; the core rechecks
@@ -2347,5 +2789,21 @@ mod wildlife_advisory_freshness_tests {
             economy.stock.food += 1;
         }
         assert!(!observed.still_current(&moved));
+    }
+}
+
+#[cfg(test)]
+mod native_wait_mask_tests {
+    use super::*;
+    #[test]
+    fn ineligible_valley_native_wait_mask_skips_only_when_not_meeting() {
+        let world = Simulation::valley_demo().unwrap();
+        let actor = AgentId::Tribe(2);
+        let mask = available_proposals_for(&world, actor);
+        assert_eq!(mask, vec![Proposal::Wait]);
+        assert!(skip_provider_for_mask(&mask, false));
+        assert!(!skip_provider_for_mask(&mask, true));
+        let donor = available_proposals_for(&world, AgentId::Tribe(1));
+        assert!(!skip_provider_for_mask(&donor, false));
     }
 }

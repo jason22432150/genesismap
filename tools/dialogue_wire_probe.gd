@@ -15,6 +15,9 @@ func world(endpoint:String,enabled:bool)->Object:
 	var w=ClassDB.instantiate("GenesisWorld")
 	check(w.set_player_mode(2) and w.begin_civilization_demo(),"real civilization fixture")
 	check(w.set_ai_performance_preset(2).is_empty(),"high preset")
+	var thinking:Dictionary=JSON.parse_string(w.ai_thinking_settings_json())
+	thinking.mode="fast"
+	check(w.set_ai_thinking_settings_json(JSON.stringify(load("res://ai_thinking_preferences.gd").wire(thinking))).is_empty(),"fixed Fast dialogue fixture")
 	check(w.set_ai_dialogue_mode(enabled).is_empty(),"mode setter")
 	return w
 func profile(w:Object,endpoint:String,id:String,model:String,tribe:int,budget:=1)->void:
@@ -56,14 +59,14 @@ func run():
 	check(w.trigger_ai_agent(0,1).is_empty(),"third round manual request")
 	await drain(w,3)
 	var three:=model_turns(w)
-	check(three.size()==3 and three[2].speaker_id==1 and three[2].text_zh=="好，我們繼續照顧居民。", "third model turn not retained")
-	# The core rejects this early second action by tribe 1. The ledger must
-	# mirror the exact native receipt, never mislabel a queued action as success.
+	check(three.size()==3 and three[2].speaker_id==1 and three[2].intent=="" and three[2].text_zh!="好，我們繼續照顧居民。","unavailable action speech must not be retained as accepted")
+	# T52 refuses an action known unavailable at dispatch before native queue.
+	# Exact ticket's transcript and public dialogue must agree about rejection.
 	var receipt:Dictionary={}
 	if three.size()==3:
-		for row:Dictionary in status(w).reports:
-			if str(row.get("decision_id",""))==str(three[2].id).trim_prefix("model:") and row.outcome!="queued":receipt=row
-	check(three.size()==3 and three[2].status=="rejected" and receipt.get("outcome")=="rejected" and int(receipt.agent.id)==1,"third action must faithfully show actual native rejection")
+		for row:Dictionary in JSON.parse_string(w.ai_transcript_json()).rows:
+			if str(row.get("id",""))==str(three[2].id).trim_prefix("model:"):receipt=row
+	check(three.size()==3 and three[2].status=="rejected" and three[2].error=="action_unavailable" and receipt.get("status")=="rejected" and receipt.get("error_kind")=="action_unavailable" and int(receipt.get("actor_id",0))==1,"third action must faithfully show exact unavailable dispatch rejection")
 	check(three.size()==3 and three[0].get("facts") is Dictionary and three[0].facts.has("actor") and three[0].facts.has("peer"),"dispatch-time observed facts not available")
 	check(not str(w.ai_transcript_json()).contains("我們希望先與你們合作。"),"raw diagnostic transcript leaks speech")
 	var invalid=world(ep,true)

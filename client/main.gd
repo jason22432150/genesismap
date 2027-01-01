@@ -31,6 +31,7 @@ const TribeSmoke = preload("res://tribe_smoke.gd")
 const AIPanel = preload("res://ai_panel.gd")
 const AIWorldWizard = preload("res://ai_world_wizard.gd")
 const LocalAIPreset = preload("res://local_ai_preset.gd")
+const AIThinkingPreferences=preload("res://ai_thinking_preferences.gd")
 const ControlWindow = preload("res://control_window.gd")
 const AITranscriptWindow = preload("res://ai_transcript_window.gd")
 const AISmoke = preload("res://ai_smoke.gd")
@@ -242,6 +243,7 @@ var _event_view_return: Dictionary = {}
 var speed_index := 0
 # Local nonsecret preference; not part of the saved simulation or model authorization.
 var _ai_performance_preset := 1
+var _ai_thinking_global: Dictionary=AIThinkingPreferences.defaults()
 var _effective_ticks_per_callback := 1
 var _performance_pref_saved := true
 var follow_id := 0
@@ -302,6 +304,7 @@ func _ready() -> void:
 	add_child(ai_poll)
 	_read_hud_preferences()
 	world.set_ai_performance_preset(_ai_performance_preset)
+	_restore_ai_thinking_global()
 	# Startup God mode enters the same finite, remembered-profile path as an explicit choice.
 	_restore_remembered_ai_profiles()
 	_hud_text_settle = Timer.new()
@@ -802,8 +805,11 @@ func _read_hud_preferences() -> void:
 	hud_font_family = ""
 	hud_font_size = HUD_DEFAULT_FONT_SIZE
 	_ai_performance_preset=1
+	_ai_thinking_global=AIThinkingPreferences.defaults()
 	var config := ConfigFile.new()
 	if config.load(_hud_path()) == OK:
+		var thinking_pref:=AIThinkingPreferences.normalize(config.get_value("thinking","global",{}))
+		if not thinking_pref.is_empty():_ai_thinking_global=thinking_pref
 		var perf:Variant=config.get_value("performance","ai_preset",1)
 		if typeof(perf)==TYPE_INT and perf in [0,1,2]: _ai_performance_preset=int(perf)
 		var large: Variant = config.get_value("interface", "large_text", false)
@@ -831,6 +837,7 @@ func _save_hud_preferences() -> void:
 	config.set_value("interface","font_family",hud_font_family)
 	config.set_value("interface","font_size",hud_font_size)
 	config.set_value("performance","ai_preset",_ai_performance_preset)
+	config.set_value("thinking","global",_ai_thinking_global)
 	if is_instance_valid(observation_layout):
 		observation_layout.store(config)
 		config.set_value("workspace","focus",_workspace_focus)
@@ -1126,6 +1133,32 @@ func _sync_clock_host() -> void:
 	if world_weather_status.get_parent()!=home:
 		world_weather_status.reparent(home,false)
 		if inline_clock: home.move_child(world_weather_status,0)
+
+# Persist only bounded global preferences; authorization and overrides remain native/session-only.
+func _restore_ai_thinking_global() -> void:
+	if not world.has_method("ai_thinking_settings_json") or not world.has_method("set_ai_thinking_settings_json"):return
+	var live:Variant=JSON.parse_string(world.ai_thinking_settings_json())
+	if not live is Dictionary:return
+	live.mode=_ai_thinking_global.mode
+	live.presets=_ai_thinking_global.presets
+	var wire:=AIThinkingPreferences.wire(live)
+	if not wire.is_empty():world.set_ai_thinking_settings_json(JSON.stringify(wire))
+
+func apply_ai_thinking_global(value:Dictionary) -> String:
+	if mode!=Mode.GOD or tutorial_active or not debug_mcp.pending.is_empty() or ai_world_wizard.visible or not world.has_method("ai_thinking_settings_json") or not world.has_method("set_ai_thinking_settings_json"):return "unauthorized"
+	var clean:=AIThinkingPreferences.normalize(value)
+	if clean.is_empty():return "invalid_settings"
+	var live:Variant=JSON.parse_string(world.ai_thinking_settings_json())
+	if not live is Dictionary:return "unavailable"
+	live.mode=clean.mode
+	live.presets=clean.presets
+	var wire:=AIThinkingPreferences.wire(live)
+	if wire.is_empty():return "invalid_settings"
+	var error:String=world.set_ai_thinking_settings_json(JSON.stringify(wire))
+	if not error.is_empty():return error
+	_ai_thinking_global=clean
+	_save_hud_preferences()
+	return "" if _hud_preferences_saved else "preference_write_failed"
 
 func _recommended_ai_period_ticks() -> int:
 	return [120,60,30][_ai_performance_preset]

@@ -10,7 +10,7 @@ from threading import Lock, Thread
 VALID = "fixture-transcript-valid"
 INVALID = "fixture-transcript-invalid"
 RESPONSES = {
-    VALID: '{"action":"wait"}',
+    VALID: '{"action":"civilization","choice":"pact"}',
     INVALID: '{"action":"fixture_invalid"}',
 }
 REASONING = "fixture-reasoning-must-not-leak"
@@ -48,6 +48,8 @@ def exercise_transcript(engine, client, scratch=None, *, render=False, shot_dir=
                 observed = json.loads(messages[1]["content"])
                 if observed["scope"] != ("tribe" if model == VALID else "resident"):
                     raise ValueError("native fixture observation has wrong scope")
+                if model == VALID and json.loads(RESPONSES[VALID]) not in observed["available_actions"]:
+                    raise ValueError("valid fixture must select native eligible pact")
                 with received_lock:
                     if model in received:
                         raise ValueError("duplicate fixture model request")

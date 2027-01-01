@@ -546,3 +546,7 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 ### P07-T51-R01 — 模型連線管理及精確撤權（2027-01-01）
 - 使用者核准既有連線設定頁的管理區：寬窗管理/編輯左右、窄窗堆疊、選定 alias 獨立於表單；顯示實際來源、額度、指派與在途數、影響預覽；.env 與既有持久不限許可受保護，無效/變動來源拒絕刪除。手動模型確認後原子移除記憶及工作階段，以 revision/assignment/ticket/serial 精確撤權；僅受影響代理離線，保留其他 alias、歷史、已結算世界、實體 lease、累計用量及金鑰。未知 native pending 歸屬拒絕操作。MCP 新四項 human-only。
 - RED→GREEN：核心 3 項所有權及孤兒 pending；Bridge 4 項過期預覽/在途/會議/學習；實際四程序零 HTTP、記憶原子替換/取消/過時/寫失敗/僅記憶別名/重建 race/重啟/其他列不變。獨立複審初審問題已修復後 GO。Rust workspace 335/0/7 既有 ignored、fmt/Clippy、完整 Godot smoke 122 成功標記、0 SCRIPT ERROR、Python 5/5、MCP E2E 323 controls。Mac 原生 dylib 已原子部署且 SHA256 一致；未關閉現役遊戲，未改真實 .env/設定、無真實推論、未推送，Windows/Linux CI 尚未觸發。
+
+### P07-T52-R01 — 行動可用性與可調式思考強度（2027-01-01）
+- 原生合法行動遮罩、無可執行行動零模型請求；派發時與結算時重新核對精確目標及可用性。模型／代理可調 Auto、Fast、Balanced、Deep，票據固定強度、期限、輸出與歷史上限；只有明確人工驗證的服務可啟用分離思考，記錄公開結果與用量而不保存推理內容；學習回放使用 v5 隔離 sidecar，不修改舊資料。
+- Rust workspace 367 passed／0 failed／7 既有 ignored；fmt、Clippy、Python 5/5、MCP 344；Mac 原生 library 已部署且 SHA-256 一致。標準 Godot smoke 第二次執行通過前段 119 個成功標記，最後居民 activity 舊 fixture 的原生 Rest 時機不合新遮罩，該次 exit 1。只修正 fixture，獨立複審 GO，實際居民 activity（三次合成 POST）及剩餘遊戲／教學隔離／總覽四個標記均補跑成功；分段全套覆蓋，非單次 smoke exit 0。沒有真實模型推論、遠端 CI 或打包。現役遊戲未停止，需正常存檔重啟取得更新。

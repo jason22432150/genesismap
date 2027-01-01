@@ -3,7 +3,9 @@ use genesis_ai::{
     learning::{self, Lesson, ReplayMetrics, Strategy},
     AgentId, Proposal, PublicOutcome, PublicReport, Ticket,
 };
-use genesis_ai_provider::{complete_for_scope_before_observed, Profile, ProposalScope};
+use genesis_ai_provider::{
+    complete_for_scope_before_observed_tuned, Profile, ProposalScope, RequestTuning,
+};
 use genesis_core::{Council, Simulation};
 use ring::digest::{self, Context, SHA256};
 use serde::{Deserialize, Serialize};
@@ -947,7 +949,7 @@ impl Learning {
             "can_rollback":s.is_some_and(|x|x.current().parent.is_some()),"reason":s.map_or(if archive.is_some(){"saved_strategy_available"}else{""},|x|x.reason),"restorable_version":archive.map(|a|a.versions[a.active].number),"comparison":s.and_then(|x|x.last_comparison.or(x.current().comparison))})
     }
     pub fn status(&self, agents: Vec<Value>) -> Value {
-        json!({"limit":self.limit,"spent":self.spent,"reserved":if self.job.is_some(){JOB_CALLS}else{0},"active_worker":self.job.is_some(),"metadata_status":self.metadata_status,"agents":agents})
+        json!({"limit":self.limit,"spent":self.spent,"reserved":if self.job.is_some(){JOB_CALLS}else{0},"active_worker":self.job.is_some(),"metadata_status":self.metadata_status,"fixed_tuning":{"max_output_tokens":128,"timeout_ms":12000,"history_limit":4,"temperature_milli":0,"thinking_enabled":false,"mechanics_version":learning::MECHANICS_VERSION},"agents":agents})
     }
 }
 
@@ -960,7 +962,11 @@ fn evaluate(
     cancel: &AtomicBool,
 ) -> Finished {
     let mut attempts = 0u32;
-    let mut call = |scope, system: &str, observation: &str| -> Result<String, &'static str> {
+    let mut call = |scope,
+                    system: &str,
+                    observation: &str,
+                    available: Option<Vec<serde_json::Value>>|
+     -> Result<String, &'static str> {
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled");
         }
@@ -971,13 +977,20 @@ fn evaluate(
             return Err("cancelled");
         }
         attempts += 1;
-        complete_for_scope_before_observed(
+        let tuning = RequestTuning {
+            temperature: 0.0,
+            enable_thinking: false,
+            reasoning_budget: None,
+            available_proposals: available,
+        };
+        complete_for_scope_before_observed_tuned(
             profile,
             scope,
             system,
             observation,
             128,
             Instant::now() + Duration::from_secs(12),
+            &tuning,
             |_| {},
         )
         .map(|result| result.content)
@@ -991,7 +1004,12 @@ fn evaluate(
         .collect();
     let records: Vec<_> = cases[..cases.len() - 1].iter().map(|c| c.actual).collect();
     let input = json!({"donor": donor, "current_strategy": incumbent, "actual_councils": records, "mechanics_version":learning::MECHANICS_VERSION}).to_string();
-    let reflected = match call(ProposalScope::ValleyReflection, REFLECTION_SYSTEM, &input) {
+    let reflected = match call(
+        ProposalScope::ValleyReflection,
+        REFLECTION_SYSTEM,
+        &input,
+        None,
+    ) {
         Ok(text) => text,
         Err(reason) => return Finished::rejected(reason, attempts),
     };
@@ -1004,16 +1022,37 @@ fn evaluate(
     let old = learning::strategy_prompt(base, incumbent);
     let new = learning::strategy_prompt(base, Some(lesson));
     let mut evaluate_case = |case: &Case| -> Result<[ReplayMetrics; 2], &'static str> {
+        // Live, training and holdout share the exact captured native mask,
+        // the same fixed tuning and strict JSON grammar. Never replay a v4
+        // archive or accept an observation with mismatched eligible actions.
+        let snapshot: genesis_core::Snapshot =
+            serde_json::from_str(&case.capture.snapshot).map_err(|_| "invalid_evidence")?;
+        let world = Simulation::restore(snapshot).map_err(|_| "invalid_evidence")?;
+        let props = genesis_ai::available_proposals_for(&world, AgentId::Tribe(donor));
+        let available: Vec<_> = props.iter().map(|p| p.wire_json()).collect();
+        let observation: Value =
+            serde_json::from_str(&case.capture.observation).map_err(|_| "invalid_evidence")?;
+        if observation["available_actions"] != json!(available) {
+            return Err("action_mask_mismatch");
+        }
         let a = call(
             ProposalScope::ValleyCouncil,
             &old,
             &case.capture.observation,
+            Some(available.clone()),
         )?;
         let b = call(
             ProposalScope::ValleyCouncil,
             &new,
             &case.capture.observation,
+            Some(available),
         )?;
+        if [&a, &b]
+            .iter()
+            .any(|raw| !Proposal::parse(raw).is_ok_and(|p| props.contains(&p)))
+        {
+            return Err("action_unavailable");
+        }
         Ok([
             learning::replay(&case.capture.snapshot, donor, case.capture.round, &a)?,
             learning::replay(&case.capture.snapshot, donor, case.capture.round, &b)?,
@@ -1263,7 +1302,21 @@ mod tests {
                         let own = forecast["donor"].as_u64().unwrap() as usize - 1;
                         let safe = forecast["stock_if_share"][own].as_u64().unwrap()
                             >= forecast["living"][own].as_u64().unwrap().max(4);
-                        json!({"action":"granary","choice":if candidate && (safe || always_share) {"share"} else {"keep"}}).to_string()
+                        {
+                            let share = json!({"action":"granary","choice":"share"});
+                            let keep = json!({"action":"granary","choice":"keep"});
+                            let actions = input.get("available_actions").and_then(Value::as_array);
+                            if candidate
+                                && (safe || always_share)
+                                && actions.is_none_or(|a| a.contains(&share))
+                            {
+                                share.to_string()
+                            } else if actions.is_none_or(|a| a.contains(&keep)) {
+                                keep.to_string()
+                            } else {
+                                json!({"action":"wait"}).to_string()
+                            }
+                        }
                     };
                     let response=json!({"choices":[{"message":{"role":"assistant","content":content},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":4}}).to_string();
                     write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(),response).unwrap();
@@ -1810,7 +1863,7 @@ mod tests {
             std::env::temp_dir().join(format!("genesis-learning-meta-{}", std::process::id()));
         std::fs::create_dir(&scratch).unwrap();
         let path = scratch.join("world.sqlite");
-        // Previous learning mechanics remain untouched and v4 uses a fresh sidecar.
+        // Previous learning mechanics remain untouched and v5 uses a fresh sidecar.
         let old_sidecar = path.with_file_name(format!(
             "{}.learning.sqlite",
             path.file_name().unwrap().to_string_lossy()

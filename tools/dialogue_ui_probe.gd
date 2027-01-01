@@ -126,12 +126,23 @@ func _run() -> void:
 		check(list.item_count==1 and list.get_item_text(0).contains("等待回覆" if zh else "Awaiting reply"),"meeting state not localized")
 		check(panel.evidence_text().contains("等待回覆" if zh else "Awaiting reply"),"meeting state missing in evidence")
 		check(panel.selected_turn().is_empty(),"pending meeting fabricated a turn")
-	var raw_fixture={"id":"stale-fixture","actor_kind":"tribe","actor_id":1,"tick":100,"evaluated_tick":251,"observation_age_ticks":151,"response_received":true,"status":"stale","source":"model","model":"fixture","profile":"a","latency_ms":11551,"error_kind":"stale"}
+	var raw_fixture={"id":"stale-fixture","actor_kind":"tribe","actor_id":1,"tick":100,"evaluated_tick":251,"observation_age_ticks":151,"response_received":true,"status":"stale","source":"model","model":"fixture","profile":"a","latency_ms":11551,"error_kind":"stale","thinking_strength":"deep","max_output_tokens":512,"timeout_ms":45000,"reasoning_support":"unverified","thinking_enabled":false,"reasoning_budget_applied":null,"available_action_count":3}
 	win._set_dialogue_view(false)
 	win._filtered=[raw_fixture]
 	win._select(0)
 	check(win._status.text.contains("251") and win._status.text.contains("151"),"actual evaluated tick/observation age unavailable")
 	check(win._status.text.contains("Model replied") or win._status.text.contains("模型已回覆"),"expired model reply not distinguished")
+	check(win._status.text.contains("512") and win._status.text.contains("45000") and (win._status.text.contains("Deep") or win._status.text.contains("深度")),"actual request strength/cap/timeout missing")
+	check(win._status.text.contains("Ordinary inference") or win._status.text.contains("一般推論"),"unknown capability fabricated thinking support")
+	check(win._status.text.contains("expired") or win._status.text.contains("過期"),"public stale cause missing")
+	var overrun:=raw_fixture.merged({"error_kind":"output_budget_exceeded","status":"rejected","completion_tokens":535,"reasoning_present":true},true)
+	win._filtered=[overrun]
+	win._select(0)
+	check(win._status.text.contains("512") and win._status.text.contains("535") and (win._status.text.contains("exceeded") or win._status.text.contains("超過")),"reported overshoot distinct from requested cap")
+	check(win._status.text.contains("presence only") or win._status.text.contains("僅存在證據"),"reasoning presence not separately shown")
+	win._filtered=[{"id":"wait-fixture","actor_kind":"tribe","actor_id":1,"tick":101,"status":"local_rules","source":"local_rules","error_kind":"no_available_actions"}]
+	win._select(0)
+	check(win._status.text.contains("without inference") or win._status.text.contains("不發送推論"),"plural no-available-actions reason missing")
 	panel.set_data({"enabled":false,"groups":[]},124)
 	await settle()
 	check(list.item_count==0 and panel.selected_group().is_empty(),"disabled or new world retained old conversation")

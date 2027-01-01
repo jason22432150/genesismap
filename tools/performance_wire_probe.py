@@ -17,8 +17,9 @@ def exercise_performance_wire(engine, client):
     probes = Counter()
     errors = []
     lock = threading.Lock()
-    limits = {"fixture-low": 96, "fixture-balanced": 128, "fixture-high": 128,
-              "fixture-switch": None, "fixture-down": 96}
+    # Thinking strength is independent of worker capacity; all five cases use fixed Fast.
+    limits = {name: 128 for name in ("fixture-low", "fixture-balanced", "fixture-high",
+                                     "fixture-switch", "fixture-down")}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
@@ -36,6 +37,7 @@ def exercise_performance_wire(engine, client):
             self.wfile.write(body)
         def do_POST(self):
             model = None
+            counted = False
             try:
                 size = int(self.headers["Content-Length"])
                 if not 0 < size <= 65536: raise ValueError("oversized request")
@@ -44,15 +46,16 @@ def exercise_performance_wire(engine, client):
                 maximum = data["max_tokens"]
                 if self.path != "/v1/chat/completions" or self.headers.get("Authorization") is not None:
                     raise ValueError("unexpected path or authorization")
-                if model not in limits or maximum not in (96, 128) or (limits[model] is not None and maximum != limits[model]):
+                if model not in limits or maximum != limits[model] or data.get("temperature") != 0:
                     raise ValueError("incorrect preset output limit")
                 if [m["role"] for m in data["messages"]] != ["system", "user"] or any(k in data for k in ("tools", "tool_calls", "functions")):
                     raise ValueError("unapproved request fields")
                 obs = json.loads(data["messages"][1]["content"])
-                if obs["scope"] not in ("tribe", "resident") or "id" not in obs:
+                if obs["scope"] not in ("tribe", "resident") or "id" not in obs or {"action":"wait"} not in obs["available_actions"] or len(obs["available_actions"]) <= 1:
                     raise ValueError("missing actual observation")
                 with lock:
                     active[model] += 1
+                    counted = True
                     peak[model] = max(peak[model], active[model])
                     received[model] += 1
                 time.sleep(0.30)
@@ -71,7 +74,7 @@ def exercise_performance_wire(engine, client):
                 with lock: errors.append(str(exc))
                 self.send_error(400)
             finally:
-                if model in limits:
+                if counted:
                     with lock: active[model] -= 1
     base=Path(__file__).resolve().parents[1]/"target"
     base.mkdir(exist_ok=True)

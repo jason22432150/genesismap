@@ -428,6 +428,23 @@ func _value(row: Dictionary,key: String) -> String:
 	var v=row.get(key)
 	return "—" if v==null else str(int(v))
 
+func _strength_text(raw:String) -> String:
+	match raw:
+		"fast":return _tr("快速","Fast")
+		"balanced":return _tr("平衡","Balanced")
+		"deep":return _tr("深度","Deep")
+		_:return _tr("未記錄","Not recorded")
+
+func _public_failure_reason(code:String) -> String:
+	match code:
+		"timeout":return _tr("此次請求逾時，未收到可用回覆；無法據此判定服務離線。","Request timed out without a usable reply; service offline is not established.")
+		"stale","stale_proposal":return _tr("模型提案已過期：觀察或具體目標不再有效。","Model proposal expired: observation or specific target is no longer valid.")
+		"action_unavailable":return _tr("此動作不在派發當時允許的清單，未執行。","Action was not allowed in the dispatch-time list; not executed.")
+		"no_available_action","no_available_actions":return _tr("當時沒有可用模型行動，由原生規則處理，不發送推論。","No model action was available; native rules handled it without inference.")
+		"output_budget_exceeded":return _tr("服務回報輸出 token 超過請求上限；拒絕提案。","Provider-reported output tokens exceeded the requested cap; proposal rejected.")
+		"native_rejected","unauthorized":return _tr("原生引擎重新檢查後拒絕；不代表連線失敗。","Native engine rejected the action on revalidation; not a connection failure.")
+	return ""
+
 func _select(index: int) -> void:
 	if index<0 or index>=_filtered.size():return
 	var row: Dictionary=_filtered[index]
@@ -441,7 +458,19 @@ func _select(index: int) -> void:
 		_status.text+="\n"+_tr("處理 Tick：","Evaluated tick: ")+_value(row,"evaluated_tick")
 		if row.get("observation_age_ticks")!=null:
 			_status.text+=" · "+_tr("觀察相隔 Tick：","Observation age (ticks): ")+_value(row,"observation_age_ticks")
-	if row.get("error_kind")!=null:_status.text+="\n"+_tr("錯誤類別：","Error category: ")+str(row.error_kind)
+	if row.get("thinking_strength")!=null:
+		_status.text+="\n"+_tr("實際請求強度：%s · 請求輸出上限 %s token · 逾時 %s ms","Actual request strength: %s · requested output cap %s tokens · timeout %s ms")%[_strength_text(str(row.thinking_strength)),_value(row,"max_output_tokens"),_value(row,"timeout_ms")]
+		_status.text+="\n"+(_tr("已向確認相容的模型要求思考。","Requested thinking from a confirmed compatible model.") if row.get("thinking_enabled",false) else _tr("一般推論請求（未要求模型思考）。","Ordinary inference request (thinking not requested)."))
+		if row.get("reasoning_present") is bool:
+			_status.text+="\n"+(_tr("回覆具有獨立推理欄位（僅存在證據，未顯示內容）。","Reply contained a separate reasoning field (presence only; content not displayed).") if row.reasoning_present else _tr("回覆未顯示獨立推理欄位。","No separate reasoning field observed in the reply."))
+		if row.get("reasoning_budget_applied")!=null:_status.text+=" · "+_tr("實際推理預算 %s token","Applied reasoning budget %s tokens")%_value(row,"reasoning_budget_applied")
+		else:_status.text+=" · "+_tr("無已驗證推理預算","No verified reasoning budget")
+		if row.get("available_action_count")!=null:_status.text+="\n"+_tr("派發時可用行動：%s","Available actions at dispatch: %s")%_value(row,"available_action_count")
+		if row.get("learning_fixed",false):_status.text+=" · "+_tr("學習重播固定設定","Fixed learning replay settings")
+	if row.get("error_kind")!=null:
+		_status.text+="\n"+_tr("錯誤類別：","Error category: ")+str(row.error_kind)
+		var why:=_public_failure_reason(str(row.error_kind))
+		if not why.is_empty():_status.text+="\n"+why
 	var local:=_is_local(row)
 	_observation.text=_tr("離線規則：沒有送出模型觀察。","Offline rule: no model observation sent.") if local else str(row.get("observation",""))
 	if not local and not bool(row.get("request_prepared",not _observation.text.is_empty())):

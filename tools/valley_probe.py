@@ -26,7 +26,8 @@ def exercise_valley(check):
                 assert forecast["donor"] == observation["id"] == (round_no - 1) % 2 + 1
                 assert forecast["settle_tick"] == round_no * 60 and 0 <= forecast["gift_if_share"] <= 6
                 assert observation["valley"]["goal"] in ("cooperative_resilience", "reciprocal_resilience")
-                assert "Return one strict JSON object only" in data["messages"][0]["content"]
+                assert "Return exactly one strict JSON object from native available_actions only" in data["messages"][0]["content"]
+                assert {"action": "granary", "choice": choice} in observation["available_actions"]
                 assert "native maximum transfers, not obligations" in data["messages"][0]["content"]
                 if model == "granary-west" and round_no >= 2:
                     return self.send_error(400)
