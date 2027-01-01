@@ -711,3 +711,273 @@ fn observed_preflight_never_emits_secret_labels_or_rejected_prompt_and_does_not_
     assert!(!metadata.join(" ").contains(SECRET));
     worker.join().unwrap();
 }
+
+#[test]
+fn capacity_backend_key_is_opaque_and_conservatively_groups_origins() {
+    let profile = |alias: &str, url: &str, model: &str, keyed: bool| {
+        Profile::new(alias, url, model, keyed, 1000).unwrap()
+    };
+    let a = profile(
+        "one",
+        "http://localhost:8001/v1/chat/completions",
+        "first",
+        false,
+    );
+    let b = profile(
+        "two",
+        "http://127.0.0.1:8001/alternate/v1/chat/completions",
+        "second",
+        true,
+    );
+    let c = profile(
+        "three",
+        "http://[::1]:8001/v1/chat/completions",
+        "third",
+        false,
+    );
+    let key = a.backend_key();
+    assert_eq!(key, b.backend_key());
+    assert_eq!(key, c.backend_key());
+    assert!(!key.contains("localhost"));
+    assert_eq!(key.len(), "backend:".len() + 16);
+    assert!(!key.contains("chat/completions"));
+    assert_ne!(
+        profile("x", "https://loopback:8001/v1/chat/completions", "x", true).backend_key(),
+        profile(
+            "x",
+            "https://localhost:8001/v1/chat/completions",
+            "x",
+            false
+        )
+        .backend_key()
+    );
+    assert_ne!(
+        key,
+        profile(
+            "one",
+            "http://localhost:8002/v1/chat/completions",
+            "first",
+            false
+        )
+        .backend_key()
+    );
+    assert_ne!(
+        key,
+        profile(
+            "one",
+            "https://localhost:8001/v1/chat/completions",
+            "first",
+            false
+        )
+        .backend_key()
+    );
+    assert_eq!(
+        profile(
+            "x",
+            "https://EXAMPLE.COM:443/v1/chat/completions",
+            "a",
+            true
+        )
+        .backend_key(),
+        profile("y", "https://example.com/v1/chat/completions", "b", true).backend_key()
+    );
+    assert_ne!(
+        profile("x", "https://example.com/v1/chat/completions", "a", true).backend_key(),
+        profile("x", "https://example.org/v1/chat/completions", "a", true).backend_key()
+    );
+}
+
+fn read_get_headers(stream: &mut TcpStream) -> String {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+        assert!(head.len() <= 16_384);
+    }
+    String::from_utf8(head).unwrap()
+}
+
+fn probe_profile(url: &str) -> Profile {
+    Profile::new("capacity", url, "fixture", false, 1000)
+        .unwrap()
+        .with_compatibility(ProviderCompatibility::LlamaCpp)
+}
+
+#[test]
+fn capacity_probe_reads_only_get_slots_and_returns_clamped_typed_count() {
+    let (url, worker) = server(|mut stream| {
+        let headers = read_get_headers(&mut stream);
+        assert!(headers.starts_with("GET /slots HTTP/1.1\r\n"));
+        assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+        let slots = (0..6)
+            .map(|id| {
+                serde_json::json!({
+                    "id": id, "is_processing": id % 2 == 0,
+                    "n_ctx": 16384, "prompt": "private-ish slot text must not escape"
+                })
+            })
+            .collect::<Vec<_>>();
+        respond(
+            &mut stream,
+            "200 OK",
+            &serde_json::to_string(&slots).unwrap(),
+        );
+    });
+    assert_eq!(probe_slots(&probe_profile(&url)), Ok(4));
+    worker.join().unwrap();
+
+    let (url, worker) = server(|mut stream| {
+        assert!(read_get_headers(&mut stream).starts_with("GET /slots "));
+        respond(&mut stream, "200 OK", r#"[{"id":0,"is_processing":true}]"#);
+    });
+    assert_eq!(probe_slots(&probe_profile(&url)), Ok(1));
+    worker.join().unwrap();
+}
+
+#[test]
+fn capacity_probe_invalid_oversized_and_unsupported_fail_closed() {
+    for (body, expected) in [
+        ("[]".to_owned(), ProviderError::InvalidResponse),
+        (r#"{"slots":1}"#.to_owned(), ProviderError::InvalidResponse),
+        (
+            r#"[{"id":"0","is_processing":false}]"#.to_owned(),
+            ProviderError::InvalidResponse,
+        ),
+        (r#"[{"id":0}]"#.to_owned(), ProviderError::InvalidResponse),
+        (
+            r#"[{"id":0,"is_processing":"false"}]"#.to_owned(),
+            ProviderError::InvalidResponse,
+        ),
+        (
+            r#"[{"id":0,"is_processing":false},{"id":0,"is_processing":true}]"#.to_owned(),
+            ProviderError::InvalidResponse,
+        ),
+        (
+            serde_json::to_string(
+                &(0..65)
+                    .map(|id| serde_json::json!({"id":id,"is_processing":false}))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+            ProviderError::InvalidResponse,
+        ),
+        (
+            "x".repeat(MAX_HTTP_RESPONSE + 1),
+            ProviderError::ResponseTooLarge,
+        ),
+    ] {
+        let (url, worker) = server(move |mut stream| {
+            assert!(read_get_headers(&mut stream).starts_with("GET /slots "));
+            // A client may terminate as soon as it reads an excessive length.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        assert_eq!(probe_slots(&probe_profile(&url)), Err(expected));
+        worker.join().unwrap();
+    }
+    let (url, worker) = server(|mut stream| {
+        assert!(read_get_headers(&mut stream).starts_with("GET /slots "));
+        respond(&mut stream, "404 Not Found", "{}");
+    });
+    assert_eq!(
+        probe_slots(&probe_profile(&url)),
+        Err(ProviderError::HttpStatus(404))
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn capacity_probe_does_not_forward_redirect_or_touch_untrusted_profiles() {
+    let destination = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    destination.set_nonblocking(true).unwrap();
+    let remote = destination.local_addr().unwrap();
+    let (url, worker) = server(move |mut stream| {
+        assert!(read_get_headers(&mut stream).starts_with("GET /slots "));
+        write!(stream,"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{remote}/never\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    assert_eq!(
+        probe_slots(&probe_profile(&url)),
+        Err(ProviderError::Redirect)
+    );
+    worker.join().unwrap();
+    assert_eq!(
+        destination.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    for (url, keyed, compatibility) in [
+        (
+            format!("{base}/v1/chat/completions"),
+            false,
+            ProviderCompatibility::Standard,
+        ),
+        (
+            format!("{base}/v1/chat/completions"),
+            true,
+            ProviderCompatibility::LlamaCpp,
+        ),
+        (
+            format!("{base}/alternate/v1/chat/completions"),
+            false,
+            ProviderCompatibility::LlamaCpp,
+        ),
+        (
+            "https://example.com/v1/chat/completions".to_owned(),
+            true,
+            ProviderCompatibility::LlamaCpp,
+        ),
+    ] {
+        let p = Profile::new("x", &url, "fixture", keyed, 1000)
+            .unwrap()
+            .with_compatibility(compatibility);
+        assert_eq!(probe_slots(&p), Err(ProviderError::InvalidProfile));
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn capacity_probe_timeout_is_bounded_by_profile() {
+    let (url, worker) = server(|mut stream| {
+        assert!(read_get_headers(&mut stream).starts_with("GET /slots "));
+        thread::sleep(Duration::from_millis(350));
+    });
+    let p = Profile::new("x", &url, "fixture", false, 100)
+        .unwrap()
+        .with_compatibility(ProviderCompatibility::LlamaCpp);
+    assert_eq!(probe_slots(&p), Err(ProviderError::Timeout));
+    worker.join().unwrap();
+}
+
+#[test]
+fn capacity_probe_tailnet_refuses_unverified_transport() {
+    let p = Profile::new_with_tailscale_http(
+        "x",
+        "http://100.64.0.1:8001/v1/chat/completions",
+        "fixture",
+        false,
+        100,
+        true,
+    )
+    .unwrap()
+    .with_compatibility(ProviderCompatibility::LlamaCpp);
+    // On builds unable to establish the approved route, the probe cannot
+    // make HTTP requests. Do not attempt network activity against a real IP in
+    // this test: only assert the unsupported platform's fixed error.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    assert_eq!(probe_slots(&p), Err(ProviderError::TailnetUnsupported));
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    assert!(p.uses_tailscale_http());
+}

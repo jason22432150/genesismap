@@ -14,6 +14,25 @@ macro_rules! words {
   #[serde(rename_all="snake_case")] pub enum $n {$($v),+}
  };
 }
+// Session-only host-authorized mutual agreement; deliberately not a Command
+// or ModelAction wire variant. A pending meeting never enters Snapshot::pending.
+words!(BilateralAgreement { Pact, Peace });
+impl BilateralAgreement {
+    pub fn kind(self) -> DiplomaticKind {
+        match self {
+            Self::Pact => DiplomaticKind::Pact,
+            Self::Peace => DiplomaticKind::Peace,
+        }
+    }
+    pub fn expected_relation(self) -> RelationStatus {
+        match self {
+            Self::Pact => RelationStatus::Neutral,
+            Self::Peace => RelationStatus::Hostile,
+        }
+    }
+}
+const MEETING_CONTACT_RANGE: u64 = 24;
+
 words!(SocialChoice {
     Befriend,
     Betray,
@@ -684,7 +703,217 @@ impl Civilization {
     }
 }
 
+// Canonical, deterministic living peers shared by normal civic action
+// selection and the dispatch-time host target preview.
+fn civic_peers(tribes: &[Tribe], residents: &[Resident], id: u64) -> Vec<u64> {
+    let Some(source) = tribes.iter().find(|t| t.id == id) else {
+        return Vec::new();
+    };
+    let living_ids: BTreeSet<_> = residents
+        .iter()
+        .filter(|r| r.health > 0)
+        .filter_map(|r| r.tribe_id)
+        .collect();
+    let mut others = tribes
+        .iter()
+        .filter(|t| t.id != id && living_ids.contains(&t.id))
+        .map(|t| (distance(source.x, source.y, t.x, t.y), t.id))
+        .collect::<Vec<_>>();
+    others.sort_unstable();
+    others.into_iter().map(|(_, id)| id).collect()
+}
+fn directed_civic(choice: CivilizationChoice) -> bool {
+    matches!(
+        choice,
+        CivilizationChoice::Trade
+            | CivilizationChoice::Pact
+            | CivilizationChoice::Betray
+            | CivilizationChoice::Peace
+            | CivilizationChoice::DeclareWar
+    )
+}
+fn civic_diplomatic_kind(
+    choice: CivilizationChoice,
+    status: RelationStatus,
+) -> Option<DiplomaticKind> {
+    Some(match (choice, status) {
+        (CivilizationChoice::Pact, RelationStatus::Neutral) => DiplomaticKind::Pact,
+        (CivilizationChoice::Betray, RelationStatus::Allied) => DiplomaticKind::Betray,
+        (CivilizationChoice::Betray | CivilizationChoice::DeclareWar, RelationStatus::Neutral) => {
+            DiplomaticKind::DeclareWar
+        }
+        (CivilizationChoice::Peace, RelationStatus::Hostile) => DiplomaticKind::Peace,
+        _ => return None,
+    })
+}
+fn civic_trade_order(a: &Tribe, b: &Tribe, residents: &[Resident]) -> Option<TribeAction> {
+    let items = [
+        Commodity::Food,
+        Commodity::Wood,
+        Commodity::Stone,
+        Commodity::Planks,
+    ];
+    for offer in items {
+        for request in items {
+            if offer == request
+                || a.economy.stock.count(offer) < a.economy.stock.count(request).saturating_add(2)
+                || b.economy.stock.count(request) < b.economy.stock.count(offer).saturating_add(2)
+            {
+                continue;
+            }
+            if economy::check_trade(a, b, residents, (offer, 2), (request, 2)).is_ok() {
+                return Some(TribeAction::Trade {
+                    from: a.id,
+                    to: b.id,
+                    offer,
+                    offer_count: 2,
+                    request,
+                    request_count: 2,
+                });
+            }
+        }
+    }
+    None
+}
+
 impl Simulation {
+    /// Exact current relation evidence; avoids cloning the entire table.
+    pub fn relation_record(&self, actor: u64, peer: u64) -> Option<Relation> {
+        self.relations.record(actor, peer)
+    }
+
+    /// The host may offer a meeting only between living, contactable
+    /// civilizations. This answers a read-only eligibility question.
+    pub fn bilateral_contact(&self, actor: u64, peer: u64) -> bool {
+        let Some(civ) = self.civilization.as_ref() else {
+            return false;
+        };
+        if actor == peer || actor == 0 || peer == 0 {
+            return false;
+        }
+        let Some(a) = self.tribes.iter().find(|t| t.id == actor) else {
+            return false;
+        };
+        let Some(b) = self.tribes.iter().find(|t| t.id == peer) else {
+            return false;
+        };
+        if !civ.cultures.contains_key(&actor)
+            || !civ.cultures.contains_key(&peer)
+            || distance(a.x, a.y, b.x, b.y) > MEETING_CONTACT_RANGE
+        {
+            return false;
+        }
+        let mut alive = [false, false];
+        for (_, resident) in self.world.query::<&Resident>().iter() {
+            if resident.health == 0 {
+                continue;
+            }
+            if resident.tribe_id == Some(actor) {
+                alive[0] = true;
+            }
+            if resident.tribe_id == Some(peer) {
+                alive[1] = true;
+            }
+            if alive == [true, true] {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Apply only the exact, host-authorized mutual pact or peace. The host
+    /// owns session/ticket/consent validation and must call this at the current
+    /// simulation boundary, never via an untrusted model or serialized queue.
+    /// The native relation and culture rules remain the only state authority.
+    pub fn settle_bilateral_agreement(
+        &mut self,
+        actor: u64,
+        target: u64,
+        agreement: BilateralAgreement,
+    ) -> Event {
+        let action = DiplomaticAction {
+            actor,
+            target,
+            kind: agreement.kind(),
+        };
+        let rejected = |reason| Event {
+            tick: self.tick,
+            kind: EventKind::Diplomacy {
+                event: DiplomaticEvent::Rejected {
+                    action,
+                    origin: DiplomaticOrigin::Model,
+                    reason,
+                },
+            },
+        };
+        if actor == target {
+            return rejected(DiplomaticRejection::SameTribe);
+        }
+        if !self.tribes.iter().any(|t| t.id == actor) || !self.tribes.iter().any(|t| t.id == target)
+        {
+            return rejected(DiplomaticRejection::UnknownTribe);
+        }
+        let residents = self.residents();
+        if !living(&residents, actor) || !living(&residents, target) {
+            return rejected(DiplomaticRejection::Extinct);
+        }
+        if !self.bilateral_contact(actor, target) {
+            return rejected(DiplomaticRejection::InvalidTransition);
+        }
+        let c = self
+            .civilization
+            .as_ref()
+            .expect("contact validates civilization");
+        for id in [actor, target] {
+            let last = c.cultures[&id].last_model_decision;
+            if last != 0 && self.tick.saturating_sub(last) < CIVIC_PERIOD {
+                return rejected(DiplomaticRejection::Cooldown);
+            }
+        }
+        // Existing relation gate checks exact pair, transition and cooldown.
+        // No alternate target selection and no resource transfer.
+        let event = self.relations.decide(
+            &self.tribes,
+            |t| living(&residents, t),
+            action,
+            self.tick,
+            DiplomaticOrigin::Model,
+        );
+        if matches!(event, DiplomaticEvent::Changed { .. }) {
+            let c = self.civilization.as_mut().expect("validated civilization");
+            for id in [actor, target] {
+                let culture = c.cultures.get_mut(&id).expect("validated culture");
+                if agreement == BilateralAgreement::Peace
+                    && !self
+                        .relations
+                        .hostile_pairs()
+                        .any(|(a, b)| a == id || b == id)
+                {
+                    culture.stance = BattleStance::Peaceful;
+                }
+                culture.last_decision = self.tick;
+                culture.last_model_decision = self.tick;
+                culture.legitimacy = culture.legitimacy.saturating_add(5).min(100);
+            }
+            c.record(Story {
+                tick: self.tick,
+                actor,
+                target,
+                scope: Scope::Tribe,
+                action: match agreement {
+                    BilateralAgreement::Pact => StoryAction::Pact,
+                    BilateralAgreement::Peace => StoryAction::Peace,
+                },
+                model: true,
+                amount: 0,
+            });
+        }
+        Event {
+            tick: self.tick,
+            kind: EventKind::Diplomacy { event },
+        }
+    }
+
     pub fn civilization(&self) -> Option<&Civilization> {
         self.civilization.as_ref()
     }
@@ -854,11 +1083,93 @@ impl Simulation {
         }
         true
     }
+    /// Preview the same deterministic, fully eligible current target the
+    /// ordinary model-directed policy would select. Host stores this value at
+    /// dispatch; the model itself supplies neither IDs nor trade parameters.
+    pub fn civic_expected_target(&self, id: u64, choice: CivilizationChoice) -> Option<u64> {
+        if !directed_civic(choice)
+            || (choice == CivilizationChoice::DeclareWar && !self.combat_enabled)
+        {
+            return None;
+        }
+        let c = self.civilization.as_ref()?;
+        let culture = c.cultures.get(&id)?;
+        let last = culture.last_model_decision;
+        let residents = self.residents();
+        if !living(&residents, id) || (last != 0 && self.tick.saturating_sub(last) < CIVIC_PERIOD) {
+            return None;
+        }
+        let source = self.tribes.iter().find(|t| t.id == id)?;
+        civic_peers(&self.tribes, &residents, id)
+            .into_iter()
+            .find(|&target| {
+                let status = self.relations.status(id, target);
+                if choice == CivilizationChoice::Trade {
+                    status != RelationStatus::Hostile
+                        && self
+                            .tribes
+                            .iter()
+                            .find(|t| t.id == target)
+                            .is_some_and(|peer| {
+                                civic_trade_order(source, peer, &residents).is_some()
+                            })
+                } else {
+                    civic_diplomatic_kind(choice, status).is_some_and(|kind| {
+                        self.relations
+                            .allows(
+                                DiplomaticAction {
+                                    actor: id,
+                                    target,
+                                    kind,
+                                },
+                                self.tick,
+                            )
+                            .is_ok()
+                    })
+                }
+            })
+    }
+
+    /// Session-only host-authorized directed proposal. A changed candidate
+    /// invalidates the response; even native selection is restricted to the
+    /// exact peer. No serialized pending command can replay later.
+    pub fn settle_civic_target(
+        &mut self,
+        id: u64,
+        choice: CivilizationChoice,
+        expected_target: u64,
+    ) -> Option<Vec<Event>> {
+        if expected_target == 0 || self.civic_expected_target(id, choice) != Some(expected_target) {
+            return None;
+        }
+        let mut events = Vec::new();
+        self.civic_decision_scoped(id, choice, true, Some(expected_target), &mut events)
+            .then(|| {
+                events
+                    .into_iter()
+                    .map(|kind| Event {
+                        tick: self.tick,
+                        kind,
+                    })
+                    .collect()
+            })
+    }
+
     pub(crate) fn civic_decision(
         &mut self,
         id: u64,
         choice: CivilizationChoice,
         model: bool,
+        events: &mut Vec<EventKind>,
+    ) -> bool {
+        self.civic_decision_scoped(id, choice, model, None, events)
+    }
+    fn civic_decision_scoped(
+        &mut self,
+        id: u64,
+        choice: CivilizationChoice,
+        model: bool,
+        expected_target: Option<u64>,
         events: &mut Vec<EventKind>,
     ) -> bool {
         if self.civilization.is_none()
@@ -899,17 +1210,10 @@ impl Simulation {
         if !living(&residents, id) || (last != 0 && self.tick.saturating_sub(last) < CIVIC_PERIOD) {
             return false;
         }
-        let mut others: Vec<_> = self
-            .tribes
-            .iter()
-            .filter(|t| t.id != id && living(&residents, t.id))
-            .map(|t| t.id)
-            .collect();
-        let source = &self.tribes[(id - 1) as usize];
-        others.sort_by_key(|&other| {
-            let t = &self.tribes[(other - 1) as usize];
-            (distance(source.x, source.y, t.x, t.y), other)
-        });
+        let mut others = civic_peers(&self.tribes, &residents, id);
+        if let Some(target) = expected_target {
+            others.retain(|other| *other == target);
+        }
         let mut target = 0;
         let mut amount = 0;
         let action = match choice {
@@ -1050,47 +1354,20 @@ impl Simulation {
                 StoryAction::FoundNation
             }
             CivilizationChoice::Trade => {
-                let items = [
-                    Commodity::Food,
-                    Commodity::Wood,
-                    Commodity::Stone,
-                    Commodity::Planks,
-                ];
-                'targets: for other in others {
+                for other in others {
                     if self.relations.status(id, other) == RelationStatus::Hostile {
                         continue;
                     }
-                    for offer in items {
-                        for request in items {
-                            if offer == request {
-                                continue;
-                            }
-                            let a = &self.tribes[(id - 1) as usize].economy.stock;
-                            let b = &self.tribes[(other - 1) as usize].economy.stock;
-                            if a.count(offer) < a.count(request).saturating_add(2)
-                                || b.count(request) < b.count(offer).saturating_add(2)
-                            {
-                                continue;
-                            }
-                            let event = economy::apply(
-                                &mut self.map,
-                                &mut self.tribes,
-                                &residents,
-                                TribeAction::Trade {
-                                    from: id,
-                                    to: other,
-                                    offer,
-                                    offer_count: 2,
-                                    request,
-                                    request_count: 2,
-                                },
-                            );
-                            if !matches!(event, EconomyEvent::Rejected { .. }) {
-                                events.push(EventKind::Economy { event });
-                                target = other;
-                                amount = 2;
-                                break 'targets;
-                            }
+                    let a = &self.tribes[(id - 1) as usize];
+                    let b = &self.tribes[(other - 1) as usize];
+                    if let Some(order) = civic_trade_order(a, b, &residents) {
+                        let event =
+                            economy::apply(&mut self.map, &mut self.tribes, &residents, order);
+                        if !matches!(event, EconomyEvent::Rejected { .. }) {
+                            events.push(EventKind::Economy { event });
+                            target = other;
+                            amount = 2;
+                            break;
                         }
                     }
                 }
@@ -1123,19 +1400,8 @@ impl Simulation {
                             continue;
                         }
                     }
-                    let kind = match (choice, status) {
-                        (CivilizationChoice::Pact, RelationStatus::Neutral) => DiplomaticKind::Pact,
-                        (CivilizationChoice::Betray, RelationStatus::Allied) => {
-                            DiplomaticKind::Betray
-                        }
-                        (
-                            CivilizationChoice::Betray | CivilizationChoice::DeclareWar,
-                            RelationStatus::Neutral,
-                        ) => DiplomaticKind::DeclareWar,
-                        (CivilizationChoice::Peace, RelationStatus::Hostile) => {
-                            DiplomaticKind::Peace
-                        }
-                        _ => continue,
+                    let Some(kind) = civic_diplomatic_kind(choice, status) else {
+                        continue;
                     };
                     let action = DiplomaticAction {
                         actor: id,

@@ -109,6 +109,24 @@
 
 - P07-T49（使用者核准）：同一 `.env` 最多八組來源，原格式相容、編號排序、嚴格驗證、設定與嚮導選取草稿、逐一人工儲存與不同代理分配；不改寫真實 `.env`、不保存金鑰或授權。驗收 parser、雙語三尺寸與字級、舊單來源、零 HTTP、MCP、必要 CI。
 
+
+- P07-T48-R02（修訂；使用者已核准具體文件）：解決模型過期及原生對話重複；容量感知非同步調度、有限長期策略重新驗證、短期規則保留、狀態與時效證據、對話記憶與事件。驗收見 DESIGN；不另計任務總數。
+- P07-T50（新增；使用者已核准具體文件）：外交會議狀態機、兩部落輪流真實發言、雙方接受/拒絕/延期/決裂與核心結果、文明紀事；相依 T48-R02。遊戲內抽象政策與原生結算，不改原先 P08 完整外交與軍事的後續範圍。新增 1 項已定義的 P07 任務；已本機實作及驗證，必要遠端 CI／真實模型尚未驗證，暫不計入完整驗收完成數。
+
+#### 實作計畫（P07-T48-R02 / P07-T50）
+
+> 使用 superpowers:test-driven-development；每項先 RED、GREEN，獨立審查；遵循 docs/DESIGN.md 的同名規格。實際專案目錄與現有分支，不建立 /private/tmp worktree。使用 Rust 1.94.0、Godot 4.4.1，無新相依套件。
+
+| 順序 | 交付與檔案 | 必要 RED→GREEN 驗收 |
+|---|---|---|
+| 1 | 容量感知調度：`crates/ai/src/lib.rs`（現有 Scheduler poll 入口、保留舊 API），`crates/godot-bridge/src/ai_runtime.rs` (profile→同服務容量、真實 worker/learning 所有權)，`crates/ai-provider/src/lib.rs`（經核准 profile 的唯讀 slot metadata；只回數量、拒絕未知型別/超大回應）。 | `decision_gateway.rs`：一槽不同 alias 峰值1，不同服務各一槽可並行，不發送未派發項、合併待事件且新的 observation 隨時取得；降檔、重試、撤銷/profile 替換仍持有原 backend lease 直到普通/learning worker 實際退出、同 actor 公平性、零授權不發送；未知 /slots 維持1，HTTP 超時和 503 回退。保留歷史 1/2/4 全域測試。 |
+| 2 | 策略時效：`crates/ai/src/proposal.rs` 為各既有 proposal 定義短期／可重新驗證策略類別；`crates/ai/src/lib.rs` 的 complete/fresh/retry 保留短期100 Tick 與雙谷輪次，長期只可驗證的 action 用有限牆鐘與當前 typed 條件；`ai_runtime.rs` 的用途別 deadline/觀察摘要與實際證據、`ai_transcript.rs` 及 `client/ai_panel.gd`/`ai_transcript_window.gd` 狀態。 | `decision_gateway.rs`：150 Tick 後合規 SetPolicy 可採用，其他策略需按 DESIGN 閉合白名單及型別條件驗證；舊即時動作、不同目標（第三方 C 取代 B 不可把提案送 C）、世界世代、已死亡 actor、危機輪次、逾時（包含等於 monotonic deadline）不能採用；真正核心執行拒絕仍顯示拒絕。loopback 1/5/15/30s × 1/2/4/8×、非阻塞、負載及摘要品質比較、狀態區別。 |
+| 3 | 自然對話：`crates/godot-bridge/src/ai_dialogue.rs` 利用既有 Group/Turn 的有限歷史和真實事件；必要時 wire typed topic，不複製任意文字；UI 保留原生／模型來源。 | 100/500/1000 角色720 Tick，同 seed ledger 一致、snapshot 不變、同雙方近期同句不重複、狀態/關係事件觸發有依據、舊同組模型上下文 1/2/4 cap不退化、無外部請求增加。T48-R02 獨立驗證後提交。 |
+| 4 | 外交會議：先以 `crates/godot-bridge/src/ai_meeting.rs` 有界 typed session/state machine（使用既有 canonical Pair/世界世代及 typed public intent），`ai_runtime.rs` 透過容量與 budget 管理與會方輪流派發，`crates/ai/src/dialogue_wire.rs` 專用會議 scope 的 closed intent 結構化驗證；必要的雙方認可委託以 `crates/sim-core/src/diplomacy.rs`/既有模型 command gateway 檢查當前 pair 與原生結算，不讓一般自由模型控制指令。先驗證能力缺口再擴充最小原生 action。 | 兩部落、第三部落、同一槽與兩服務 fixture；same proposal token/version 雙方明確同意只提交一次 exact serial/pair/action；會議 scope 中一般 civic action 拒絕、未同意不得結算、拒絕與決裂分離；拒絕、會議 timeout、死者、角色重指派、已同意未 apply 時存檔/世界 read/load 不得重放（snapshot pending queue 風險）、外交關係變動、舊 ticket/duplicate 都不結算；有實際 native receipt 才完成；無模型時不冒充發言/同意。原生 snapshot 正常，任何交易資源守恆。 |
+| 5 | 會議監控與紀事：`client/ai_transcript_window.gd` 及既有手札/文明紀事資料流，唯讀會議狀態、真實發言、世界結果，保留舊分頁及多窗。`tools/dialogue_runtime_probe.gd`、`tools/dialogue_ui_probe.gd`、同現行 smoke/MCP。 | 繁中/英文 720/1120/1920×12/22/32；依真實 native events 顯示間接證據，拒絕與成功不混淆；對話不觸發推論、MCP 不擴權、視窗收合正常；離線、模型慢與快測試全過。T50 獨立複審、提交。 |
+
+全套驗證：`cargo test --workspace --locked`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --locked -p genesis-bridge`、`rustup run 1.94.0 python3 tools/run_client.py --fetch-engine --smoke` 及現有 Python/MCP E2E；交付前查實際 SHA 與 CI。文件列出未驗證實機/跨平台/外部服務，未經同意不 push、不打包。
+
 ### P08 經濟、政治與戰爭深化
 
 相依：P07

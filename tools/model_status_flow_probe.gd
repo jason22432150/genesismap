@@ -24,11 +24,13 @@ func _run():
 	app.settings_center.open("ai",app.active_section)
 	await settle()
 	var profiles:Array=[
-		{"id":"configured","model":"fixture-a","requests":0,"last_error_kind":null},
+		{"id":"configured","model":"fixture-a","requests":0,"last_error_kind":null,"backend_capacity":1,"capacity_status":"unverified","llama_cpp_compatibility":true},
 		{"id":"pending","model":"fixture-b","requests":1,"last_error_kind":null},
 		{"id":"attempted","model":"fixture-c","requests":2,"last_error_kind":null},
 		{"id":"timeout","model":"fixture-d","requests":1,"last_error_kind":"timeout"},
-		{"id":"accepted","model":"fixture-e","requests":1,"last_error_kind":null}]
+		{"id":"accepted","model":"fixture-e","requests":1,"last_error_kind":null,"backend_capacity":3,"capacity_status":"verified","capacity_age_ms":4500},
+		{"id":"stale","model":"fixture-f","requests":1,"last_error_kind":"stale_proposal","last_latency_ms":11551,"backend_capacity":1,"capacity_status":"unavailable"},
+		{"id":"transport","model":"fixture-g","requests":1,"last_error_kind":"unavailable","transport_errors":1,"last_latency_ms":900}]
 	var agents:Array=[
 		{"id":{"kind":"tribe","id":1},"assignment_id":"11","profile":"pending","external":true,"thinking":true,"in_flight":true},
 		{"id":{"kind":"tribe","id":2},"assignment_id":"22","profile":"attempted","external":true},
@@ -57,6 +59,16 @@ func _run():
 		check(not rows.contains("已由核心執行") if chinese else not rows.contains("Applied by core"),"old assignment report incorrectly attributed")
 		check(summary.contains("歷史決策") if chinese else summary.contains("Decision history"),"historical report context absent")
 		check(not rows.contains("catalog tested") and not rows.contains("清單測試成功"),"catalog success fabricated")
+		check(rows.contains("容量未驗證") if chinese else rows.contains("Capacity unverified"),"conservative capacity not explained")
+		check(rows.contains("已量測：3 槽") if chinese else rows.contains("Measured: 3 slots"),"verified physical capacity not shown")
+		check(rows.contains("容量無法取得") if chinese else rows.contains("Capacity unavailable"),"unavailable capacity not distinguished")
+		check(rows.contains("模型已回覆，但提案過期") if chinese else rows.contains("Model replied, but proposal expired"),"stale valid response mistaken for offline")
+		check(rows.contains("11551 ms"),"actual response latency missing")
+		var cap=app.find_child("AICapacityProbe",true,false)
+		check(cap!=null and app.debug_mcp.reg.types.get("AICapacityProbe")=="human_only" and not app.debug_mcp.reg.run("invoke",{"id":"AICapacityProbe"}).ok,"capacity control missing or not human-only")
+		for manual_id in ["AIMeetingPeer","AIMeetingStart"]:
+			check(app.find_child(manual_id,true,false)!=null and app.debug_mcp.reg.types.get(manual_id)=="human_only" and not app.debug_mcp.reg.run("invoke",{"id":manual_id}).ok,"meeting control missing or not human-only "+manual_id)
+
 		panel.refresh({"profiles":[],"agents":[],"reports":[]})
 		check(panel.profile_status.text.contains("離線規則") if chinese else panel.profile_status.text.contains("Offline rules"),"offline state not explicit")
 		app.settings_center.close()

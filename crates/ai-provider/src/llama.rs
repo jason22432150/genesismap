@@ -30,6 +30,7 @@ pub enum ProposalScope {
     DialogueResident,
     DialogueChronicleTribe,
     DialogueChronicleResident,
+    Meeting,
 }
 
 #[derive(Serialize)]
@@ -98,6 +99,59 @@ impl ProposalScope {
                             "mechanic":{"type":"string","enum":["surplus","spoilage","reciprocity","timing"]},
                             "evidence_round":{"type":"integer","minimum":1}
                         }, "required":["strategy","mechanic","evidence_round"]}),
+                },
+            };
+        }
+        if self == Self::Meeting {
+            // Disjoint closed objects: wait remains the only game action.
+            // A meeting response is a proposal to the host, never a native
+            // diplomacy command. Preserve optional speech without accepting
+            // arbitrary keys or relying on optional-schema converter behavior.
+            let mut branches = vec![action("wait", None)];
+            for mut branch in [
+                action(
+                    "wait",
+                    Some((
+                        "meeting_intent",
+                        json!({
+                            "type":"string",
+                            "enum":["invite","discuss","accept","decline","defer","end"]
+                        }),
+                    )),
+                ),
+                action(
+                    "wait",
+                    Some((
+                        "meeting_intent",
+                        json!({
+                            "type":"string","enum":["propose"]
+                        }),
+                    )),
+                ),
+            ] {
+                if branch["properties"]["meeting_intent"]["enum"] == json!(["propose"]) {
+                    branch["properties"]["proposal"] =
+                        json!({"type":"string","enum":["pact","peace"]});
+                    branch["required"]
+                        .as_array_mut()
+                        .expect("closed action")
+                        .push(json!("proposal"));
+                }
+                branches.push(branch.clone());
+                branch["properties"]["speech"] =
+                    json!({"type":"string","minLength":1,"maxLength":80});
+                branch["required"]
+                    .as_array_mut()
+                    .expect("closed action")
+                    .push(json!("speech"));
+                branches.push(branch);
+            }
+            return ResponseFormat {
+                format: "json_schema",
+                json_schema: Schema {
+                    name: "genesismap_meeting",
+                    strict: true,
+                    schema: json!({"anyOf":branches}),
                 },
             };
         }
@@ -305,5 +359,51 @@ mod dialogue_schema_tests {
             ProposalScope::ValleyReflection.dialogue(),
             ProposalScope::ValleyReflection
         );
+    }
+}
+
+#[cfg(test)]
+mod meeting_schema_tests {
+    use super::*;
+
+    #[test]
+    fn meeting_scope_only_allows_closed_wait_action_and_typed_intent() {
+        let scope = ProposalScope::Meeting;
+        assert_eq!(scope.dialogue(), scope);
+        let format = serde_json::to_value(scope.response_format()).unwrap();
+        let branches = format["json_schema"]["schema"]["anyOf"].as_array().unwrap();
+        assert_eq!(branches.len(), 5);
+        let bare = branches
+            .iter()
+            .find(|b| b["required"] == json!(["action"]))
+            .unwrap();
+        assert_eq!(bare["properties"].as_object().unwrap().len(), 1);
+        for branch in branches {
+            assert_eq!(branch["additionalProperties"], false);
+            assert_eq!(branch["properties"]["action"]["enum"], json!(["wait"]));
+            let required = branch["required"].as_array().unwrap();
+            let props = branch["properties"].as_object().unwrap();
+            assert_eq!(props.len(), required.len());
+            assert!(required
+                .iter()
+                .all(|name| props.contains_key(name.as_str().unwrap())));
+            if let Some(intent) = props.get("meeting_intent") {
+                if props.contains_key("proposal") {
+                    assert_eq!(intent["enum"], json!(["propose"]));
+                    assert_eq!(props["proposal"]["enum"], json!(["pact", "peace"]));
+                } else {
+                    assert_eq!(
+                        intent["enum"],
+                        json!(["invite", "discuss", "accept", "decline", "defer", "end"])
+                    );
+                }
+                if let Some(speech) = props.get("speech") {
+                    assert_eq!(speech["minLength"], 1);
+                    assert_eq!(speech["maxLength"], 80);
+                }
+            } else {
+                assert_eq!(props.len(), 1);
+            }
+        }
     }
 }

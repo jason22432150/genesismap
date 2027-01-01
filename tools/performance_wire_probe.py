@@ -14,6 +14,7 @@ def exercise_performance_wire(engine, client):
     active = Counter()
     peak = Counter()
     received = Counter()
+    probes = Counter()
     errors = []
     lock = threading.Lock()
     limits = {"fixture-low": 96, "fixture-balanced": 128, "fixture-high": 128,
@@ -21,6 +22,18 @@ def exercise_performance_wire(engine, client):
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
+        def do_GET(self):
+            if self.path != "/slots" or self.headers.get("Authorization") is not None:
+                with lock: errors.append("unexpected capacity probe path or auth")
+                self.send_error(400)
+                return
+            with lock: probes["slots"] += 1
+            body = json.dumps([{"id":i,"is_processing":False} for i in range(4)]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         def do_POST(self):
             model = None
             try:
@@ -74,9 +87,9 @@ def exercise_performance_wire(engine, client):
             if proc.returncode or "GENESIS_PERFORMANCE_WIRE_OK" not in proc.stdout or "SCRIPT ERROR:" in proc.stdout+proc.stderr:
                 raise RuntimeError("Native performance wire probe failed")
             expected={"fixture-low":6,"fixture-balanced":6,"fixture-high":6,"fixture-switch":6,"fixture-down":1}
-            if dict(received)!=expected or errors or any(peak[m]>n for m,n in {"fixture-low":1,"fixture-balanced":2,"fixture-high":4,"fixture-switch":4,"fixture-down":1}.items()):
-                raise RuntimeError(f"Wire contract counts={received}, peaks={peak}, errors={errors}")
-            print(f"GENESIS_PERFORMANCE_WIRE_HTTP_OK requests={sum(received.values())} peaks={dict(peak)}")
+            if dict(received)!=expected or probes["slots"]!=5 or errors or any(peak[m]>n for m,n in {"fixture-low":1,"fixture-balanced":2,"fixture-high":4,"fixture-switch":4,"fixture-down":1}.items()):
+                raise RuntimeError(f"Wire contract counts={received}, peaks={peak}, probes={probes}, errors={errors}")
+            print(f"GENESIS_PERFORMANCE_WIRE_HTTP_OK requests={sum(received.values())} capacity_get={probes['slots']} peaks={dict(peak)}")
         finally:
             server.shutdown()
             thread.join(timeout=5)

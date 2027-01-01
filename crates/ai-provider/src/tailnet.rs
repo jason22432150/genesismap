@@ -98,7 +98,7 @@ pub(super) fn request_models(target: Target, deadline: Instant) -> Result<Vec<u8
         || platform::verified_route(*target.0.ip()),
         |route| {
             let stream = platform::connect(route, target.0, deadline)?;
-            exchange_inner(stream, &target.0.to_string(), None, deadline)
+            exchange_inner(stream, &target.0.to_string(), RequestKind::Models, deadline)
         },
     )
 }
@@ -133,7 +133,34 @@ pub(super) fn request_models(target: Target, deadline: Instant) -> Result<Vec<u8
         || platform::verified_route(*target.0.ip(), deadline),
         |route| {
             let stream = platform::connect(route, target.0, deadline)?;
-            exchange_inner(stream, &target.0.to_string(), None, deadline)
+            exchange_inner(stream, &target.0.to_string(), RequestKind::Models, deadline)
+        },
+    )
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub(super) fn request_slots(_: Target, _: Instant) -> Result<Vec<u8>, ProviderError> {
+    Err(ProviderError::TailnetUnsupported)
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn request_slots(target: Target, deadline: Instant) -> Result<Vec<u8>, ProviderError> {
+    only_verified(
+        || platform::verified_route(*target.0.ip()),
+        |route| {
+            let stream = platform::connect(route, target.0, deadline)?;
+            exchange_inner(stream, &target.0.to_string(), RequestKind::Slots, deadline)
+        },
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn request_slots(target: Target, deadline: Instant) -> Result<Vec<u8>, ProviderError> {
+    only_verified(
+        || platform::verified_route(*target.0.ip(), deadline),
+        |route| {
+            let stream = platform::connect(route, target.0, deadline)?;
+            exchange_inner(stream, &target.0.to_string(), RequestKind::Slots, deadline)
         },
     )
 }
@@ -184,14 +211,21 @@ fn exchange(
     payload: Vec<u8>,
     deadline: std::time::Instant,
 ) -> Result<Vec<u8>, ProviderError> {
-    exchange_inner(stream, host, Some(payload), deadline)
+    exchange_inner(stream, host, RequestKind::Chat(payload), deadline)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+enum RequestKind {
+    Chat(Vec<u8>),
+    Models,
+    Slots,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn exchange_inner(
     stream: std::net::TcpStream,
     host: &str,
-    payload: Option<Vec<u8>>,
+    kind: RequestKind,
     deadline: std::time::Instant,
 ) -> Result<Vec<u8>, ProviderError> {
     use crate::MAX_HTTP_RESPONSE;
@@ -222,15 +256,20 @@ fn exchange_inner(
                 .await
                 .map_err(|_| E::Unavailable)?;
             tokio::spawn(connection);
-            let request = match &payload {
-                Some(_) => Request::post(PATH).header(header::CONTENT_TYPE, "application/json"),
-                None => Request::get("/v1/models"),
-            }
-            .header(header::HOST, host)
-            .header(header::ACCEPT, "application/json")
-            .header(header::CONNECTION, "close")
-            .body(Full::new(Bytes::from(payload.unwrap_or_default())))
-            .map_err(|_| E::InvalidRequest)?;
+            let (builder, payload) = match kind {
+                RequestKind::Chat(payload) => (
+                    Request::post(PATH).header(header::CONTENT_TYPE, "application/json"),
+                    payload,
+                ),
+                RequestKind::Models => (Request::get("/v1/models"), Vec::new()),
+                RequestKind::Slots => (Request::get("/slots"), Vec::new()),
+            };
+            let request = builder
+                .header(header::HOST, host)
+                .header(header::ACCEPT, "application/json")
+                .header(header::CONNECTION, "close")
+                .body(Full::new(Bytes::from(payload)))
+                .map_err(|_| E::InvalidRequest)?;
             let response = sender
                 .send_request(request)
                 .await

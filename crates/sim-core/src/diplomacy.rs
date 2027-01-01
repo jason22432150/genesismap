@@ -87,6 +87,10 @@ fn pair(a: u64, b: u64) -> (u64, u64) {
 }
 
 impl Relations {
+    pub(crate) fn record(&self, a: u64, b: u64) -> Option<Relation> {
+        self.0.get(&pair(a, b)).copied()
+    }
+
     pub(crate) fn restore(
         relations: Vec<Relation>,
         tribes: &[Tribe],
@@ -126,7 +130,7 @@ impl Relations {
             .iter()
             .filter_map(|(&key, r)| (r.status == RelationStatus::Hostile).then_some(key))
     }
-    fn allows(
+    pub(crate) fn allows(
         &self,
         action: DiplomaticAction,
         tick: u64,

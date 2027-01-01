@@ -435,6 +435,12 @@ func _select(index: int) -> void:
 	_selection=str(row.get("id",""))
 	_status.text="%s #%s  ·  Tick %d\n%s\n%s  ·  %s ms\n%s %s  /  %s %s" % [_scope_text(str(row.get("actor_kind",""))),str(int(row.get("actor_id",0))),int(row.get("tick",0)),_model_key(row),_status_text(str(row.get("status",""))),_value(row,"latency_ms"),_tr("輸入 token","Prompt tokens"),_value(row,"prompt_tokens"),_tr("輸出 token","Completion tokens"),_value(row,"completion_tokens")]
 	_status.text+="  ·  "+_tr("總 token","Total tokens")+" "+_value(row,"total_tokens")
+	if row.get("response_received",false):
+		_status.text+="\n"+_tr("模型已回覆；不代表提案已採用。","Model replied; this does not mean the proposal was applied.")
+	if row.get("evaluated_tick")!=null:
+		_status.text+="\n"+_tr("處理 Tick：","Evaluated tick: ")+_value(row,"evaluated_tick")
+		if row.get("observation_age_ticks")!=null:
+			_status.text+=" · "+_tr("觀察相隔 Tick：","Observation age (ticks): ")+_value(row,"observation_age_ticks")
 	if row.get("error_kind")!=null:_status.text+="\n"+_tr("錯誤類別：","Error category: ")+str(row.error_kind)
 	var local:=_is_local(row)
 	_observation.text=_tr("離線規則：沒有送出模型觀察。","Offline rule: no model observation sent.") if local else str(row.get("observation",""))

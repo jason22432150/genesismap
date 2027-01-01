@@ -516,6 +516,45 @@ pub(crate) fn check_build_at(
     Ok((i, placement, stock))
 }
 
+/// Pure trade preflight shared by native candidate selection and actual
+/// application. Return replacement stocks only after every condition holds.
+pub(crate) fn check_trade(
+    from: &Tribe,
+    to: &Tribe,
+    residents: &[Resident],
+    offer: (Commodity, u16),
+    request: (Commodity, u16),
+) -> Result<(Stock, Stock), EconomyRejection> {
+    use EconomyRejection as E;
+    if from.id == to.id {
+        return Err(E::TradeSameParty);
+    }
+    let (offer, offer_count) = offer;
+    let (request, request_count) = request;
+    if offer_count == 0 || request_count == 0 {
+        return Err(E::InvalidQuantity);
+    }
+    if offer == request {
+        return Err(E::TradeSameCommodity);
+    }
+    if !residents.iter().any(|r| live_member(r, from.id))
+        || !residents.iter().any(|r| live_member(r, to.id))
+    {
+        return Err(E::NoWorker);
+    }
+    let (a, b) = (&from.economy, &to.economy);
+    if !a.settlement || !b.settlement {
+        return Err(E::MissingBuilding);
+    }
+    let (mut sa, mut sb) = (a.stock, b.stock);
+    let (oc, rc) = (u32::from(offer_count), u32::from(request_count));
+    sa.remove(offer, oc).ok_or(E::NotEnoughStock)?;
+    sb.remove(request, rc).ok_or(E::NotEnoughStock)?;
+    sa.add(request, rc, a.capacity()).ok_or(E::InventoryFull)?;
+    sb.add(offer, oc, b.capacity()).ok_or(E::InventoryFull)?;
+    Ok((sa, sb))
+}
+
 fn checked_apply(
     map: &mut Map,
     tribes: &mut [Tribe],
@@ -639,30 +678,13 @@ fn checked_apply(
             request_count,
         } => {
             let (i, j) = (lookup(from)?, lookup(to)?);
-            if i == j {
-                return Err(E::TradeSameParty);
-            }
-            if offer_count == 0 || request_count == 0 {
-                return Err(E::InvalidQuantity);
-            }
-            if offer == request {
-                return Err(E::TradeSameCommodity);
-            }
-            if !residents.iter().any(|r| live_member(r, from))
-                || !residents.iter().any(|r| live_member(r, to))
-            {
-                return Err(E::NoWorker);
-            }
-            let (a, b) = (&tribes[i].economy, &tribes[j].economy);
-            if !a.settlement || !b.settlement {
-                return Err(E::MissingBuilding);
-            }
-            let (mut sa, mut sb) = (a.stock, b.stock);
-            let (oc, rc) = (u32::from(offer_count), u32::from(request_count));
-            sa.remove(offer, oc).ok_or(E::NotEnoughStock)?;
-            sb.remove(request, rc).ok_or(E::NotEnoughStock)?;
-            sa.add(request, rc, a.capacity()).ok_or(E::InventoryFull)?;
-            sb.add(offer, oc, b.capacity()).ok_or(E::InventoryFull)?;
+            let (sa, sb) = check_trade(
+                &tribes[i],
+                &tribes[j],
+                residents,
+                (offer, offer_count),
+                (request, request_count),
+            )?;
             tribes[i].economy.stock = sa;
             tribes[j].economy.stock = sb;
             Ok(EconomyEvent::Traded {

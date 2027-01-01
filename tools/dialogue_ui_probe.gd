@@ -113,6 +113,25 @@ func _run() -> void:
 		await RenderingServer.frame_post_draw
 		var shot: Image=win.get_texture().get_image()
 		check(shot!=null and not shot.is_empty() and shot.save_png(OS.get_cmdline_user_args()[0])==OK,"native fixture screenshot")
+
+	# Pending meeting must appear before anyone actually speaks; no fabricated turn.
+	var pending={"id":"meeting-pending","title_zh":"外交會議","title_en":"Diplomatic meeting","kind":"meeting","meeting_state":"awaiting_reply","meeting_reason":"", "participants":[{"kind":"tribe","id":1},{"kind":"tribe","id":2}],"turns":[],"events":[]}
+	for zh in [true,false]:
+		if app.chinese!=zh:app._toggle_language()
+		await settle()
+		pause.button_pressed=false
+		panel.set_data({"enabled":true,"groups":[pending]},123)
+		await settle()
+		check(list.item_count==1 and panel.selected_group()=="meeting-pending","pending empty meeting omitted")
+		check(list.item_count==1 and list.get_item_text(0).contains("等待回覆" if zh else "Awaiting reply"),"meeting state not localized")
+		check(panel.evidence_text().contains("等待回覆" if zh else "Awaiting reply"),"meeting state missing in evidence")
+		check(panel.selected_turn().is_empty(),"pending meeting fabricated a turn")
+	var raw_fixture={"id":"stale-fixture","actor_kind":"tribe","actor_id":1,"tick":100,"evaluated_tick":251,"observation_age_ticks":151,"response_received":true,"status":"stale","source":"model","model":"fixture","profile":"a","latency_ms":11551,"error_kind":"stale"}
+	win._set_dialogue_view(false)
+	win._filtered=[raw_fixture]
+	win._select(0)
+	check(win._status.text.contains("251") and win._status.text.contains("151"),"actual evaluated tick/observation age unavailable")
+	check(win._status.text.contains("Model replied") or win._status.text.contains("模型已回覆"),"expired model reply not distinguished")
 	panel.set_data({"enabled":false,"groups":[]},124)
 	await settle()
 	check(list.item_count==0 and panel.selected_group().is_empty(),"disabled or new world retained old conversation")

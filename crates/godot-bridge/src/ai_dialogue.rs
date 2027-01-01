@@ -33,36 +33,160 @@ mod tests {
 
     #[test]
     fn native_dialogue_is_bounded_deterministic_and_observational() {
-        let mut sim = fixture(1000);
-        let mut a = DialogueLedger::default();
-        let mut b = DialogueLedger::default();
-        assert!(!a.enabled());
-        a.set_enabled(true);
-        b.set_enabled(true);
-        for _ in 0..720 {
-            let events = sim.step();
-            let before = sim.snapshot();
-            a.observe_native(&sim, &events);
-            b.observe_native(&sim, &events);
-            assert!(before == sim.snapshot());
+        for population in [100, 500, 1000] {
+            let mut sim = fixture(population);
+            let mut a = DialogueLedger::default();
+            let mut b = DialogueLedger::default();
+            assert!(!a.enabled());
+            a.set_enabled(true);
+            b.set_enabled(true);
+            for _ in 0..720 {
+                let events = sim.step();
+                let before = sim.snapshot();
+                a.observe_native(&sim, &events);
+                b.observe_native(&sim, &events);
+                assert_eq!(before, sim.snapshot());
+                for group in &a.groups {
+                    assert!(group.turns.len() <= MAX_TURNS && group.events.len() <= MAX_EVENTS);
+                    let mut seen_zh = BTreeSet::new();
+                    let mut seen_en = BTreeSet::new();
+                    for turn in &group.turns {
+                        assert!(
+                            seen_zh.insert((turn.speaker, &turn.text_zh)),
+                            "repeated native speech: {}",
+                            turn.text_zh
+                        );
+                        assert!(
+                            seen_en.insert((turn.speaker, &turn.text_en)),
+                            "repeated native speech: {}",
+                            turn.text_en
+                        );
+                    }
+                }
+            }
+            assert_eq!(a.view(), b.view());
+            let view: Value = serde_json::from_str(&a.view()).unwrap();
+            let groups = view["groups"].as_array().unwrap();
+            assert!(!groups.is_empty());
+            assert!(groups.len() <= MAX_GROUPS);
+            assert!(groups
+                .iter()
+                .any(|g| g["turns"].as_array().unwrap().len() >= 2));
+            a.clear_world();
+            assert!(a.enabled());
+            assert!(serde_json::from_str::<Value>(&a.view()).unwrap()["groups"]
+                .as_array()
+                .unwrap()
+                .is_empty());
         }
-        assert_eq!(a.view(), b.view());
-        let view: Value = serde_json::from_str(&a.view()).unwrap();
-        let groups = view["groups"].as_array().unwrap();
-        assert!(!groups.is_empty());
-        assert!(groups.len() <= 24);
-        assert!(groups
+    }
+
+    #[test]
+    fn well_fed_neighbours_greet_and_context_changes_do_not_replay_recent_sentences() {
+        let mut snapshot = fixture(100).snapshot();
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        for (sample, tick) in (12..=240).step_by(12).enumerate() {
+            snapshot.tick = tick;
+            for tribe in &mut snapshot.tribes {
+                tribe.economy.stock.food = if sample % 2 == 0 { 8 } else { 0 };
+            }
+            let sim = Simulation::restore(snapshot.clone()).unwrap();
+            ledger.observe_native(&sim, &[]);
+        }
+        let group = ledger
+            .groups
             .iter()
-            .all(|g| g["turns"].as_array().unwrap().len() <= 16));
-        assert!(groups
+            .find(|g| g.pair.key() == "tribe:1:2")
+            .unwrap();
+        let first = group.turns.front().unwrap();
+        assert_eq!(first.intent, "greet");
+        assert!(!first.text_zh.contains("糧食") && !first.text_en.contains("food"));
+        assert!(group.turns.iter().any(|t| t.intent == "ask_aid"));
+        let mut seen_zh = BTreeSet::new();
+        let mut seen_en = BTreeSet::new();
+        for turn in &group.turns {
+            assert!(seen_zh.insert((turn.speaker, &turn.text_zh)));
+            assert!(seen_en.insert((turn.speaker, &turn.text_en)));
+        }
+    }
+
+    #[test]
+    fn stable_tribe_context_is_not_a_repeating_food_conversation() {
+        let mut snapshot = fixture(100).snapshot();
+        for tribe in &mut snapshot.tribes {
+            tribe.economy.stock.food = 0;
+        }
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        for tick in (12..=240).step_by(12) {
+            snapshot.tick = tick;
+            let sim = Simulation::restore(snapshot.clone()).unwrap();
+            ledger.observe_native(&sim, &[]);
+            assert_eq!(sim.snapshot(), snapshot);
+        }
+        let pair = Pair::new(AgentId::Tribe(1), AgentId::Tribe(2)).unwrap();
+        let group = ledger
+            .groups
             .iter()
-            .any(|g| g["turns"].as_array().unwrap().len() >= 2));
-        a.clear_world();
-        assert!(a.enabled());
-        assert!(serde_json::from_str::<Value>(&a.view()).unwrap()["groups"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+            .find(|group| group.pair == pair)
+            .unwrap();
+        assert_eq!(
+            group.turns.len(),
+            2,
+            "unchanged shortage kept creating conversations"
+        );
+        assert!(group.turns.iter().any(|turn| turn.intent == "ask_aid"));
+    }
+
+    #[test]
+    fn real_diplomatic_event_has_a_new_bilingual_topic() {
+        let mut sim = fixture(100);
+        while sim.tick() < 12 {
+            sim.step();
+        }
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        ledger.observe_native(&sim, &[]);
+        let mut before = sim.snapshot();
+        before.tick = 23;
+        sim = Simulation::restore(before).unwrap();
+        sim.queue(Command::Diplomacy {
+            action: genesis_core::DiplomaticAction {
+                actor: 1,
+                target: 2,
+                kind: genesis_core::DiplomaticKind::Pact,
+            },
+        })
+        .unwrap();
+        let events = sim.step();
+        assert_eq!(
+            sim.relation_status(1, 2),
+            genesis_core::RelationStatus::Allied
+        );
+        let snapshot = sim.snapshot();
+        ledger.observe_native(&sim, &events);
+        assert_eq!(sim.snapshot(), snapshot);
+        let group = ledger
+            .groups
+            .iter()
+            .find(|g| g.pair.key() == "tribe:1:2")
+            .unwrap();
+        assert!(group
+            .events
+            .iter()
+            .any(|v| v["text_zh"].as_str().unwrap().contains("同盟")));
+        let latest = group.turns.back().unwrap();
+        assert!(
+            latest.text_zh.contains("同盟") && latest.text_en.contains("alliance"),
+            "real relation change ignored in dialogue: {} / {}",
+            latest.text_zh,
+            latest.text_en
+        );
+        assert_eq!(
+            latest.facts.as_ref().unwrap()["actor"]["relation"],
+            "allied"
+        );
     }
 
     #[test]
@@ -323,7 +447,9 @@ mod tests {
 }
 
 use genesis_ai::{AgentId, PublicOutcome, PublicReport, Ticket};
-use genesis_core::{DiplomaticEvent, EconomyEvent, Event, EventKind, Resident, Simulation, Tribe};
+use genesis_core::{
+    DiplomaticEvent, EconomyEvent, Event, EventKind, RelationStatus, Resident, Simulation, Tribe,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, VecDeque};
 
@@ -511,10 +637,44 @@ impl Turn {
         (!self.intent.is_empty() && !matches!(self.status.as_str(),"failure"|"rejected"|"fallback"|"paused"|"cancelled"|"outcome_untracked")).then(||json!({"speaker_kind":kind(self.speaker),"speaker_id":self.speaker.subject(),"tick":self.tick,"intent":self.intent}))
     }
 }
+// Compare coarse, pair-normalized facts: movement, harmless numerical changes
+// and rotating the sampled speaker must not reopen the same conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResidentNeed {
+    hungry: bool,
+    tired: bool,
+    carries_food: bool,
+}
+impl ResidentNeed {
+    fn from(resident: &Resident) -> Self {
+        Self {
+            hungry: resident.hunger >= 70 && resident.food == 0,
+            tired: resident.energy < 30,
+            carries_food: resident.food > 0,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeState {
+    Resident([ResidentNeed; 2]),
+    Tribe {
+        food_low: [bool; 2],
+        relation: RelationStatus,
+    },
+}
+#[derive(Clone, Copy)]
+enum NativeEventTopic {
+    Trade,
+    Relation(RelationStatus),
+}
 struct Group {
     pair: Pair,
     turns: VecDeque<Turn>,
     events: VecDeque<Value>,
+    last_native_state: Option<NativeState>,
+    // Coalesce repeated observations until the next bounded native sample;
+    // the actual event list remains separate evidence.
+    pending_native_event: Option<(u64, NativeEventTopic)>,
 }
 impl Group {
     fn pending_peer_model(&self, actor: AgentId, tick: u64) -> Option<(usize, &Turn)> {
@@ -610,6 +770,8 @@ impl DialogueLedger {
             pair,
             turns: VecDeque::new(),
             events: VecDeque::new(),
+            last_native_state: None,
+            pending_native_event: None,
         });
         self.groups.back_mut().expect("inserted group")
     }
@@ -849,6 +1011,65 @@ impl DialogueLedger {
         });
         self.touch();
     }
+    /// Both turns must be new for their respective speaker. Never append just
+    /// one half of a synthetic conversation, and do not drop real model turns.
+    #[allow(clippy::too_many_arguments)]
+    fn native_exchange(
+        &mut self,
+        pair: Pair,
+        speaker: AgentId,
+        tick: u64,
+        state: NativeState,
+        intent: &str,
+        lines: [(&str, &str); 3],
+        reply: [(&str, &str); 3],
+        facts: (Value, Value),
+    ) {
+        let peer = pair.peer(speaker).expect("pair participant");
+        let group = self.group(pair);
+        let pending_event = group
+            .pending_native_event
+            .take()
+            .filter(|(at, _)| tick.saturating_sub(*at) <= 120);
+        if pending_event.is_none() && group.last_native_state == Some(state) {
+            return;
+        }
+        group.last_native_state = Some(state);
+        let choose = |choices: [(&str, &str); 3], who: AgentId| {
+            let start = ((tick / DIALOGUE_INTERVAL).wrapping_add(who.subject()) % 3) as usize;
+            (0..3).find_map(|offset| {
+                let (zh, en) = choices[(start + offset) % 3];
+                (!group
+                    .turns
+                    .iter()
+                    .any(|turn| turn.speaker == who && (turn.text_zh == zh || turn.text_en == en)))
+                .then(|| (zh.to_owned(), en.to_owned()))
+            })
+        };
+        let Some(first) = choose(lines, speaker) else {
+            return;
+        };
+        let Some(second) = choose(reply, peer) else {
+            return;
+        };
+        self.native_turn(
+            pair,
+            speaker,
+            tick,
+            intent,
+            first,
+            Some(json!({"actor":facts.0,"peer":facts.1})),
+        );
+        self.native_turn(
+            pair,
+            peer,
+            tick,
+            "share_news",
+            second,
+            Some(json!({"actor":facts.1,"peer":facts.0})),
+        );
+    }
+
     pub(crate) fn observe_native(&mut self, sim: &Simulation, events: &[Event]) {
         if !self.enabled {
             return;
@@ -856,20 +1077,22 @@ impl DialogueLedger {
         let mut attached = 0;
         for event in events {
             let info=match event.kind{
-                EventKind::Economy{event:EconomyEvent::Traded{from,to,offer,offer_count,request,request_count}}=>Some((from,to,format!("觀察到部落 {from} 與 {to} 交易：{offer_count} {}／{request_count} {}。",commodity_zh(offer),commodity_zh(request)),format!("Observed trade between tribes {from} and {to}: {offer_count} {offer:?} / {request_count} {request:?}."))),
-                EventKind::Diplomacy{event:DiplomaticEvent::Changed{action,from,to,..}}=>Some((action.actor,action.target,format!("觀察到外交關係：{} → {}。",relation_zh(from),relation_zh(to)),format!("Observed diplomatic relation: {from:?} → {to:?}."))),
+                EventKind::Economy{event:EconomyEvent::Traded{from,to,offer,offer_count,request,request_count}}=>Some((from,to,NativeEventTopic::Trade,format!("觀察到部落 {from} 與 {to} 交易：{offer_count} {}／{request_count} {}。",commodity_zh(offer),commodity_zh(request)),format!("Observed trade between tribes {from} and {to}: {offer_count} {offer:?} / {request_count} {request:?}."))),
+                EventKind::Diplomacy{event:DiplomaticEvent::Changed{action,from,to,..}}=>Some((action.actor,action.target,NativeEventTopic::Relation(to),format!("觀察到外交關係：{} → {}。",relation_zh(from),relation_zh(to)),format!("Observed diplomatic relation: {from:?} → {to:?}."))),
                 _=>None
             };
-            if let Some((a, b, zh, en)) = info {
-                if let Some(group) = Pair::new(AgentId::Tribe(a), AgentId::Tribe(b))
-                    .and_then(|p| self.groups.iter_mut().find(|g| g.pair == p))
-                {
-                    group
-                        .events
-                        .push_back(json!({"tick":event.tick,"text_zh":zh,"text_en":en}));
+            if let Some((a, b, topic, zh, en)) = info {
+                if let Some(pair) = Pair::new(AgentId::Tribe(a), AgentId::Tribe(b)) {
+                    let group = self.group(pair);
+                    let evidence = json!({"tick":event.tick,"text_zh":zh,"text_en":en});
+                    if group.events.contains(&evidence) {
+                        continue;
+                    }
+                    group.events.push_back(evidence);
                     if group.events.len() > MAX_EVENTS {
                         group.events.pop_front();
                     }
+                    group.pending_native_event = Some((event.tick, topic));
                     attached += 1;
                     if attached >= MAX_EVENTS {
                         break;
@@ -974,13 +1197,10 @@ impl DialogueLedger {
                     ]
                 } else if b.energy < 30 {
                     [
+                        ("我累壞了，真想歇一會。", "I'm worn out. I'd love a rest."),
+                        ("我沒多少力氣了。", "I'm running low on energy myself."),
                         (
-                            "我也累壞了，真想歇一會。",
-                            "I'm worn out too. I'd love a rest.",
-                        ),
-                        ("我也沒多少力氣了。", "I'm running low on energy myself."),
-                        (
-                            "老實說，我現在也想休息。",
+                            "老實說，我現在想休息。",
                             "Honestly, I could use a rest too.",
                         ),
                     ]
@@ -995,7 +1215,7 @@ impl DialogueLedger {
                             "What worries me most right now is having no food.",
                         ),
                         (
-                            "我也得想想怎麼填飽肚子。",
+                            "我得想想怎麼填飽肚子。",
                             "I need to think about getting something to eat too.",
                         ),
                     ]
@@ -1024,114 +1244,298 @@ impl DialogueLedger {
                         ),
                     ]
                 };
-                let (zh, en) = variant(lines, tick, a.id);
-                let (reply_zh, reply_en) = variant(reply, tick, b.id);
-                let facts_a = resident_facts(a, b);
-                let facts_b = resident_facts(b, a);
-                self.native_turn(
+                let mut needs = [ResidentNeed::from(a), ResidentNeed::from(b)];
+                // Carried food changes are relevant to dialogue only while one
+                // participant is hungry; routine pickups should not reopen greetings.
+                if !needs.iter().any(|need| need.hungry) {
+                    for need in &mut needs {
+                        need.carries_food = false;
+                    }
+                }
+                let state = NativeState::Resident(if pair.first == sa {
+                    needs
+                } else {
+                    [needs[1], needs[0]]
+                });
+                self.native_exchange(
                     pair,
                     sa,
                     tick,
+                    state,
                     intent,
-                    (zh.into(), en.into()),
-                    Some(json!({"actor":facts_a,"peer":facts_b})),
-                );
-                self.native_turn(
-                    pair,
-                    sb,
-                    tick,
-                    "share_news",
-                    (reply_zh.into(), reply_en.into()),
-                    Some(json!({"actor":facts_b,"peer":facts_a})),
+                    lines,
+                    reply,
+                    (resident_facts(a, b), resident_facts(b, a)),
                 );
             }
         }
         let tribes = living_tribes(sim, &residents);
-        if let Some(a) = tribes.get(sample % tribes.len().max(1)) {
-            if let Some(b) = tribe_peer(&tribes, a, sim.valley().is_some()) {
-                let (sa, sb) = (AgentId::Tribe(a.id), AgentId::Tribe(b.id));
-                let pair = Pair::new(sa, sb).expect("distinct tribes");
-                let (intent, lines) = if a.economy.stock.food < 4 {
-                    ("ask_aid",[("我們的糧食快不夠了。能談談彼此的情況嗎？","Our food is running low. Can we talk about how things stand?"),("糧倉裡沒剩多少了，我很擔心大家。","There's not much left in our stores. I'm worried about our people."),("眼下糧食吃緊，想聽聽你們怎麼看。","Food is tight for us. I'd like to hear what you think.")])
+        // Prioritize a real recently observed event rather than waiting for
+        // its participants to be selected by the ordinary round-robin sample.
+        let preferred = self
+            .groups
+            .iter()
+            .filter_map(|g| {
+                let (event_tick, _) = g.pending_native_event?;
+                if tick.saturating_sub(event_tick) > 120 {
+                    return None;
+                }
+                let a = tribes.iter().find(|t| t.id == g.pair.first.subject())?;
+                let b = tribes.iter().find(|t| t.id == g.pair.second.subject())?;
+                if !matches!(g.pair.first, AgentId::Tribe(_))
+                    || !((sim.valley().is_some() && matches!((a.id, b.id), (1, 2) | (2, 1)))
+                        || distance((a.x, a.y), (b.x, b.y)) <= TRIBE_RANGE)
+                {
+                    return None;
+                }
+                Some((event_tick, a, b))
+            })
+            .min_by_key(|(event_tick, a, b)| (*event_tick, a.id, b.id))
+            .map(|(_, a, b)| (a, b));
+        let ordinary = || {
+            let a = tribes.get(sample % tribes.len().max(1))?;
+            Some((a, tribe_peer(&tribes, a, sim.valley().is_some())?))
+        };
+        if let Some((a, b)) = preferred.or_else(ordinary) {
+            let (sa, sb) = (AgentId::Tribe(a.id), AgentId::Tribe(b.id));
+            let pair = Pair::new(sa, sb).expect("distinct tribes");
+            let relation = sim.relation_status(a.id, b.id);
+            let low = [a.economy.stock.food < 4, b.economy.stock.food < 4];
+            let state = NativeState::Tribe {
+                food_low: if pair.first == sa {
+                    low
                 } else {
-                    (
-                        "discuss",
-                        [
-                            (
-                                "我們現在還有糧食，你們那邊情況如何？",
-                                "We still have food. How are things on your side?",
-                            ),
-                            (
-                                "想跟你們聊聊糧食的事，最近還好嗎？",
-                                "I'd like to talk about food. How are you getting on?",
-                            ),
-                            (
-                                "我們手邊還有些糧食，你們那邊呢？",
-                                "We've still got some food. What about you?",
-                            ),
-                        ],
-                    )
-                };
-                let reply = if b.economy.stock.food < 4 {
-                    [
-                        (
-                            "說實話，我們的存糧也不多，心裡很不踏實。",
-                            "Honestly, our stores are low too. It's unsettling.",
-                        ),
-                        (
-                            "我們這邊的糧食也很吃緊。",
-                            "Food is tight on our side as well.",
-                        ),
-                        (
-                            "我們也正在擔心糧食不夠，這不好辦啊。",
-                            "We're worried about running short too. It's a difficult situation.",
-                        ),
-                    ]
-                } else if intent == "ask_aid" {
-                    [("我們目前還有些存糧。你們的情況有多嚴重？","We still have some food. How serious is your situation?"),("我們的糧倉還有糧食，先聽聽你們遇到什麼難處吧。","We still have food in storage. Let's hear what difficulties you're facing."),("聽起來很不容易。我們目前還有些糧食。","That sounds difficult. We still have some food at the moment.")]
-                } else {
-                    [
-                        (
-                            "我們手頭還有些糧食，暫時不用發愁。",
-                            "We still have some food. It's not an immediate worry.",
-                        ),
-                        (
-                            "目前還有存糧，你們想聊些什麼？",
-                            "We have food in storage for now. What did you want to discuss?",
-                        ),
-                        (
-                            "眼下還有糧食，能談談近況也好。",
-                            "We have food at the moment. It would be good to talk.",
-                        ),
-                    ]
-                };
-                let (zh, en) = variant(lines, tick, a.id);
-                let (reply_zh, reply_en) = variant(reply, tick, b.id);
-                let facts_a = tribe_facts(sim, a, b);
-                let facts_b = tribe_facts(sim, b, a);
-                self.native_turn(
-                    pair,
-                    sa,
-                    tick,
-                    intent,
-                    (zh.into(), en.into()),
-                    Some(json!({"actor":facts_a,"peer":facts_b})),
-                );
-                self.native_turn(
-                    pair,
-                    sb,
-                    tick,
-                    "share_news",
-                    (reply_zh.into(), reply_en.into()),
-                    Some(json!({"actor":facts_b,"peer":facts_a})),
-                );
-            }
+                    [low[1], low[0]]
+                },
+                relation,
+            };
+            let pending = self
+                .groups
+                .iter()
+                .find(|g| g.pair == pair)
+                .and_then(|g| g.pending_native_event)
+                .filter(|(event_tick, _)| tick.saturating_sub(*event_tick) <= 120)
+                .map(|(_, topic)| topic);
+            let (intent, lines, reply) = tribe_dialogue(low, relation, pending);
+            self.native_exchange(
+                pair,
+                sa,
+                tick,
+                state,
+                intent,
+                lines,
+                reply,
+                (tribe_facts(sim, a, b), tribe_facts(sim, b, a)),
+            );
         }
     }
 }
-fn variant<'a>(lines: [(&'a str, &'a str); 3], tick: u64, id: u64) -> (&'a str, &'a str) {
-    lines[((tick / DIALOGUE_INTERVAL).wrapping_add(id) % 3) as usize]
+
+type Lines = [(&'static str, &'static str); 3];
+
+fn tribe_dialogue(
+    low: [bool; 2],
+    relation: RelationStatus,
+    pending: Option<NativeEventTopic>,
+) -> (&'static str, Lines, Lines) {
+    if matches!(pending, Some(NativeEventTopic::Trade)) {
+        return (
+            "discuss",
+            [
+                (
+                    "剛才我們有過交易，想聽聽你們的看法。",
+                    "We've traded recently. I'd like to hear your thoughts.",
+                ),
+                (
+                    "先聊聊方才的交易吧。",
+                    "Let's talk about the trade we just had.",
+                ),
+                (
+                    "這次交易讓我們有機會再談談彼此的需求。",
+                    "That trade gives us a chance to discuss our needs.",
+                ),
+            ],
+            [
+                ("是啊，我們可以再談談。", "Yes, we can talk it through."),
+                (
+                    "想先聽聽你們對這筆交易的看法。",
+                    "I'd like to hear what you thought of that trade.",
+                ),
+                (
+                    "我們願意談談這次交易。",
+                    "We're happy to discuss the trade.",
+                ),
+            ],
+        );
+    }
+    let relation_event = matches!(pending, Some(NativeEventTopic::Relation(to)) if to == relation);
+    if relation == RelationStatus::Hostile {
+        return (
+            "caution",
+            [
+                (
+                    "我們目前的關係很緊張，得謹慎看待彼此的立場。",
+                    "Relations are hostile right now. We should be careful about our positions.",
+                ),
+                (
+                    "我們之間仍有敵對關係，先說清楚目前的情況吧。",
+                    "Hostility remains between us. Let's be clear where things stand.",
+                ),
+                (
+                    "眼下彼此不是盟友，交談需要格外留意。",
+                    "We're not allies at present. We need to speak with care.",
+                ),
+            ],
+            [
+                (
+                    "是的，我們知道目前仍是敵對關係。",
+                    "Yes, we know our relations are still hostile.",
+                ),
+                (
+                    "兩邊都得面對眼下緊張的關係。",
+                    "Both sides have to face these tense relations.",
+                ),
+                (
+                    "還是先釐清彼此的立場吧。",
+                    "Let's clarify where each side stands.",
+                ),
+            ],
+        );
+    }
+    if relation == RelationStatus::Allied && (relation_event || !low[0] && !low[1]) {
+        return (
+            "discuss",
+            [
+                (
+                    "我們已是同盟，想聽聽你們目前的想法。",
+                    "We have an alliance. I'd like to hear your thoughts.",
+                ),
+                (
+                    "既然是盟友，不妨談談彼此的近況。",
+                    "As allies, we could talk about how things are going.",
+                ),
+                (
+                    "我們之間有同盟關係，也該了解彼此的需要。",
+                    "We have an alliance, so we should understand one another's needs.",
+                ),
+            ],
+            [
+                (
+                    "同盟的關係確實值得彼此重視。",
+                    "Our alliance is certainly worth valuing.",
+                ),
+                (
+                    "我們都在同盟之中，可以交換近況。",
+                    "We're both in the alliance. We can exchange news.",
+                ),
+                (
+                    "既有同盟關係，先聽聽對方的看法吧。",
+                    "Given our alliance, let's listen to the other side.",
+                ),
+            ],
+        );
+    }
+    if relation_event && relation == RelationStatus::Neutral {
+        return ("discuss",
+            [("我們的外交關係已回到中立，想談談接下來的事。","Our relations have returned to neutral. I'd like to talk about what comes next."),
+             ("眼下彼此恢復了中立關係。","Relations between us are neutral again."),
+             ("關係有了變化，現在雙方處於中立。","Our relations have changed; both sides are now neutral.")],
+            [("是的，目前是中立關係。","Yes, our relations are currently neutral."),
+             ("我們也知道彼此已回到中立。","We're also aware that relations are neutral again."),
+             ("先從目前的中立關係談起吧。","Let's start with our current neutral relationship.")]);
+    }
+    let (intent, lines) = if low[0] {
+        (
+            "ask_aid",
+            [
+                (
+                    "我們的糧食快不夠了。能談談彼此的情況嗎？",
+                    "Our food is running low. Can we talk about how things stand?",
+                ),
+                (
+                    "糧倉裡沒剩多少了，我很擔心大家。",
+                    "There's not much left in our stores. I'm worried about our people.",
+                ),
+                (
+                    "眼下糧食吃緊，想聽聽你們怎麼看。",
+                    "Food is tight for us. I'd like to hear what you think.",
+                ),
+            ],
+        )
+    } else if low[1] {
+        (
+            "discuss",
+            [
+                (
+                    "想聽聽你們目前的糧食需求。",
+                    "I'd like to hear about your current food needs.",
+                ),
+                (
+                    "你們最近是不是遇到糧食問題？",
+                    "Have you been having food difficulties lately?",
+                ),
+                (
+                    "能不能先聊聊你們的糧食情況？",
+                    "Can we start by discussing your food situation?",
+                ),
+            ],
+        )
+    } else {
+        (
+            "greet",
+            [
+                ("最近村落過得如何？", "How has the village been lately?"),
+                (
+                    "難得碰面，聊聊彼此的近況吧。",
+                    "Now that we've met, let's catch up.",
+                ),
+                ("想聽聽你們最近的情況。", "I'd like to hear your news."),
+            ],
+        )
+    };
+    let reply = if low[1] {
+        [
+            (
+                "說實話，我們的存糧有些吃緊，心裡很不踏實。",
+                "Honestly, our stores are low. It's unsettling.",
+            ),
+            (
+                "我們這邊的糧食不多，得想想辦法。",
+                "Food is tight on our side. We need to think about what to do.",
+            ),
+            (
+                "我們正在擔心糧食不夠，這不好辦啊。",
+                "We're worried about running short. It's a difficult situation.",
+            ),
+        ]
+    } else if low[0] {
+        [
+            (
+                "我們目前還有些存糧。你們的情況有多嚴重？",
+                "We still have some food. How serious is your situation?",
+            ),
+            (
+                "我們的糧倉還有糧食，先聽聽你們遇到什麼難處吧。",
+                "We still have food in storage. Let's hear what difficulties you're facing.",
+            ),
+            (
+                "聽起來很不容易。我們目前還有些糧食。",
+                "That sounds difficult. We still have some food at the moment.",
+            ),
+        ]
+    } else {
+        [
+            ("是啊，聊聊近況也好。", "Yes, it would be good to catch up."),
+            ("我們想聽聽你們的消息。", "We'd like to hear your news."),
+            (
+                "難得能碰上，可以好好談談。",
+                "It's good to meet. We can have a chat.",
+            ),
+        ]
+    };
+    (intent, lines, reply)
 }
+
 fn resident_facts(a: &Resident, b: &Resident) -> Value {
     json!({"kind":"resident","id":a.id,"distance":distance((a.x,a.y),(b.x,b.y)),"hunger":a.hunger,"energy":a.energy,"health":a.health,"carried_food":a.food,"tribe_id":a.tribe_id})
 }

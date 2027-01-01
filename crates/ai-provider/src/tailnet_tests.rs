@@ -323,3 +323,42 @@ fn one_tailnet_deadline_bounds_stalled_response_frames() {
     );
     worker.join().unwrap();
 }
+
+#[test]
+fn existing_verified_stream_gets_only_fixed_catalog_and_capacity_paths() {
+    for (kind, path) in [
+        (RequestKind::Models, "/v1/models"),
+        (RequestKind::Slots, "/slots"),
+    ] {
+        let (socket, worker) = mock(move |mut incoming| {
+            incoming
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8];
+            while !head.ends_with(b"\r\n\r\n") {
+                incoming.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+                assert!(head.len() <= 16_384);
+            }
+            let heads = String::from_utf8(head).unwrap();
+            assert!(heads.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+            assert!(heads
+                .to_ascii_lowercase()
+                .contains(&format!("host: {PRIVATE_HOST}")));
+            assert!(!heads.to_ascii_lowercase().contains("authorization"));
+            assert!(!heads.to_ascii_lowercase().contains("cookie"));
+            incoming
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]")
+                .unwrap();
+        });
+        let result = exchange_inner(
+            socket,
+            PRIVATE_HOST,
+            kind,
+            Instant::now() + Duration::from_secs(3),
+        );
+        worker.join().unwrap();
+        assert_eq!(result.unwrap(), b"[]");
+    }
+}

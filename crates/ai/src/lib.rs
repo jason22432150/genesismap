@@ -9,7 +9,7 @@ mod proposal;
 use genesis_core::{Activity, Command, Economy, Event, EventKind, Simulation, Species};
 pub use proposal::{Proposal, MAX_RESPONSE_BYTES};
 use serde::Serialize;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const MAX_AGENTS: usize = 32;
 pub const MAX_IN_FLIGHT: usize = 4;
@@ -111,6 +111,88 @@ impl DecisionTiming {
 }
 
 const MAX_OBSERVATION_TICKS: u64 = 100;
+const STRATEGY_ATTEMPT_MS: u64 = 30_000;
+const STRATEGY_TOTAL_MS: u64 = 60_000;
+const DIRECTED_CHOICES: [genesis_core::CivilizationChoice; 5] = [
+    genesis_core::CivilizationChoice::Trade,
+    genesis_core::CivilizationChoice::Pact,
+    genesis_core::CivilizationChoice::Betray,
+    genesis_core::CivilizationChoice::Peace,
+    genesis_core::CivilizationChoice::DeclareWar,
+];
+const MAX_IMMEDIATE_EVENTS: usize = 64;
+
+fn directed_choice(proposal: Proposal) -> Option<(genesis_core::CivilizationChoice, usize)> {
+    let Proposal::Civilization { choice } = proposal else {
+        return None;
+    };
+    DIRECTED_CHOICES
+        .iter()
+        .position(|candidate| *candidate == choice)
+        .map(|index| (choice, index))
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct StrategyFacts {
+    nation: Option<genesis_core::Nation>,
+    civilization: Option<(genesis_core::BattleStance, genesis_core::Faith, Option<u64>)>,
+    combat_enabled: bool,
+    relations: Vec<(u64, genesis_core::RelationStatus)>,
+}
+
+impl StrategyFacts {
+    fn capture(world: &Simulation, actor: AgentId) -> Option<Self> {
+        let AgentId::Tribe(id) = actor else {
+            return None;
+        };
+        let tribe = world.tribes().into_iter().find(|t| t.id == id)?;
+        let civilization = world
+            .civilization()
+            .and_then(|c| c.cultures.get(&id))
+            .map(|culture| (culture.stance, culture.faith, culture.leader));
+        let mut relations = world
+            .relations()
+            .into_iter()
+            .filter_map(|r| {
+                if r.a == id {
+                    Some((r.b, r.status))
+                } else if r.b == id {
+                    Some((r.a, r.status))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        relations.sort_by_key(|r| r.0);
+        Some(Self {
+            nation: tribe.economy.nation,
+            civilization,
+            combat_enabled: world.combat_enabled(),
+            relations,
+        })
+    }
+
+    fn revalidates(&self, current: &Self, proposal: Proposal) -> bool {
+        match proposal {
+            Proposal::SetPolicy { policy } => {
+                self.nation.is_some_and(|n| n.policy != policy) && self.nation == current.nation
+            }
+            Proposal::Civilization {
+                choice:
+                    genesis_core::CivilizationChoice::Defend
+                    | genesis_core::CivilizationChoice::Withdraw,
+            } => {
+                self.combat_enabled
+                    && current.combat_enabled
+                    && self.civilization.is_some()
+                    && self.civilization == current.civilization
+                    && self.relations == current.relations
+            }
+            _ => false,
+        }
+    }
+}
+
 const MAX_ATTEMPTS_PER_DECISION: u8 = 2;
 const REPORT_CAP: usize = 64;
 const RETRY_DELAY_MS: u64 = 250;
@@ -315,6 +397,16 @@ impl Observation {
             }
         }
         serde_json::to_string(&wire)
+    }
+
+    /// Capacity-aware slow backend and meeting scope use the smallest
+    /// existing history caps. All present facts, neighbors and authoritative
+    /// typed observation remain intact regardless of configured preset.
+    pub fn wire_json_for_backend(
+        &self,
+        _preset: PerformancePreset,
+    ) -> Result<String, serde_json::Error> {
+        self.wire_json(PerformancePreset::Low)
     }
 
     fn dispute_target(&self) -> Option<u64> {
@@ -545,6 +637,33 @@ pub struct Request {
     /// Absolute deadline on the scheduler host's monotonically increasing
     /// millisecond clock. The worker must bound I/O by the allowance remaining.
     pub deadline_ms: u64,
+    // Trusted host metadata, deliberately excluded from legacy Request
+    // serialization. Runtime explicitly publishes this readonly evidence.
+    #[serde(skip)]
+    directed_targets: Option<[Option<u64>; DIRECTED_CHOICES.len()]>,
+}
+
+impl Request {
+    pub fn directed_targets_json(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        if let Some(targets) = self.directed_targets {
+            for (choice, target) in DIRECTED_CHOICES.into_iter().zip(targets) {
+                let Some(id) = target else {
+                    continue;
+                };
+                let key = match choice {
+                    genesis_core::CivilizationChoice::Trade => "trade",
+                    genesis_core::CivilizationChoice::Pact => "pact",
+                    genesis_core::CivilizationChoice::Betray => "betray",
+                    genesis_core::CivilizationChoice::Peace => "peace",
+                    genesis_core::CivilizationChoice::DeclareWar => "declare_war",
+                    _ => unreachable!("closed directed choice set"),
+                };
+                map.insert(key.to_owned(), serde_json::json!(id));
+            }
+        }
+        serde_json::Value::Object(map)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -598,6 +717,8 @@ pub struct PublicAgent {
     pub external: bool,
     pub paused: bool,
     pub pending: bool,
+    /// An eligible request not yet charged or dispatched because capacity is full.
+    pub waiting_for_capacity: bool,
     pub in_flight: bool,
     /// Its result can no longer act, but its physical worker still owns a slot.
     pub waiting_for_worker: bool,
@@ -616,6 +737,26 @@ struct Decision {
     started_ms: u64,
     timing: DecisionTiming,
     revision: u64,
+    // Populated only at actual dispatch under the capacity-aware policy.
+    strategy: Option<StrategyFacts>,
+    backend_aware: bool,
+    directed_targets: Option<[Option<u64>; DIRECTED_CHOICES.len()]>,
+}
+impl Decision {
+    fn attempt_ms(&self) -> u64 {
+        if self.strategy.is_some() {
+            STRATEGY_ATTEMPT_MS
+        } else {
+            self.timing.attempt_ms()
+        }
+    }
+    fn decision_ms(&self) -> u64 {
+        if self.strategy.is_some() {
+            STRATEGY_TOTAL_MS
+        } else {
+            self.timing.decision_ms()
+        }
+    }
 }
 struct Live {
     request: Request,
@@ -624,6 +765,9 @@ struct Live {
 
 struct Flight {
     ticket: Ticket,
+    // Captured when physically dispatched; never recomputed from an alias.
+    backend: String,
+    meeting: bool,
     timed_out: bool,
     revoked: bool,
 }
@@ -632,7 +776,7 @@ enum Work {
     Idle,
     Queued,
     Retry {
-        decision: Decision,
+        decision: Box<Decision>,
         attempt: u8,
         ready_ms: u64,
         last_error: ScheduleError,
@@ -651,6 +795,8 @@ struct Slot {
     followup_automatic: bool,
     major_event: bool,
     last_external_tick: Option<u64>,
+    last_external_ms: Option<u64>,
+    waiting_for_capacity: bool,
     revision: u64,
     used: u32,
     total_used: u64,
@@ -685,10 +831,21 @@ pub struct Scheduler {
     used_by_agent: BTreeMap<AgentId, u32>,
     total_by_agent: BTreeMap<AgentId, u64>,
     reports: VecDeque<PublicReport>,
+    // Immediate native events are session-only and drained by runtime.
+    // One directed settlement emits one event; reserve before mutation.
+    immediate_events: Vec<Event>,
     awaiting: BTreeMap<u64, PendingReceipt>,
     // Physical reservations are independent of logical tickets and survive
     // reassignment/reset until acknowledged by the host. At most MAX_IN_FLIGHT.
     flights: BTreeMap<AgentId, Flight>,
+    // Each alias identifies a host-validated backend; aliases share the most
+    // conservative declared capacity. Profile removal never changes a flight.
+    backend_assignments: BTreeMap<String, (String, usize)>,
+    backend_latency_ms: BTreeMap<String, u64>,
+    // Transient runtime gate for the non-current participants of a meeting.
+    meeting_blocked: BTreeSet<AgentId>,
+    backend_mode: bool,
+    priority_next: bool,
     profile_attempts: BTreeMap<String, u32>,
     total_attempts: u32,
     serial: u64,
@@ -728,6 +885,110 @@ impl Scheduler {
     }
     pub fn physical_workers(&self) -> usize {
         self.flights.len()
+    }
+
+    /// Read-only meeting admission. Neither an active (even revoked or timed
+    /// out) physical worker nor an ordinary proposal awaiting its native
+    /// receipt may be overtaken by a new meeting. An undispatched queued item
+    /// can instead become the first meeting turn without charging twice.
+    pub fn meeting_open_eligible(&self, actor: AgentId) -> bool {
+        matches!(actor, AgentId::Tribe(_))
+            && !self.flights.contains_key(&actor)
+            && !self.awaiting.values().any(|receipt| receipt.agent == actor)
+            && self.agents.get(&actor).is_some_and(|slot| {
+                slot.config.profile != LOCAL_PROFILE
+                    && !slot.paused
+                    && matches!(slot.work, Work::Idle | Work::Queued)
+                    && (slot.unlimited
+                        || (slot.used < slot.config.budget
+                            && self.total_attempts < MAX_GLOBAL_ATTEMPTS
+                            && self.profile_attempts(&slot.config.profile) < MAX_PROFILE_ATTEMPTS))
+            })
+    }
+
+    pub fn set_meeting_blocked(&mut self, blocked: &[AgentId]) {
+        self.meeting_blocked = blocked
+            .iter()
+            .copied()
+            .filter(|id| self.agents.contains_key(id))
+            .collect();
+    }
+
+    /// Host-supplied opaque backend identity and bounded service capacity.
+    /// A replacement alias does not alter previously dispatched leases.
+    pub fn set_backend_capacity(&mut self, profile: &str, backend: String, capacity: usize) {
+        self.backend_assignments.insert(
+            profile.to_owned(),
+            (backend, capacity.clamp(1, MAX_IN_FLIGHT)),
+        );
+        self.prune_backend_latency();
+    }
+
+    pub fn remove_backend_capacity(&mut self, profile: &str) {
+        self.backend_assignments.remove(profile);
+        self.prune_backend_latency();
+    }
+
+    fn prune_backend_latency(&mut self) {
+        self.backend_latency_ms.retain(|key, _| {
+            self.backend_assignments
+                .values()
+                .any(|(backend, _)| key == backend)
+        });
+    }
+
+    pub fn backend_latency(&self, profile: &str) -> Option<u64> {
+        self.backend_for_profile(profile)
+            .and_then(|key| self.backend_latency_ms.get(key).copied())
+    }
+
+    pub fn take_immediate_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.immediate_events)
+    }
+
+    pub fn backend_for_profile(&self, profile: &str) -> Option<&str> {
+        self.backend_assignments
+            .get(profile)
+            .map(|(key, _)| key.as_str())
+    }
+
+    fn backend_key<'a>(&'a self, profile: &'a str) -> &'a str {
+        self.backend_for_profile(profile).unwrap_or(profile)
+    }
+
+    pub fn backend_has_capacity(&self, profile: &str, reserved: &[(String, usize)]) -> bool {
+        if profile == LOCAL_PROFILE {
+            return true;
+        }
+        let key = self.backend_key(profile);
+        let capacity = self
+            .backend_assignments
+            .values()
+            .filter(|(backend, _)| backend == key)
+            .map(|(_, capacity)| *capacity)
+            .min()
+            .unwrap_or(1);
+        let physical = self.flights.values().filter(|f| f.backend == key).count();
+        let learning = reserved
+            .iter()
+            .filter(|(backend, _)| backend == key)
+            .fold(0usize, |sum, (_, n)| sum.saturating_add(*n));
+        physical.saturating_add(learning) < capacity
+    }
+
+    /// Smooth latency only for the current validated backend mapping. New
+    /// automatic requests by the same actor cannot outrun observed service
+    /// work, while explicit triggers and other actors remain eligible.
+    pub fn observe_backend_latency(&mut self, profile: &str, backend: &str, elapsed_ms: u64) {
+        if self.backend_for_profile(profile) != Some(backend) {
+            return;
+        }
+        let sample = elapsed_ms.clamp(250, STRATEGY_TOTAL_MS);
+        let previous = self
+            .backend_latency_ms
+            .entry(backend.to_owned())
+            .or_insert(sample);
+        *previous = previous.saturating_mul(3).saturating_add(sample) / 4;
     }
     pub fn configure(&mut self, config: AgentConfig) -> Result<(), ScheduleError> {
         self.configure_with_timing(config, DecisionTiming::Standard)
@@ -796,6 +1057,8 @@ impl Scheduler {
                 followup_automatic: false,
                 major_event: false,
                 last_external_tick: None,
+                last_external_ms: None,
+                waiting_for_capacity: false,
                 revision,
                 used,
                 total_used,
@@ -838,8 +1101,11 @@ impl Scheduler {
         self.used_by_agent.clear();
         self.total_by_agent.clear();
         self.reports.clear();
+        self.immediate_events.clear();
         self.awaiting.clear();
         self.cursor = None;
+        self.priority_next = false;
+        self.meeting_blocked.clear();
         for flight in self.flights.values_mut() {
             flight.revoked = true;
         }
@@ -905,7 +1171,9 @@ impl Scheduler {
                     paused: slot.paused,
                     pending: self.awaiting.values().any(|receipt| receipt.agent == id)
                         || slot.followup
+                        || slot.waiting_for_capacity
                         || matches!(slot.work, Work::Queued | Work::Retry { .. }),
+                    waiting_for_capacity: slot.waiting_for_capacity,
                     in_flight: flight.is_some(),
                     waiting_for_worker: flight
                         .is_some_and(|flight| flight.timed_out || flight.revoked),
@@ -948,6 +1216,30 @@ impl Scheduler {
                     self.publish(receipt.report(serial, event.tick, outcome));
                 }
                 continue;
+            }
+            // In the capacity-aware scheduler, actual diplomatic transitions
+            // and founding a nation are important context changes. Coalesce as
+            // a bool, not a new request; their automatic dispatch still obeys
+            // the configured period and service backpressure.
+            if self.backend_mode || !self.backend_assignments.is_empty() {
+                let changed = match event.kind {
+                    EventKind::Diplomacy {
+                        event: genesis_core::DiplomaticEvent::Changed { action, .. },
+                    } => [Some(action.actor), Some(action.target)],
+                    EventKind::Economy {
+                        event: genesis_core::EconomyEvent::Founded { tribe_id, .. },
+                    } => [Some(tribe_id), None],
+                    _ => [None, None],
+                };
+                for tribe in changed.into_iter().flatten() {
+                    let id = AgentId::Tribe(tribe);
+                    if world.valley().is_some() && matches!(id, AgentId::Tribe(1 | 2)) {
+                        continue;
+                    }
+                    if let Some(slot) = self.agents.get_mut(&id).filter(|slot| !slot.paused) {
+                        slot.major_event = true;
+                    }
+                }
             }
             let agent = match event.kind {
                 EventKind::TribeFounded { id, .. } => Some(AgentId::Tribe(id)),
@@ -1041,10 +1333,62 @@ impl Scheduler {
         self.report(agent, tick, outcome, Some(reason));
     }
     fn same_clock(world: &Simulation, decision: &Decision, now: u64) -> bool {
-        now.saturating_sub(decision.started_ms) < decision.timing.decision_ms()
+        let elapsed = now.saturating_sub(decision.started_ms);
+        elapsed < decision.timing.decision_ms()
+            && (decision.strategy.is_none() || elapsed < decision.timing.attempt_ms())
             && world.seed() == decision.seed
             && world.tick() >= decision.tick
             && world.tick() - decision.tick <= MAX_OBSERVATION_TICKS
+    }
+
+    fn strategy_fresh(
+        world: &Simulation,
+        decision: &Decision,
+        id: AgentId,
+        now: u64,
+        proposal: Proposal,
+    ) -> bool {
+        let Some(old) = &decision.strategy else {
+            return false;
+        };
+        if now.saturating_sub(decision.started_ms) >= decision.decision_ms()
+            || world.seed() != decision.seed
+            || world.tick() < decision.tick
+        {
+            return false;
+        }
+        // Scope and identity never rely on the model's supplied arguments.
+        let Some(Observation::Tribe {
+            id: actual_id,
+            species,
+            x,
+            y,
+            ..
+        }) = Observation::current(world, id)
+        else {
+            return false;
+        };
+        let Observation::Tribe {
+            id: original_id,
+            species: old_species,
+            x: old_x,
+            y: old_y,
+            ..
+        } = &decision.observation
+        else {
+            return false;
+        };
+        if (&actual_id, &species, &x, &y) != (original_id, old_species, old_x, old_y) {
+            return false;
+        }
+        if !world
+            .residents()
+            .iter()
+            .any(|r| r.tribe_id == Some(actual_id) && r.health > 0)
+        {
+            return false;
+        }
+        StrategyFacts::capture(world, id).is_some_and(|current| old.revalidates(&current, proposal))
     }
     fn fresh(world: &Simulation, decision: &Decision, id: AgentId, now: u64) -> bool {
         Self::same_clock(world, decision, now)
@@ -1066,10 +1410,10 @@ impl Scheduler {
             && now
                 .saturating_add(RETRY_DELAY_MS)
                 .saturating_sub(live.decision.started_ms)
-                < live.decision.timing.decision_ms()
+                < live.decision.decision_ms()
         {
             self.agents.get_mut(&id).expect("known agent").work = Work::Retry {
-                decision: live.decision,
+                decision: Box::new(live.decision),
                 attempt: live.request.attempt + 1,
                 ready_ms: now.saturating_add(RETRY_DELAY_MS),
                 last_error: error,
@@ -1122,7 +1466,33 @@ impl Scheduler {
         now_ms: u64,
         reserved: usize,
     ) -> Vec<Request> {
+        self.poll_internal(world, now_ms, reserved, None)
+    }
+
+    /// Capacity-aware host path. Learning leases are immutable opaque backend
+    /// keys plus counts, held until the host sees the real worker exit.
+    pub fn poll_with_backend_reservations(
+        &mut self,
+        world: &Simulation,
+        now_ms: u64,
+        reserved: &[(String, usize)],
+    ) -> Vec<Request> {
+        let total = reserved
+            .iter()
+            .fold(0usize, |sum, (_, n)| sum.saturating_add(*n));
+        self.poll_internal(world, now_ms, total, Some(reserved))
+    }
+
+    fn poll_internal(
+        &mut self,
+        world: &Simulation,
+        now_ms: u64,
+        reserved: usize,
+        backend_reserved: Option<&[(String, usize)]>,
+    ) -> Vec<Request> {
         let available = self.performance.max_in_flight().saturating_sub(reserved);
+        let backend_aware = backend_reserved.is_some();
+        self.backend_mode |= backend_aware;
         let now = self.now(now_ms);
         self.serial = self.serial.max(world.highest_pending_model_serial());
         let tick = world.tick();
@@ -1136,8 +1506,14 @@ impl Scheduler {
             .collect();
         for ticket in expired {
             if let Ok(live) = self.take_active(ticket) {
-                if let Some(flight) = self.flights.get_mut(&ticket.agent) {
+                let mut meeting = false;
+                if let Some(flight) = self
+                    .flights
+                    .get_mut(&ticket.agent)
+                    .filter(|f| f.ticket == ticket)
+                {
                     flight.timed_out = true;
+                    meeting = flight.meeting;
                 }
                 self.retry_or_fallback(
                     world,
@@ -1145,7 +1521,7 @@ impl Scheduler {
                     live,
                     now,
                     ScheduleError::Timeout,
-                    true,
+                    !meeting,
                 );
             }
         }
@@ -1160,7 +1536,7 @@ impl Scheduler {
                     decision,
                     last_error,
                     ..
-                } if now.saturating_sub(decision.started_ms) >= decision.timing.decision_ms() => {
+                } if now.saturating_sub(decision.started_ms) >= decision.decision_ms() => {
                     Some((id, *last_error))
                 }
                 _ => None,
@@ -1168,6 +1544,9 @@ impl Scheduler {
             .collect();
         for (id, reason) in exhausted {
             self.fallback(id, tick, reason);
+        }
+        for slot in self.agents.values_mut() {
+            slot.waiting_for_capacity = false;
         }
         let mut order: Vec<_> = self.agents.keys().copied().collect();
         if let Some(cursor) = self.cursor {
@@ -1183,7 +1562,7 @@ impl Scheduler {
         // opens an automatic decision in low mode. Aggregate once, bounded
         // by the native population cap, rather than repeat for each agent.
         let mut pressure = std::collections::BTreeSet::new();
-        if self.performance == PerformancePreset::Low
+        if (backend_aware || self.performance == PerformancePreset::Low)
             && self.flights.len() < available
             && self.agents.values().any(|s| {
                 s.config.profile != LOCAL_PROFILE
@@ -1191,9 +1570,11 @@ impl Scheduler {
                     && !s.paused
                     && matches!(s.work, Work::Idle)
                     && tick >= s.next_tick
-                    && s.last_external_tick.is_none_or(|last| {
-                        tick.saturating_sub(last) >= PerformancePreset::Low.default_period_ticks()
-                    })
+                    && (self.performance != PerformancePreset::Low
+                        || s.last_external_tick.is_none_or(|last| {
+                            tick.saturating_sub(last)
+                                >= PerformancePreset::Low.default_period_ticks()
+                        }))
             })
         {
             let mut needs = BTreeMap::<u64, (u32, bool)>::new();
@@ -1212,10 +1593,28 @@ impl Scheduler {
                 }
             }
         }
+        // Alternate priority rounds with ordinary round-robin so persistent
+        // major-event pressure cannot starve another tribe.
+        if backend_aware && self.priority_next {
+            order.sort_by_key(|id| {
+                let slot = &self.agents[id];
+                let major =
+                    slot.major_event || matches!(id, AgentId::Tribe(t) if pressure.contains(t));
+                !major
+            });
+        }
         for id in order {
-            if self.awaiting.values().any(|receipt| receipt.agent == id) {
+            if (backend_aware && self.meeting_blocked.contains(&id))
+                || self.awaiting.values().any(|receipt| receipt.agent == id)
+            {
                 continue;
             }
+            let profile = self.agents[&id].config.profile.as_str();
+            let local = profile == LOCAL_PROFILE;
+            let backend_available = backend_reserved
+                .is_none_or(|reserved| self.backend_has_capacity(profile, reserved));
+            let backend = self.backend_key(profile).to_owned();
+            let observed_latency = self.backend_latency_ms.get(&backend).copied().unwrap_or(0);
             let slot = self.agents.get_mut(&id).expect("known agent");
             if slot.paused {
                 continue;
@@ -1279,8 +1678,24 @@ impl Scheduler {
             if matches!(slot.work, Work::Active(_)) {
                 continue;
             }
-            let local = slot.config.profile == LOCAL_PROFILE;
-            if !local && (self.flights.len() >= available || self.flights.contains_key(&id)) {
+            if backend_aware
+                && !local
+                && !crisis_role
+                && valley_round.is_none()
+                && (matches!(slot.work, Work::Idle)
+                    || matches!(slot.work, Work::Queued) && slot.queued_automatic)
+                && slot
+                    .last_external_ms
+                    .is_some_and(|last| now.saturating_sub(last) < observed_latency)
+            {
+                continue;
+            }
+            if !local
+                && (!backend_available
+                    || self.flights.len() >= available
+                    || self.flights.contains_key(&id))
+            {
+                slot.waiting_for_capacity = backend_aware;
                 continue;
             }
             let (decision, attempt) = match std::mem::replace(&mut slot.work, Work::Idle) {
@@ -1303,7 +1718,7 @@ impl Scheduler {
                         self.fallback(id, tick, ScheduleError::Stale);
                         continue;
                     }
-                    (decision, attempt)
+                    (*decision, attempt)
                 }
                 Work::Idle | Work::Queued => {
                     if !crisis_role {
@@ -1333,6 +1748,28 @@ impl Scheduler {
                         continue;
                     };
                     slot.revision = revision;
+                    let strategy = if backend_aware
+                        && slot.timing == DecisionTiming::LlamaCpp
+                        && !observation.in_valley()
+                        && matches!(id, AgentId::Tribe(_))
+                    {
+                        StrategyFacts::capture(world, id)
+                    } else {
+                        None
+                    };
+                    let directed_targets = match id {
+                        AgentId::Tribe(actor)
+                            if backend_aware
+                                && observation.in_civilization()
+                                && !observation.in_valley() =>
+                        {
+                            Some(
+                                DIRECTED_CHOICES
+                                    .map(|choice| world.civic_expected_target(actor, choice)),
+                            )
+                        }
+                        _ => None,
+                    };
                     (
                         Decision {
                             observation,
@@ -1341,6 +1778,9 @@ impl Scheduler {
                             started_ms: now,
                             timing: slot.timing,
                             revision,
+                            strategy,
+                            backend_aware,
+                            directed_targets,
                         },
                         1,
                     )
@@ -1369,11 +1809,9 @@ impl Scheduler {
                     continue;
                 }
             }
-            let deadline_ms = now.saturating_add(decision.timing.attempt_ms()).min(
-                decision
-                    .started_ms
-                    .saturating_add(decision.timing.decision_ms()),
-            );
+            let deadline_ms = now
+                .saturating_add(decision.attempt_ms())
+                .min(decision.started_ms.saturating_add(decision.decision_ms()));
             if now >= deadline_ms {
                 self.fallback(id, tick, ScheduleError::Timeout);
                 continue;
@@ -1396,8 +1834,10 @@ impl Scheduler {
                 observation: decision.observation.clone(),
                 attempt,
                 deadline_ms,
+                directed_targets: decision.directed_targets,
             };
             slot.last_external_tick = Some(tick);
+            slot.last_external_ms = Some(now);
             slot.total_used = slot.total_used.saturating_add(1);
             self.total_by_agent.insert(id, slot.total_used);
             if !slot.unlimited {
@@ -1417,6 +1857,8 @@ impl Scheduler {
                 id,
                 Flight {
                     ticket,
+                    backend,
+                    meeting: false,
                     timed_out: false,
                     revoked: false,
                 },
@@ -1424,7 +1866,87 @@ impl Scheduler {
             self.cursor = Some(id);
             requests.push(request);
         }
+        if backend_aware && !requests.is_empty() {
+            self.priority_next = !self.priority_next;
+        }
         requests
+    }
+
+    /// Explicit runtime binding: only an exact current Chronicle tribe request
+    /// can be redirected to its separately authorized meeting protocol. Once
+    /// bound, it can no longer apply an ordinary model proposal.
+    pub fn bind_meeting_ticket(&mut self, ticket: Ticket) -> Result<(), ScheduleError> {
+        let Some(flight) = self.flights.get_mut(&ticket.agent) else {
+            return Err(ScheduleError::UnknownTicket);
+        };
+        if flight.ticket != ticket || flight.revoked || flight.timed_out {
+            return Err(ScheduleError::UnknownTicket);
+        }
+        let Some(slot) = self.agents.get(&ticket.agent) else {
+            return Err(ScheduleError::UnknownTicket);
+        };
+        let Work::Active(live) = &slot.work else {
+            return Err(ScheduleError::UnknownTicket);
+        };
+        if live.request.ticket != ticket
+            || slot.config.profile == LOCAL_PROFILE
+            || slot.paused
+            || !live.decision.backend_aware
+            || !matches!(ticket.agent, AgentId::Tribe(_))
+            || live.decision.observation.in_valley()
+            || !live.decision.observation.in_civilization()
+        {
+            return Err(ScheduleError::Unauthorized);
+        }
+        flight.meeting = true;
+        Ok(())
+    }
+
+    /// Retire a validated meeting turn without ever enqueueing a game action.
+    /// The host owns the meeting state machine and must separately validate
+    /// its exact pair, proposal token, assignment and native settlement.
+    pub fn complete_meeting_wait(
+        &mut self,
+        world: &Simulation,
+        ticket: Ticket,
+        now_ms: u64,
+    ) -> Result<(), ScheduleError> {
+        let Some(f) = self.flights.get(&ticket.agent) else {
+            return Err(ScheduleError::UnknownTicket);
+        };
+        if f.ticket != ticket {
+            return Err(ScheduleError::UnknownTicket);
+        }
+        if !f.meeting {
+            return Err(ScheduleError::Unauthorized);
+        }
+        let now = self.now(now_ms);
+        let live = self.acknowledge(ticket)?;
+        let error = if now >= live.request.deadline_ms
+            || now.saturating_sub(live.decision.started_ms) >= live.decision.decision_ms()
+        {
+            Some(ScheduleError::Timeout)
+        } else if world.seed() != live.decision.seed
+            || world.tick() < live.decision.tick
+            || !matches!(ticket.agent, AgentId::Tribe(id) if world.residents().iter().any(|r| r.tribe_id == Some(id) && r.health > 0))
+            || !Observation::current(world, ticket.agent)
+                .is_some_and(|o| live.decision.observation.civilization_identity(&o))
+        {
+            Some(ScheduleError::Stale)
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            self.fallback(ticket.agent, world.tick(), error);
+            return Err(error);
+        }
+        let receipt = PendingReceipt {
+            agent: ticket.agent,
+            assignment_id: self.agents[&ticket.agent].assignment_id,
+            action: Proposal::Wait,
+        };
+        self.publish(receipt.report(ticket.serial, world.tick(), PublicOutcome::Wait));
+        Ok(())
     }
 
     pub fn complete(
@@ -1435,7 +1957,15 @@ impl Scheduler {
         json: &str,
     ) -> Result<(), ScheduleError> {
         let now = self.now(now_ms);
+        let meeting = self
+            .flights
+            .get(&ticket.agent)
+            .is_some_and(|f| f.ticket == ticket && f.meeting);
         let live = self.acknowledge(ticket)?;
+        if meeting {
+            self.fallback(ticket.agent, world.tick(), ScheduleError::Unauthorized);
+            return Err(ScheduleError::Unauthorized);
+        }
         if now >= live.request.deadline_ms {
             self.retry_or_fallback(world, ticket.agent, live, now, ScheduleError::Timeout, true);
             return Err(ScheduleError::Timeout);
@@ -1462,7 +1992,59 @@ impl Scheduler {
             // Its mandate expires at the council boundary; the core rechecks
             // food and living members at settlement. Economic orders keep their
             // original stricter observation-freshness requirement.
-            if matches!(
+            let strategy_valid =
+                !valley && Self::strategy_fresh(world, &live.decision, ticket.agent, now, proposal);
+            if let Some((choice, index)) =
+                directed_choice(proposal).filter(|_| live.decision.backend_aware)
+            {
+                let AgentId::Tribe(actor) = ticket.agent else {
+                    return Err(ScheduleError::Unauthorized);
+                };
+                if !live.decision.observation.in_civilization() || valley {
+                    return Err(ScheduleError::Unauthorized);
+                }
+                // Directed native choices retain the short clock/same actor,
+                // but independently changing unrelated population/history no
+                // longer invalidates a still identical exact candidate.
+                if !Self::same_clock(world, &live.decision, now)
+                    || !Observation::current(world, ticket.agent)
+                        .is_some_and(|o| live.decision.observation.civilization_identity(&o))
+                {
+                    return Err(ScheduleError::Stale);
+                }
+                let expected = live
+                    .decision
+                    .directed_targets
+                    .and_then(|targets| targets[index])
+                    .ok_or(ScheduleError::Unauthorized)?;
+                if world.civic_expected_target(actor, choice) != Some(expected) {
+                    return Err(ScheduleError::Stale);
+                }
+                if self.immediate_events.len() >= MAX_IMMEDIATE_EVENTS {
+                    return Err(ScheduleError::WorldQueueFull);
+                }
+                let receipt = PendingReceipt {
+                    agent: ticket.agent,
+                    assignment_id: self.agents[&ticket.agent].assignment_id,
+                    action: proposal,
+                };
+                // This native API atomically rechecks the exact candidate
+                // at apply, mutates only on actual success, and does not
+                // serialize any pending model command.
+                let outcome = match world.settle_civic_target(actor, choice, expected) {
+                    Some(events) => {
+                        debug_assert_eq!(events.len(), 1);
+                        self.immediate_events.extend(events);
+                        PublicOutcome::Executed
+                    }
+                    None => PublicOutcome::Rejected,
+                };
+                return Ok(receipt.report(ticket.serial, world.tick(), outcome));
+            }
+            if strategy_valid {
+                // The core still applies the exact existing typed proposal,
+                // checks living members, eligibility and native costs.
+            } else if matches!(
                 proposal,
                 Proposal::Social { .. } | Proposal::Civilization { .. }
             ) {
@@ -1621,6 +2203,10 @@ impl Scheduler {
         transport_timeout: bool,
     ) -> Result<(), ScheduleError> {
         let now = self.now(now_ms);
+        let meeting = self
+            .flights
+            .get(&ticket.agent)
+            .is_some_and(|f| f.ticket == ticket && f.meeting);
         let live = self.acknowledge(ticket)?;
         let timed_out = transport_timeout || now >= live.request.deadline_ms;
         let error = if timed_out {
@@ -1634,7 +2220,7 @@ impl Scheduler {
             live,
             now,
             error,
-            retriable || timed_out,
+            !meeting && (retriable || timed_out),
         );
         if timed_out {
             Err(ScheduleError::Timeout)

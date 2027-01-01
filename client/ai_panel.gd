@@ -84,6 +84,19 @@ var _connection_options: VBoxContainer
 var _authorization_group: VBoxContainer
 var _model_row: BoxContainer
 var _vault_row: BoxContainer
+var _capacity_probe: Button
+var _capacity_feedback: Label
+var _capacity_world: Object
+var _capacity_busy := false
+var _capacity_alias := ""
+var _capacity_saved: Array[String] = []
+var _meeting_controls: VBoxContainer
+var _meeting_peer: OptionButton
+var _meeting_start: Button
+var _meeting_feedback: Label
+var _meeting_ready: Array[int] = []
+var _meeting_peer_ids: Array[int] = []
+var _meeting_enabled := false
 var _catalog_probe: Button
 var _catalog_picker: OptionButton
 var _catalog_feedback: Label
@@ -277,6 +290,14 @@ func setup(owner_app: Control) -> void:
 	for button in [key_save,key_remove]:
 		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		_vault_row.add_child(button)
+	_capacity_probe=app._button(app._tr("讀取服務容量","Discover server capacity"),_read_capacity,"AICapacityProbe")
+	_capacity_probe.tooltip_text=app._tr("僅查詢連線 ID 已儲存的 llama.cpp 服務，不讀草稿位址、不發送推論。","Query the saved llama.cpp profile for this ID only; no draft endpoint and no inference.")
+	_capacity_probe.disabled=true
+	_connection_group.add_child(_capacity_probe)
+	_capacity_feedback=app._label("",12,app.MUTED)
+	_capacity_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_capacity_feedback.hide()
+	_connection_group.add_child(_capacity_feedback)
 	profile_status = app._label("", 12, app.MUTED)
 	profile_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connection_group.add_child(profile_status)
@@ -308,6 +329,22 @@ func setup(owner_app: Control) -> void:
 	_agent_group.add_child(apply)
 	configure_button = app._button(app._tr("套用配置", "Apply assignment"), _assign, "AIAssign")
 	trigger_button = app._button(app._tr("手動觸發", "Trigger decision"), _trigger, "AITrigger")
+	_meeting_controls=app._column(_agent_group)
+	_meeting_controls.add_child(HSeparator.new())
+	_meeting_controls.add_child(app._label(app._tr("外交會議（兩部落）","Diplomatic meeting (two tribes)"),16,app.MINT))
+	var meeting_hint:Label=app._label(app._tr("先啟用角色對話，為兩個部落各自配置模型，再選擇對方部落。只發起會議，不代表同意任何提案。","Enable dialogue and assign models to both tribes, then select the other tribe. Starting a meeting does not mean accepting any proposal."),12,app.MUTED)
+	meeting_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_meeting_controls.add_child(meeting_hint)
+	_meeting_peer=app._options(_meeting_controls,[],"AIMeetingPeer")
+	_meeting_peer.fit_to_longest_item=false
+	_meeting_peer.item_selected.connect(func(_i:int): _refresh_meeting_start())
+	_meeting_start=app._button(app._tr("發起會議","Start meeting"),_start_meeting,"AIMeetingStart")
+	_meeting_start.disabled=true
+	_meeting_controls.add_child(_meeting_start)
+	_meeting_feedback=app._label("",12,app.MUTED)
+	_meeting_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_meeting_feedback.hide()
+	_meeting_controls.add_child(_meeting_feedback)
 	apply.add_child(configure_button)
 	apply.add_child(trigger_button)
 	feedback = app._label("", 13, app.MUTED)
@@ -1005,6 +1042,8 @@ func _show_config(show_settings: bool) -> void:
 		if not _env_sources.is_empty() and profile_id.text.is_empty() and endpoint.text.is_empty() and model.text.is_empty():
 			_load_env_source(0)
 	_env_source_picker.disabled=not configured or app.tutorial_active
+	_refresh_capacity_button()
+	_refresh_meeting_start()
 
 # Explicit source selection changes only the current draft. The native
 # profile save, transport consent and model request paths remain separate.
@@ -1048,13 +1087,33 @@ func refresh(public_state: Variant = null) -> void:
 		_reset_tailnet_draft()
 		_reset_llama_cpp_draft()
 		_saved_tailnet_profiles.clear()
+		_capacity_saved.clear()
+		_capacity_world=null
+		_capacity_busy=false
+		_capacity_alias=""
+		if is_instance_valid(_capacity_feedback):_capacity_feedback.hide()
+		_meeting_ready.clear()
+		_meeting_enabled=false
+		if is_instance_valid(_meeting_feedback):_meeting_feedback.hide()
+	_poll_capacity()
 	var state: Variant = public_state if public_state is Dictionary else JSON.parse_string(app.world.ai_status_json())
 	if not state is Dictionary:
+		_capacity_saved.clear()
+		_meeting_ready.clear()
+		_meeting_enabled=false
+		_refresh_capacity_button()
+		_refresh_meeting_controls()
 		_refresh_performance({})
 		_refresh_learning({})
 		_set_reports_text(app._tr("暫無 AI 狀態。", "No AI status available."))
 		return
 	_refresh_performance(state)
+	_meeting_enabled=bool(state.get("dialogue_enabled",false))
+	_meeting_ready.clear()
+	for agent:Dictionary in state.get("agents",[]):
+		var actor:Variant=agent.get("id",{})
+		if actor is Dictionary and actor.get("kind","")=="tribe" and bool(agent.get("external",false)) and not bool(agent.get("paused",false)):
+			_meeting_ready.append(int(actor.get("id",0)))
 	var evidence:=_status_evidence(state.get("agents",[]),state.get("reports",[]))
 	_render_reports(state.get("reports", []), state.get("profiles", []), state.get("agents", []), state,evidence)
 	_refresh_learning(state)
@@ -1063,8 +1122,16 @@ func refresh(public_state: Variant = null) -> void:
 		var option_labels: Array[String] = [app._tr("傳統 AI（離線）", "Traditional AI (offline)")]
 		var model_rows := PackedStringArray()
 		_saved_tailnet_profiles.clear()
+		_capacity_saved.clear()
 		for entry: Dictionary in state.get("profiles", []):
 			var id := str(entry.get("id", ""))
+			# Reattach to a previously explicitly initiated lookup when the
+			# settings UI was rebuilt (e.g. language change). Poll only;
+			# never begin a new network request from status refresh.
+			if not _capacity_busy and bool(entry.get("capacity_pending",false)):
+				_capacity_busy=true
+				_capacity_world=app.world
+				_capacity_alias=id
 			if not id.is_empty() and id != "local":
 				valid_profiles.append(id)
 				option_labels.append(id + (" · " + BudgetDisplay.unlimited_label(app) if entry.get("unlimited", false) else ""))
@@ -1078,6 +1145,7 @@ func refresh(public_state: Variant = null) -> void:
 				var error_code := _profile_error_code(entry)
 				var reason := _tailnet_error(error_code) if bool(entry.get("tailscale_http", false)) else ""
 				if bool(entry.get("llama_cpp_compatibility", false)):
+					_capacity_saved.append(id)
 					row += app._tr(" · llama.cpp 相容模式", " · llama.cpp compatibility mode")
 					if reason.is_empty():
 						reason = _llama_cpp_error(error_code)
@@ -1086,6 +1154,7 @@ func refresh(public_state: Variant = null) -> void:
 				row += "\n" + _profile_evidence(entry,evidence.get(id,{}))
 				model_rows.append(row)
 		_refresh_tailnet_controls()
+		_refresh_capacity_button()
 		if settings_box.visible:
 			profile_status.text = "\n".join(model_rows) if not model_rows.is_empty() else app._tr("尚無外部連線；可使用離線規則。", "No external profiles. Offline rules are available.")
 		var displayed: Array[String] = []
@@ -1132,6 +1201,92 @@ func _refresh_actions() -> void:
 	var allowed := _is_god() and _actor_id() > 0
 	configure_button.disabled = not allowed
 	trigger_button.disabled = not allowed
+	_refresh_meeting_controls()
+
+func _meeting_allowed() -> bool:
+	return (is_instance_valid(app) and _is_god() and not app.tutorial_active and config_toggle.button_pressed
+		and is_instance_valid(_meeting_controls) and _meeting_controls.is_visible_in_tree()
+		and _meeting_enabled and actor_type.selected==ROLE_TRIBE and _actor_id() in _meeting_ready
+		and is_instance_valid(app.world) and app.world.has_method("start_ai_meeting")
+		and (not is_instance_valid(app.ai_world_wizard) or not app.ai_world_wizard.visible)
+		and (not is_instance_valid(app.debug_mcp) or app.debug_mcp.pending.is_empty()))
+
+func _refresh_meeting_controls() -> void:
+	if not is_instance_valid(_meeting_peer):return
+	_meeting_controls.visible=actor_type.selected==ROLE_TRIBE and _meeting_enabled
+	var next:Array[int]=[]
+	var current:=_actor_id()
+	for tribe:Dictionary in app.ui_snapshot.get("tribes",[]):
+		var id:=int(tribe.get("id",0))
+		if id>0 and id!=current and id in _meeting_ready:next.append(id)
+	if next!=_meeting_peer_ids or _meeting_peer.item_count==0:
+		_meeting_peer_ids=next
+		_meeting_peer.clear()
+		_meeting_peer.add_item(app._tr("選擇對方部落","Choose the other tribe"))
+		for id in next:_meeting_peer.add_item("#%d"%id)
+		# No implicit default peer.
+		_meeting_peer.select(0)
+	_meeting_peer.disabled=not _meeting_allowed() or next.is_empty()
+	_refresh_meeting_start()
+
+func _refresh_meeting_start() -> void:
+	if is_instance_valid(_meeting_start):
+		_meeting_start.disabled=not _meeting_allowed() or _meeting_peer.selected<1 or _meeting_peer.selected>_meeting_peer_ids.size()
+
+func _start_meeting() -> void:
+	if not _meeting_allowed() or _meeting_peer.selected<1 or _meeting_peer.selected>_meeting_peer_ids.size():return
+	var peer:int=_meeting_peer_ids[_meeting_peer.selected-1]
+	var error:String=app.world.start_ai_meeting(_actor_id(),peer)
+	_meeting_feedback.show()
+	if error.is_empty():
+		_meeting_feedback.text=app._tr("會議請求已收到；現有決策結束後開始。回覆與結果請見 AI 對話監控台。","Meeting requested; starts after existing decisions. See AI conversation monitor for replies and outcomes.")
+		Shell.feedback_color(_meeting_feedback,"success")
+	else:
+		_meeting_feedback.text=app._tr("無法發起會議；請確認兩部落、模型授權及世界狀態。","Could not start meeting; check the tribes, model authorization and world state.")
+		Shell.feedback_color(_meeting_feedback,"error")
+
+func _refresh_capacity_button() -> void:
+	if not is_instance_valid(_capacity_probe):return
+	_capacity_probe.visible=_capacity_busy or profile_id.text.strip_edges() in _capacity_saved
+	_capacity_probe.disabled=_capacity_busy or not _catalog_allowed() or not is_instance_valid(app.world) or not app.world.has_method("begin_ai_capacity_probe") or not profile_id.text.strip_edges() in _capacity_saved
+
+func _read_capacity() -> void:
+	_refresh_capacity_button()
+	if _capacity_probe.disabled:return
+	_capacity_alias=profile_id.text.strip_edges()
+	var error:String=app.world.begin_ai_capacity_probe(_capacity_alias)
+	_capacity_feedback.show()
+	if error.is_empty():
+		_capacity_world=app.world
+		_capacity_busy=true
+		_capacity_feedback.text=app._tr("正在查詢已儲存連線 %s 的服務容量；不進行推論。","Reading server capacity for saved profile %s; no inference.")%_capacity_alias
+		Shell.feedback_color(_capacity_feedback,"warning")
+	else:
+		_capacity_feedback.text=app._tr("無法開始查詢服務容量；保留安全容量。","Could not start capacity probe; keeping conservative capacity.")
+		Shell.feedback_color(_capacity_feedback,"error")
+	_refresh_capacity_button()
+
+func _poll_capacity() -> void:
+	if not _capacity_busy:return
+	if not is_instance_valid(_capacity_world) or _capacity_world!=app.world:
+		_capacity_busy=false
+		_capacity_world=null
+		return
+	var data:Variant=JSON.parse_string(_capacity_world.poll_ai_capacity_probe())
+	if not data is Dictionary or data.get("state","")=="pending":return
+	_capacity_busy=false
+	_capacity_world=null
+	_capacity_feedback.show()
+	if data.get("state")=="ok":
+		_capacity_feedback.text=app._tr("%s：已量測 %d 槽，不代表推論成功。","%s: measured %d slots; inference is not tested.")%[_capacity_alias,int(data.get("slots",1))]
+		Shell.feedback_color(_capacity_feedback,"success")
+	elif data.get("state")=="cancelled" or data.get("state")=="idle":
+		_capacity_feedback.text=app._tr("容量查詢已取消。","Capacity probe cancelled.")
+		Shell.feedback_color(_capacity_feedback)
+	else:
+		_capacity_feedback.text=app._tr("容量無法取得，使用保守容量 1 槽。","Capacity unavailable; using conservative capacity of 1 slot.")
+		Shell.feedback_color(_capacity_feedback,"error")
+	_refresh_capacity_button()
 
 func _draft_identity() -> Array[String]:
 	return [profile_id.text.strip_edges(), endpoint.text.strip_edges(), model.text.strip_edges()]
@@ -1199,6 +1354,7 @@ func _profile_draft_changed(_text: String) -> void:
 		_queue_workspace_resize()
 	Shell.feedback_color(profile_feedback)
 	_refresh_tailnet_controls()
+	_refresh_capacity_button()
 
 # Explicit catalog discovery shares the native single request slot with the wizard.
 # No automatic request while typing, no inference, no credential-vault read.
@@ -1540,7 +1696,8 @@ func _profile_error_note(code: String) -> String:
 		"invalid_key","credential_missing","credential_unavailable": return app._tr("API Key 或系統憑證不可用；請檢查授權設定。","API key or keychain unavailable. Check authorization.")
 		"tailnet_unsupported","tailnet_route_unverified": return _tailnet_error(code)
 		"invalid_profile","invalid_request","unavailable","redirect","http_status": return app._tr("連線或 API 要求失敗；請檢查完整網址、服務、金鑰及模型名稱。","Connection or API request failed. Check full endpoint, server, key and model name.")
-		"invalid_response","response_truncated","response_too_large","stale_proposal","invalid_proposal": return app._tr("模型結果未能使用；檢查模型相容性，或分配離線規則。","Model result unusable. Check compatibility or assign offline rules.")
+		"stale_proposal": return app._tr("模型已回覆，但提案過期；原生遊戲規則保留最新決策權。","Model replied, but proposal expired; current game rules retain decision authority.")
+		"invalid_response","response_truncated","response_too_large","invalid_proposal": return app._tr("模型結果未能使用；檢查模型相容性，或分配離線規則。","Model result unusable. Check compatibility or assign offline rules.")
 		_: return app._tr("最近推論有錯誤；請檢查服務設定或切換離線規則。","A recent inference error occurred. Check server settings or switch to offline rules.")
 
 func _profile_evidence(entry: Dictionary,detail: Dictionary) -> String:
@@ -1549,6 +1706,23 @@ func _profile_evidence(entry: Dictionary,detail: Dictionary) -> String:
 	var current_reports:Array=detail.get("reports",[])
 	var error:=_profile_error_code(entry)
 	rows.append(app._tr("已設定連線","Configured connection"))
+	var capacity:=maxi(1,int(entry.get("backend_capacity",1)))
+	match str(entry.get("capacity_status","unverified")):
+		"verified":
+			var measured:String=app._tr("已量測：%d 槽","Measured: %d slots")%capacity
+			if entry.get("capacity_age_ms")!=null:
+				measured+=" · "+app._tr("%d 秒前（非即時連線健康）","%d s ago (not live connection health)")%int(float(entry.capacity_age_ms)/1000.0)
+			rows.append(measured)
+		"unavailable":rows.append(app._tr("容量無法取得；保守使用 %d 槽","Capacity unavailable; conservatively using %d slots")%capacity)
+		_:rows.append(app._tr("容量未驗證；保守使用 %d 槽","Capacity unverified; conservatively using %d slots")%capacity)
+	if entry.get("capacity_pending",false):rows.append(app._tr("容量查詢中（非推論）","Capacity probe pending (not inference)"))
+	var latest_latency:int=int(entry.get("last_latency_ms",0))
+	if error=="stale_proposal":
+		if latest_latency>0:rows.append(app._tr("最近回覆耗時","Last reply latency")+" %d ms"%latest_latency)
+	elif int(entry.get("transport_errors",0))>0 and not error.is_empty():
+		if latest_latency>0:rows.append(app._tr("最近嘗試耗時","Last attempt latency")+" %d ms"%latest_latency)
+	elif latest_latency>0:
+		rows.append(app._tr("最近模型請求耗時","Last model request latency")+" %d ms"%latest_latency)
 	if attempts==0:
 		rows.append(app._tr("尚未送出推論；可先分配代理。","No inference sent; assign an agent first."))
 	elif current_reports.is_empty() and error.is_empty():

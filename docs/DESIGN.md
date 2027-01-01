@@ -320,3 +320,36 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - Existing scheduler → 當時原生 Observation＋同組當時 actor/peer typed facts 及最近語意 intents（限 1/2/4，優先待回應模型發言）→ optional public turn → strict parse canonical original proposal → scheduler 原有 scope/freshness/budget → actual core outcome receipt。只有合法當前票據的公開 speech 可顯示與成為後續 intent；自由文字不重送給其他服務、不執行工具、不提供隱藏推理、不取代 engine。AI 模型回覆可以只提供合法 action。
 - 現有 profile/世界 epoch、dialogue 開關 epoch、票據、實際 serial+actor report 保證過期工作不復活，queued 與 executed/recorded/rejected 分開，記憶限 24 groups × 16 turns + 8 observed events/group。無新增 worker/權限/模型 request；學習啟用代理沿用無對話原輸入，世界與存檔格式不變。
 - Native Godot 獨立視窗新增３欄或窄窗分頁；原始紀錄頁保留。人工上帝模式開關，預設關閉；讀取與切換不造成請求，模型/原生發言、意圖、當時觀察與真實結果明確標示。
+
+### P07-T48-R02 / P07-T50｜雙層 AI 非同步調度與外交會議（2027-01-01）
+
+**使用者已於 2027-01-01 核准具體規格與實作計畫；程式與測試狀態以 PROGRESS / TESTING 的實際證據為準。**
+
+#### 問題與取捨
+
+- 真實 Mac 上 qwen35 的 `/v1/models`、`/health` 與 `/slots` 為 HTTP 200；單一 16,384 context 槽位。實際監控一次合法文明策略回覆為 11,551ms、輸入 2,425／輸出 12 tokens，標為 stale。現行 `MAX_OBSERVATION_TICKS=100` 在 1× 名義 10 秒、8× 名義 1.25 秒；llama.cpp transport 單次上限 12 秒，總決策 27 秒。不能據單次樣本宣稱固定推論速度或每次拒絕的精確 Tick 差。
+- T45 全域實體 worker cap 1/2/4 不等於單一服務容量。只延長所有 TTL 會容許無效提案；等每個模型才推進世界會卡住遊戲。採用事件驅動、即時原生 AI + 非同步策略層；保留手動暫停、原生離線全部玩法、既有有限／不限授權。參考 Unreal Engine event-driven Behavior Trees、GDC F.E.A.R. GOAP、Generative Agents (arXiv:2304.03442)、llama.cpp server slots。
+- 對話原生每 12 Tick 採樣、按 Tick 與 ID 循環三語句，缺近期同組主題和事件門檻。不能用 UI 隱藏重複或用額外推論掩蓋。
+
+#### 核心權責及資料流
+
+1. Rust 世界依固定 Tick 立即處理居民生存與既有原生行為；背景推論不阻塞 Tick。不同部落獨立身分、人格、資源、關係、目標，仍可共用模型。
+2. 從原生事件、重大狀態轉變、明確人工請求及既有週期建立有界的待決策標記；同 actor 合併未派發重複事件，不能以合併丟掉新的重要事件；普通決策公平輪替。真正取得容量才建立當前 typed Observation、時間及票據。
+3. 全域實體 workers（含逾時未退場、學習）保持 T45 的 1/2/4。每服務另有共同容量：同 canonical origin/backend 的不同 alias 共用，未知預設 1；已啟用的 llama.cpp 相容 profile 可明確查詢已核准 endpoint 的 /slots，取有界驗證結果並夾限全域上限。不支援時安全維持 1；不改伺服器、不擅自新增網路目的地、不輸出 endpoint 密鑰或辨識值。派發時以不可變 backend key 發出 capacity lease，普通與學習 worker 各自持有，直到實體 Finished/learning Job 退出才釋放；撤銷、換 profile、逾期、降檔不得提前釋放。loopback localhost/127.0.0.1（同 port）保守共用；probe 本身有獨立有界查詢上限，檢查既有授權、native route 與 profile 世代，不能當推論或新增網路權限。配額與取消世代照舊。實際服務容量按已授權 probe/使用者設定，不宣稱知道其他應用的佔用；遇 503 或 queue 壅塞依現有回退／退避。
+4. 依已完成同服務回覆時間作有界平滑追蹤與 dispatch 間距（至少遵守使用者週期，慢服務不無限制堆積）。保留短期嚴格期限的資源交易、建造、居民動作、糧食危機、雙谷固定議會輪次；新增長期 typed 策略意圖的有限 monotonic wall-clock 上限（到期相等亦拒絕）（建議 request 30 秒、上限 60 秒，須尊重 profile 與評估結果）。長期意圖以閉合白名單起步：SetPolicy 僅限當前同族群、同國家與仍合法的政策；原先回覆為 Defend 的問題，僅在既有抽象部落防禦／撤退政策能由原生檢查相同 actor、啟用狀態、原則與相關關係未失效時列入，否則維持短期規則且用最新觀察重新規劃。其餘未明列 proposal 及涉及第三方的既有交易、結盟、背叛、和約、宣戰仍走短期／精確對象驗證，不能一律放寬。仍要求當前同一世界、種族／族群、票據及 profile、相關對象和狀態；需有明確原生條件引用與實際結果，不能將舊決策轉給別的對象、創造資源或繞過原有白名單。拒絕原因分層；對有特定對象的外交/交易，現有 civic_decision 會挑當前候選，不能僅 scheduler 比對後送通用 choice；以 host-authored exact expected pair 與 proposal 在實際 apply 時再次驗證，若已失效不得改選其他對象。原生可在下一 Tick 再檢查。世界世代變更、撤銷和讀檔一律作廢。
+5. 精簡資料保留 proposal 必須的完整當前 typed facts/可行候選；縮短非關聯歷史、只傳最近且相關的記憶，不傳自由文字、憑證或隱藏推理。以同世界 fixture 比較 bytes/token/有效性/延遲；非必要上下文精簡不能降低驗證標準。
+6. 監控台分離「已配置／伺服器健康（所查時間）／候排／推論中／成功回覆／過期／原生回退／實際執行或拒絕」；依精確 ticket 對應發送、完成、評估 Tick、真實耗時、原因類型。未有健康探測不可顯示在線，模型有合法回覆但被拒絕不可顯示斷線。
+
+#### 自然對話及外交會議
+
+- T48 有界對話帳本保留；將語句去重置於 native 生成，不隱藏模型真實輸出。規範化 pair + 近期 spoken intent/topic + 粗粒度真實需求／外交／事件版本；無實質變化應保持沉默或低頻自然對話，避免只輪播糧食。新事件、主題改變、重要需求才重新觸發；兩語種敘事須忠於當時 facts，保留前文公開意圖，數字在證據區；每個角色近期同一句不重複。仍限定 24 組 × 16 turns、8 events/group，確定性且無世界 mutation，不新增額外 model call。
+- P07-T50：會議作為有界、有唯一 session ID 的外交狀態機；雙方原生真實 actor 與相同 world epoch，邀請前驗證存活和可接觸對象。至少保留邀請、待回覆、討論、提案、同意／拒絕、延期、未達共識、決裂、結果已確認／原生拒絕狀態；若與會方已有一般在途請求或待原生結算，先以有限佇列等待至兩方皆無普通在途/receipt，再正式開會；等待中僅阻擋新普通派發，不取消、釋放既有 lease 或假造結果。每方輪流，最多 6 輪（每輪最多兩方各一發言）；實際時間上限及世界重大變化皆可結束。只由已授權的遊戲事件或受保護的人工作業發起；開監控台、讀取紀錄不產生推論。單一服務槽位公平排隊，等待模型時世界繼續運行。會議 CTA、發言均使用既有明確授權與 worker/budget；會議專屬失敗/逾時不進一般 Retry，以免下個工作錯用舊 observation 或發出普通提案。沒有模型授權不發送。
+- 傳遞同會議有限 typed 意圖、既有真實關係/交易/紀事、當前可行提案及與會者身分；模型沒有任意 ID、座標、數量、自由命令、直接決定結果的權限。會議獨立的閉合 scope 僅允許 typed 邀請、討論、提出、同意、拒絕、延期、結束意圖，兼容舊 action 僅 wait；不得在每一輪應用一般 civic proposal。協議必須雙方對同一有效 proposal token/版本明確同意，host 產生唯一 native 票據、綁定 exact serial + pair + proposal 且只排入一次，實際 apply 重新確認存活、關係、授權世代、cooldown 及相關資源；沉默、逾時、錯格式、離席只結束/延期，不冒充對方發言、同意或決裂，不自動宣戰。單方面既有合法文明政策須透過原有核心規則並獨立記錄，不將會議破裂等同戰爭。核心仍是資源、關係及抽象戰鬥結算唯一權威；實際事件與發言分開，不能捏造因果。
+- 會議 UI：AI 對話監控台的會議分組／狀態、兩方真實發言與結果、文明紀事的當前事件和原生外交紀錄連結；既有三欄／窄窗分頁、雙語及字級。MCP 不取得新權限，不讀模型對話內文。第一版會議記憶為本次世界工作階段，載入/切換世界清空未完成會議；現有 snapshot 包含 pending command，故已互相同意但尚未 apply 的會議必須是非序列化的、受 world epoch/授權驗證的 session-only settlement，或者以明確取消/還原策略驗證不會存成可重放 ModelProposal。保存、讀檔、撤銷、關閉在下一 Tick 前皆不得復活待執行會議。已確定世界外交、交易與紀事沿用原生存檔。跨重啟會議全文不是此版承諾；如需新增持久化 schema 先另審。
+- AI 模式關閉、模型取消授權、世界載入、場景更換、角色滅絕、外交條件失效立刻阻止 stale 會議回覆及重送；學習重播邏輯隔離，不把不確定會議發言餵給對照 replay。
+
+#### 驗收與範圍
+
+- 1/5/15/30 秒可控 fixture、1×/2×/4×/8× 模擬，測量同樣 seed 下 Tick 持續演進、全域及每服務峰值、實際派發 observation Tick、新舊票據、延遲、採用及拒絕原因。長期合法策略可接受；即時/交易或輪次已變的決策拒絕，重播／世界重置拒絕。兩 alias 同 backend 撤銷/學習 job 排空期間不提前釋放；monotonic deadline 相等時拒絕；原本對 B 的提案在 C 成為更近/更合格對象後不得套到 C。有限預算仍依實際發送計數；無授權不發送。
+- 100/500/1,000 角色原生確定性；穩定狀態不連續灌入同句，真實事件觸發可見上下文且不修改世界；至少兩部落經模型 fixture 舉行會議，測試雙方同意、拒絕/決裂及逾時/離線、關係失效、實際核心拒絕、同意已 queue 但尚未 apply 時保存/切換/載入/撤銷後不得有外交或資源 mutation、無任意轉移。實際回覆與記錄/執行分離；無憑證及任意指令。
+- 跑全 workspace Rust、fmt、clippy、bridge、標準 Godot smoke、MCP E2E、繁中/英文 720/1120/1920×12/22/32；獨立 subagent 審查並以確切 Commit 驗證。本機 qwen35 前後真實推論品質檢查需使用者授權、限量並隔離，不自動消耗 Colab 額度；必要 Windows/Linux CI 必須從遠端精確 SHA 驗證；未授權不上推、不打包。

@@ -15,6 +15,7 @@ use std::{
         mpsc::{channel, Receiver, TryRecvError},
         Arc,
     },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -229,6 +230,10 @@ struct Job {
     generation: u64,
     profile_revision: u64,
     cancel: Arc<AtomicBool>,
+    // The immutable backend lease belongs to the physical worker, not the
+    // current logical assignment. Cancel, load, or reassignment cannot move it.
+    backend: String,
+    worker: JoinHandle<()>,
     rx: Receiver<Finished>,
 }
 struct Finished {
@@ -289,6 +294,12 @@ impl Learning {
 
     pub fn reserved_workers(&self) -> usize {
         usize::from(self.job.is_some())
+    }
+    pub fn reserved_backend_workers(&self) -> Vec<(String, usize)> {
+        self.job
+            .as_ref()
+            .map(|job| vec![(job.backend.clone(), 1)])
+            .unwrap_or_default()
     }
     pub fn clear_world(&mut self) {
         if let Some(job) = &self.job {
@@ -536,6 +547,11 @@ impl Learning {
         let Some(job) = self.job.as_ref() else {
             return;
         };
+        // Sending the result does not prove that the thread has exited.
+        // Never block the simulation tick or release its physical lease early.
+        if !job.worker.is_finished() {
+            return;
+        }
         let result = match job.rx.try_recv() {
             Ok(finished) => finished,
             Err(TryRecvError::Empty) => return,
@@ -544,6 +560,8 @@ impl Learning {
         // A disconnection is conservatively charged the reservation.
         self.spent = self.spent.saturating_add(result.attempts.min(JOB_CALLS));
         let job = self.job.take().expect("checked");
+        // is_finished() was checked above: joining cannot wait on I/O.
+        let _ = job.worker.join();
         let Some(state) = self.agents.get_mut(&job.actor).filter(|s| {
             s.enabled
                 && s.generation == job.generation
@@ -636,7 +654,14 @@ impl Learning {
             })
             .map(|(&actor, _)| actor)
     }
-    pub fn start(&mut self, actor: AgentId, profile: Profile, profile_revision: u64, base: &str) {
+    pub fn start_with_backend(
+        &mut self,
+        actor: AgentId,
+        profile: Profile,
+        profile_revision: u64,
+        base: &str,
+        backend: String,
+    ) {
         if self.job.is_some() || self.spent + JOB_CALLS > self.limit {
             return;
         }
@@ -660,11 +685,11 @@ impl Learning {
             .unwrap_or_else(|_| Finished::rejected("worker_failed", JOB_CALLS));
             let _ = tx.send(result);
         });
-        if spawned.is_err() {
+        let Ok(worker) = spawned else {
             state.state = "retained";
             state.reason = "worker_failed";
             return;
-        }
+        };
         state.state = "evaluating";
         state.reason = "";
         self.job = Some(Job {
@@ -672,6 +697,8 @@ impl Learning {
             generation: state.generation,
             profile_revision,
             cancel,
+            backend,
+            worker,
             rx,
         });
     }
@@ -978,6 +1005,117 @@ mod tests {
         genesis_ai_provider::Profile::new("fixture", url, model, false, 12000)
             .unwrap()
             .with_compatibility(genesis_ai_provider::ProviderCompatibility::LlamaCpp)
+    }
+
+    #[test]
+    fn completed_message_does_not_release_learning_worker_until_thread_exits() {
+        let actor = AgentId::Tribe(1);
+        let (tx, rx) = channel();
+        let (sent_tx, sent_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        let worker = thread::spawn(move || {
+            tx.send(Finished::rejected("synthetic", 1)).unwrap();
+            sent_tx.send(()).unwrap();
+            // Deliberately leave the worker alive after it sent the result.
+            release_rx.recv().unwrap();
+        });
+        let mut learning = Learning {
+            job: Some(Job {
+                actor,
+                generation: 1,
+                profile_revision: 1,
+                cancel: Arc::new(AtomicBool::new(false)),
+                backend: "backend-lease-test".into(),
+                worker,
+                rx,
+            }),
+            ..Learning::default()
+        };
+        let lease = vec![("backend-lease-test".to_owned(), 1)];
+        assert_eq!(learning.reserved_backend_workers(), lease);
+        sent_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        learning.clear_world();
+        learning.reset_assignments();
+        learning.remove_agent(actor);
+        learning.poll_done();
+        let reserved = learning.reserved_workers();
+        let backend = learning.reserved_backend_workers();
+        let spent = learning.spent;
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while learning.reserved_workers() != 0 && Instant::now() < deadline {
+            learning.poll_done();
+            thread::yield_now();
+        }
+        assert_eq!(reserved, 1, "result delivery is not physical retirement");
+        assert_eq!(spent, 0, "the still-running reservation remains unsettled");
+        assert_eq!(backend, lease, "cancel never moves a live backend lease");
+        assert_eq!(learning.reserved_workers(), 0);
+        assert!(learning.reserved_backend_workers().is_empty());
+        assert_eq!(learning.spent, 1);
+    }
+
+    #[test]
+    fn replaced_assignment_cannot_adopt_old_backend_learning_result() {
+        let actor = AgentId::Tribe(1);
+        let mut learning = Learning::default();
+        let old_revision = 1;
+        let old_identity = "old-learning-profile";
+        learning
+            .enable(actor, old_revision, old_identity.into(), true, 0)
+            .unwrap();
+        let actual = adopted_archive(old_identity, 2).versions[1];
+        let proof = actual.comparison.unwrap();
+        assert!(proof.valid_adoption(actor.subject()));
+        let (tx, rx) = channel();
+        let (release_tx, release_rx) = channel();
+        let worker = thread::spawn(move || {
+            release_rx.recv().unwrap();
+            tx.send(Finished {
+                attempts: JOB_CALLS,
+                lesson: actual.lesson,
+                train: Some(proof.train),
+                holdout: Some(proof.holdout),
+                rounds: Some([proof.train_round, proof.holdout_round]),
+                reason: "",
+            })
+            .unwrap();
+        });
+        learning.job = Some(Job {
+            actor,
+            generation: learning.agents[&actor].generation,
+            profile_revision: old_revision,
+            cancel: Arc::new(AtomicBool::new(false)),
+            backend: "backend-old".into(),
+            worker,
+            rx,
+        });
+        // Even a recycled revision/generation cannot resurrect an old result.
+        learning
+            .enable(actor, old_revision, "new-learning-profile".into(), true, 0)
+            .unwrap();
+        assert!(learning
+            .job
+            .as_ref()
+            .unwrap()
+            .cancel
+            .load(Ordering::Acquire));
+        assert_eq!(
+            learning.reserved_backend_workers(),
+            vec![("backend-old".into(), 1)]
+        );
+        assert_eq!(learning.agents[&actor].current().number, 1);
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while learning.reserved_workers() != 0 && Instant::now() < deadline {
+            learning.poll_done();
+            thread::yield_now();
+        }
+        assert_eq!(learning.reserved_workers(), 0);
+        assert!(learning.reserved_backend_workers().is_empty());
+        assert_eq!(learning.spent, JOB_CALLS);
+        assert_eq!(learning.agents[&actor].current().number, 1);
+        assert!(learning.agents[&actor].last_comparison.is_none());
     }
 
     struct ModelFixture {

@@ -127,3 +127,11 @@ python3 tools/run_client.py --fetch-engine --smoke
 ### P07-T49-R01 單一 .env 多模型來源
 - Parser RED→GREEN 35/35；舊未編號與最多 8 組編號、跳號、格式/ID/權限等拒絕、相容舊草稿。進階 AI 與嚮導真實 UI 兩組獨立連線、明確儲存、不同角色指派、切換來源撤銷舊草稿授權、語言/大小回歸；進階同 ID 覆寫 RED→GREEN，明確手動更新仍可用。Wizard 57/57。
 - 最終 Godot 標準 smoke 111 成功標記／exit 0，兩個隔離 HTTP 來源皆 0 GET／0 POST；Rust 278 passed／0 failed／7 既有 ignored，fmt、Clippy、Python 5/5、MCP E2E 316 controls、獨立複審 GO。原生核心不變。依使用者授權更新本機被忽略 `.env` 並使用同一原生 Godot loader 只讀驗證兩組有效、指定模型優先且原來源保留；沒有呼叫實際模型、沒有把真實設定寫入 Git。Windows/Linux CI 未觸發。
+
+### P07-T48-R02 / P07-T50-R01 — 雙層調度、去重、外交會議
+
+- Rust 1.94.0 全 workspace：328 passed／0 failed／7 既有 ignored；fmt 與 Clippy -D warnings 通過、bridge build 已佈署本機。18 新 scheduler 帳本／lease／時效測試及 64 組虛擬 1/5/15/30s × 1/2/4/8× × 4 proposal 矩陣（非真實等待），實際 150 Tick 合法長期 SetPolicy 通過；普通短期超限、原生 target 失效、等於 deadline 拒絕。慢服務觀察 bytes 減少、完整當前 typed facts 不變；無真實模型 token/s 測量。
+- 原生 100/500/1,000 人各 720 Tick 確定性，snapshot 不變，雙語同組近期發言去重、真實外交事件觸發。學習物理 worker 發送 result 後仍活著時保留 lease；普通逾時/撤銷、會議在途與重試專用測試通過。
+- 合成 HTTP fixture：兩 alias 共用單槽、五輪模型會議，世界 4 Tick/回呼持續前進，僅一次 exact-pair native agreement；原生測試覆蓋拒絕/期限相等/反提案版本/晚回覆/重複/存讀檔與取消、精確 B→C 不改選。另實際已配置未知容量預設1，明確 GET /slots 返回4，三模式實際峰值1/2/4、降檔排空；總 5 GET/25 合成 POST。均只用隔離 localhost fixtures、不呼叫真實 qwen35 或其他實際服務。
+- 初輪標準 Godot battle 回歸未出現有效普通文明選擇／真實接觸；根因把整份 observation 變動當失效。改用有限短時間＋原生精確候選／當前資格，修正後原生 battle probe 通過。最終完整 Godot 4.4.1 smoke 單次 exit 0、111 成功標記、0 SCRIPT ERROR；雙語對話 UI 193/193；模型三輪公開意圖原有 fixture 6 requests 仍通過。MCP E2E 319、額外 3 控制 human_only，Python 封裝清單及安全底線 5/5；獨立 whole-branch 複審 GO。
+- 最終 `client/bin/libgenesis_bridge.dylib` 與 `target/debug/libgenesis_bridge.dylib` SHA-256：2dda7c33e0a438331a3c5e6174d9da0405737c694b8f86cae9e4deeb57527286。未強制停止現役遊戲、未呼叫真實模型、未觸發 Windows/Linux CI、未打包。舊版已在運行的程序需自行正常存檔關閉後重新開啟才能載入新版本。

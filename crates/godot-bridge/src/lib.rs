@@ -1,5 +1,6 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
 mod ai_dialogue;
+mod ai_meeting;
 mod ai_runtime;
 mod ai_transcript;
 mod motion_history;
@@ -684,12 +685,13 @@ impl GenesisWorld {
         } else {
             Vec::new()
         };
-        let events = self
+        let mut events = self
             .sim
             .step_with_ai_control(self.ai.crisis_external_control(), &external);
         self.overview.step(&self.sim, paint_baseline);
         if self.session != WorldSession::Tutorial {
             self.ai.tick(&mut self.sim, &events);
+            events.extend(self.ai.take_meeting_events());
         }
         self.motion.record(self.sim.tick(), &events);
         let n = events.len();
@@ -1271,6 +1273,32 @@ impl GenesisWorld {
         GString::from(self.ai.poll_catalog().as_str())
     }
 
+    // Explicit metadata-only probe of the saved, trusted profile.
+    #[func]
+    fn begin_ai_capacity_probe(&mut self, alias: GString) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        ai_runtime::message(self.ai.begin_capacity_probe(&alias.to_string()))
+    }
+
+    #[func]
+    fn poll_ai_capacity_probe(&mut self) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            self.ai.discard_capacity_probe();
+            return GString::from(r#"{"state":"error","error":"unauthorized"}"#);
+        }
+        GString::from(self.ai.poll_capacity_probe().as_str())
+    }
+
+    #[func]
+    fn start_ai_meeting(&mut self, initiator: i64, peer: i64) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("unauthorized");
+        }
+        ai_runtime::message(self.ai.start_meeting(&self.sim, initiator, peer))
+    }
+
     #[func]
     fn set_ai_profile(
         &mut self,
@@ -1525,6 +1553,9 @@ impl GenesisWorld {
             return false;
         }
         self.mode = role;
+        if !role.allows(Capability::ManageTribes) {
+            self.ai.discard_capacity_probe();
+        }
         if role != Role::Editor {
             self.session.mark_used();
         }

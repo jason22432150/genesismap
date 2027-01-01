@@ -1,11 +1,13 @@
 //! One bounded Chat Completions request to an explicitly configured profile.
-//! Explicit catalog reads only; no scans, redirects, proxies, tools, raw logs, or plaintext key fallback.
+//! Explicit catalog or capacity reads only; no scans, redirects, proxies, tools, raw logs, or plaintext key fallback.
 use reqwest::{blocking::Client, header, redirect, Url};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
+    hash::BuildHasher,
     io::Read,
     net::SocketAddr,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
@@ -23,6 +25,12 @@ const MAX_OBSERVATION: usize = 64 * 1_024;
 const MAX_HTTP_RESPONSE: usize = 128 * 1_024;
 const MAX_CONTENT: usize = 8 * 1_024;
 const MAX_TOKENS: u32 = 512;
+// Probe metadata is deliberately bounded separately from model inference.
+const MAX_SLOT_ENTRIES: usize = 64;
+const MAX_BACKEND_CAPACITY: usize = 4;
+const MAX_PROBE_TIME: Duration = Duration::from_secs(5);
+static BACKEND_HASHER: LazyLock<std::collections::hash_map::RandomState> =
+    LazyLock::new(std::collections::hash_map::RandomState::new);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderError {
@@ -243,6 +251,26 @@ impl Profile {
         } else {
             Err(ProviderError::InvalidProfile)
         }
+    }
+
+    /// Process-private capacity key, unrelated to the credential slot. Profiles
+    /// on the same normalized origin share a conservative worker reservation.
+    /// The key is only for in-process comparison, never persistence or display.
+    pub fn backend_key(&self) -> String {
+        let host = self.endpoint.host_str().expect("validated profile host");
+        let loopback = host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        let canonical = if loopback { "loopback" } else { host };
+        let digest = BACKEND_HASHER.hash_one((
+            self.endpoint.scheme(),
+            loopback,
+            canonical,
+            self.endpoint.port_or_known_default(),
+        ));
+        format!("backend:{digest:016x}")
     }
 
     pub fn timeout_ms(&self) -> u64 {
@@ -714,6 +742,71 @@ pub fn discover_models(
     remaining(deadline)?;
     decode_model_catalog(body, key)
 }
+/// Explicit, read-only capacity observation of the usual llama.cpp /slots
+/// endpoint. Only compatible, keyless, validated local/Tailnet profiles with
+/// the canonical chat route are eligible. A keyed remote endpoint does not
+/// grant access to server administration paths. No credentials, observations,
+/// inference, auto-probes, or slot payload contents escape this API.
+/// Caller must already hold authorization and use a worker, not the UI.
+pub fn probe_slots(profile: &Profile) -> Result<usize, ProviderError> {
+    use ProviderError as E;
+    if profile.compatibility() != ProviderCompatibility::LlamaCpp
+        || profile.uses_api_key()
+        || profile.endpoint.path() != "/v1/chat/completions"
+    {
+        return Err(E::InvalidProfile);
+    }
+    let deadline = Instant::now() + Duration::from_millis(profile.timeout_ms).min(MAX_PROBE_TIME);
+    // The Tailnet transport re-verifies route and binds the exact socket for
+    // this operation; unsupported platforms fail closed. For standard HTTP(S)
+    // accept only literal loopbacks or the pinned localhost name.
+    let body = if let Some(target) = profile.tailnet {
+        tailnet::request_slots(target, deadline)?
+    } else {
+        let host = profile.endpoint.host_str().ok_or(E::InvalidProfile)?;
+        if host != "localhost"
+            && !host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        {
+            return Err(E::InvalidProfile);
+        }
+        let mut url = profile.endpoint.clone();
+        url.set_path("/slots");
+        standard_exchange(profile, url, None, None, deadline)?
+    };
+    remaining(deadline)?;
+    let count = decode_slot_count(body)?;
+    remaining(deadline)?;
+    Ok(count)
+}
+
+fn decode_slot_count(body: Vec<u8>) -> Result<usize, ProviderError> {
+    use ProviderError as E;
+    #[derive(Deserialize)]
+    struct Slot {
+        id: u32,
+        #[serde(rename = "is_processing")]
+        _is_processing: bool,
+    }
+    let body = Zeroizing::new(body);
+    if body.len() > MAX_HTTP_RESPONSE {
+        return Err(E::ResponseTooLarge);
+    }
+    // An id must be unique and the busy flag must be typed. This is total
+    // advertised capacity, not a claim about idle slots or other clients.
+    let slots: Vec<Slot> = serde_json::from_slice(&body).map_err(|_| E::InvalidResponse)?;
+    if slots.is_empty() || slots.len() > MAX_SLOT_ENTRIES {
+        return Err(E::InvalidResponse);
+    }
+    let ids: std::collections::BTreeSet<_> = slots.iter().map(|slot| slot.id).collect();
+    if ids.len() != slots.len() {
+        return Err(E::InvalidResponse);
+    }
+    Ok(slots.len().min(MAX_BACKEND_CAPACITY))
+}
+
 fn decode_model_catalog(body: Vec<u8>, secret: Option<&str>) -> Result<Vec<String>, ProviderError> {
     use ProviderError as E;
     #[derive(Deserialize)]

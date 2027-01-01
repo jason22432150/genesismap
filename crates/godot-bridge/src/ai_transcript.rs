@@ -171,6 +171,25 @@ impl Transcript {
         })
     }
 
+    /// Only the exact pending provider ticket can attach observation freshness
+    /// evidence. This says whether an actual response arrived, not whether
+    /// it was a valid decision or an applied action.
+    pub(crate) fn response_evidence(
+        &mut self,
+        ticket: Ticket,
+        revision: u64,
+        tick: u64,
+        received: bool,
+    ) {
+        if let Some(row) = self.current(ticket, revision) {
+            row["evaluated_tick"] = json!(tick);
+            row["observation_age_ticks"] =
+                json!(row["tick"].as_u64().map(|sent| tick.saturating_sub(sent)));
+            row["response_received"] = json!(received);
+            self.touch();
+        }
+    }
+
     pub(crate) fn complete(
         &mut self,
         ticket: Ticket,

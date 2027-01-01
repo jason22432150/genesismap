@@ -205,6 +205,10 @@ func _status_name(raw: String) -> String:
 
 func _intent_name(raw: String) -> String:
 	match raw:
+		"invite":return _tr("邀請","Invite")
+		"propose":return _tr("提出協議","Propose agreement")
+		"defer":return _tr("延期","Defer")
+		"end":return _tr("結束會議","End meeting")
 		"ask_aid":return _tr("請求援助","Ask for aid")
 		"offer_trade":return _tr("提出交易","Offer trade")
 		"accept":return _tr("接受","Accept")
@@ -223,6 +227,8 @@ func _intent_name(raw: String) -> String:
 # remains in the existing diagnostic view, not the player's conversation card.
 func _proposal_name(raw: Variant) -> String:
 	if raw==null or str(raw).is_empty():return "—"
+	if str(raw)=="pact":return _tr("提議結盟","Propose alliance")
+	if str(raw)=="peace":return _tr("提議和平","Propose peace")
 	var value:Variant=raw if raw is Dictionary else JSON.parse_string(str(raw))
 	if not value is Dictionary:return _tr("無法辨識的提案","Unrecognized proposal")
 	var action:=str(value.get("action",""))
@@ -365,9 +371,46 @@ func _filtered_turns(group: Dictionary) -> Array:
 		result.append(value)
 	return result
 
+func _meeting_state_name(raw: String) -> String:
+	match raw:
+		"queued":return _tr("等待雙方現有決策完成","Waiting for existing decisions")
+		"invited","inviting","awaiting_reply","waiting","awaiting_response":return _tr("等待回覆","Awaiting reply")
+		"discussing","active","discussion":return _tr("討論中","Discussing")
+		"proposed","proposal","awaiting_acceptance","awaiting_confirmation":return _tr("提案待確認","Proposal awaiting acceptance")
+		"accepted","agreed","pending_settlement":return _tr("雙方同意（未結算）","Agreement recorded (not settled)")
+		"confirmed","settled","applied","executed":return _tr("原生已結算","Settled by native simulation")
+		"declined","rejected":return _tr("拒絕","Declined")
+		"native_rejected":return _tr("原生結算拒絕","Native settlement rejected")
+		"deferred","defer","postponed":return _tr("延期","Deferred")
+		"no_consensus","ended","expired","timeout":return _tr("未達共識","No consensus")
+		"breakdown","broken","failed":return _tr("決裂","Breakdown")
+		"cancelled","canceled":return _tr("已取消","Cancelled")
+		_:return _tr("會議狀態未確認","Meeting status unconfirmed")
+
+func _meeting_reason_name(raw:String) -> String:
+	match raw:
+		"waiting_for_participant":return _tr("等待雙方原有模型請求與原生結果","Waiting for existing model requests and native outcomes")
+		"deadline":return _tr("會議期限已到","Meeting deadline elapsed")
+		"authorization_changed":return _tr("模型授權已改變","Model authorization changed")
+		"world_conditions_changed":return _tr("原生條件已改變","Native conditions changed")
+		"model_no_response":return _tr("模型未回覆","No model response")
+		"invalid_meeting_intent","invalid_acceptor","invalid_confirmation":return _tr("無效會議回覆","Invalid meeting response")
+		"participant_declined":return _tr("與會者拒絕","Participant declined")
+		"participant_deferred":return _tr("與會者延期","Participant deferred")
+		"participant_ended":return _tr("與會者結束會議","Participant ended meeting")
+		"native_confirmed":return _tr("原生已確認結果","Result confirmed by native simulation")
+		"native_rejected":return _tr("原生結算拒絕","Native settlement rejected")
+		"round_limit":return _tr("已達討論輪數上限","Discussion round limit reached")
+		_:return _tr("原因未確認","Reason unconfirmed")
+
+func _meeting_caption(group: Dictionary) -> String:
+	if str(group.get("kind",""))!="meeting":return ""
+	if str(group.get("reason",""))=="native_rejected":return _tr("原生結算拒絕","Native settlement rejected")
+	return _meeting_state_name(str(group.get("meeting_state","")))
+
 func _matches(group: Dictionary,turns: Array,query: String) -> bool:
 	if query.is_empty():return true
-	if (_localized(group,"title")+" "+str(group.get("id",""))).to_lower().contains(query):return true
+	if (_localized(group,"title")+" "+str(group.get("id",""))+" "+_meeting_caption(group)).to_lower().contains(query):return true
 	for row: Dictionary in turns:
 		if (_localized(row,"text")+" "+_actor(str(row.get("speaker_kind","")),row.get("speaker_id"))+" "+str(row.get("intent",""))+" "+_intent_name(str(row.get("intent","")))+" "+str(row.get("proposal",""))).to_lower().contains(query):return true
 	return false
@@ -383,19 +426,20 @@ func _rebuild(force := false) -> void:
 		if not value is Dictionary:continue
 		var id:=str(value.get("id",""))
 		var turns:=_filtered_turns(value)
-		if id.is_empty() or turns.is_empty() or not _matches(value,turns,query):continue
+		var meeting:=str(value.get("kind",""))=="meeting"
+		if id.is_empty() or (turns.is_empty() and (not meeting or _source.selected==2)) or not _matches(value,turns,query):continue
 		var pos:=_visible_groups.size()
 		_visible_groups.append(value)
 		var caption:=_localized(value,"title")
-		var residents_only:=true
+		var residents_only:=not meeting
 		for turn: Dictionary in turns:
 			if turn.get("speaker_kind")=="tribe":residents_only=false
-		_list.add_item(caption+"  ·  "+str(turns.size()),Shell.icon_texture("residents" if residents_only else "tribes",id==_group_id))
+		_list.add_item(caption+("  ·  "+_meeting_caption(value) if meeting else "")+"  ·  "+str(turns.size()),Shell.icon_texture("residents" if residents_only else "tribes",id==_group_id))
 		var participants:PackedStringArray=[]
 		for participant in value.get("participants",[]):
 			if participant is Dictionary:
 				participants.append(_actor(str(participant.get("kind","")),participant.get("id")))
-		_list.set_item_tooltip(pos,caption+"\n"+", ".join(participants))
+		_list.set_item_tooltip(pos,caption+(" · "+_meeting_caption(value) if meeting else "")+"\n"+", ".join(participants))
 		if id==_group_id:selected=pos
 	if selected<0 and not _visible_groups.is_empty():selected=0
 	_list_summary.text=_tr("%d 組對話 · 點選查看發言","%d conversations · select to read")%_visible_groups.size()
@@ -444,6 +488,12 @@ func _show_chat(group_changed: bool,follow_latest := true) -> void:
 	_bubble_spacers.clear()
 	_chat_empty.visible=_turns.is_empty()
 	_chat_empty.text=_tr("選擇左側對話，閱讀角色的公開發言。","Choose a conversation to read public in-character speech.")
+	var meeting_group:=false
+	for group:Dictionary in _visible_groups:
+		if str(group.get("id",""))==_group_id and str(group.get("kind",""))=="meeting":
+			meeting_group=true
+			if _turns.is_empty():_chat_empty.text=_tr("此會議尚無公開發言。請查看決策與證據。","No public speech yet in this meeting. See decision and evidence.")
+			break
 	var first_actor: String=""
 	for row: Dictionary in _turns:
 		var id:=str(row.get("id",""))
@@ -507,7 +557,10 @@ func _show_chat(group_changed: bool,follow_latest := true) -> void:
 		card.gui_input.connect(func(event: InputEvent):
 			if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:_select_turn(id))
 		bubble.add_child(card)
-		_label(card,_localized(row,"text"),16,Shell.INK)
+		var speech:=_localized(row,"text")
+		if speech.is_empty() and meeting_group:
+			_label(card,_tr("（僅會議意圖，未提供公開發言）","(Meeting intent only; no public speech)"),14,Shell.MUTED)
+		else:_label(card,speech,16,Shell.INK)
 	_chat_dirty=false
 	var target:=-1 if not _pause.button_pressed and (group_changed or follow_latest) else (0 if group_changed else old_scroll)
 	_scroll_chat.call_deferred(target,_scroll_generation)
@@ -548,6 +601,19 @@ func _show_evidence(group: Dictionary) -> void:
 		if status in ["applied","executed"]:_processing.add_theme_color_override("font_color",Shell.LIME)
 		elif status in ["pending","waiting","dispatched","queued","accepted","dispute_recorded","crisis_recorded","pledge_recorded","recorded"]:_processing.add_theme_color_override("font_color",Shell.GOLD)
 		if error!=null and not str(error).is_empty():_processing.text+="\n"+_tr("錯誤：","Error: ")+str(error)
+	if str(group.get("kind",""))=="meeting":
+		_decision.text=_tr("會議狀態：","Meeting status: ")+_meeting_caption(group)+"\n"+_decision.text
+		if group.get("expected_speaker")!=null:
+			_decision.text+="\n"+_tr("等待：","Awaiting: ")+_actor("tribe",group.expected_speaker)
+		var offer:Variant=group.get("offer")
+		if offer is Dictionary:
+			_proposal.text=_proposal_name(offer.get("agreement"))
+			if bool(offer.get("peer_accepted",false)):
+				_proposal.text+="\n"+_tr("對方已同意（尚未結算）","Peer accepted (not settled)")
+
+		var meeting_reason:=str(group.get("reason",group.get("meeting_reason","")))
+		if not meeting_reason.is_empty() and meeting_reason!="<null>":
+			_processing.text+="\n"+_tr("會議原因：","Meeting reason: ")+_meeting_reason_name(meeting_reason)
 	_show_facts(selected.get("facts"))
 	_events.text=_tr("不代表由本次發言造成","Not proof of causation")
 	var count:=0
