@@ -112,3 +112,6 @@ python3 tools/run_client.py --fetch-engine --smoke
 - 最終快照單次完整 Godot 4.4.1 標準 smoke 102 個成功標記、exit 0；原生三模式各 180 Tick 離線快照一致，UI 99 個檢查（雙語、尺寸、字級、偏好、錯誤回饋），真實 localhost HTTP fixture 25 次請求，低配／平衡／高效能各峰值 1／2／4，從 4 降至 1 排空，503 後仍前進 100 Tick；沒有真實模型呼叫。
 - Rust workspace 269 passed／0 failed／7 既有 ignored，fmt、Clippy -D warnings、bridge build、Python 5/5、MCP E2E 313 controls 均通過；新增效能預設人工限定，既有 AI 授權不變。三位獨立審查均 GO。
 - Release benchmark：Mac M2 Max，固定種子、100／500／1,000 初始人口各 300 Tick，三模式完整快照一致、外部請求 0；1,000 人單 Tick P95 低配 1.085 ms／平衡 1.106 ms／高效能 1.071 ms。指標只涵蓋原生模擬與排程，不是 FPS 或模型推論速度；GTX 1050 Ti 尚未實測。Windows/Linux CI 未觸發，未打包。
+
+### P07-T46-R01 預設上帝模式
+- 原生 RED：初始 UI 與原生權限兩項未符合上帝模式；GREEN：兩項通過，啟動暫停 tick=0、不建立外部連線、手動三模式仍可切換。跨程序記住設定恢復兩筆有限 profile、實際 HTTP 0 GET／0 POST；.env 本身仍不授權。最後版主場景 30 成功標記／exit 0，player flow、wizard flow（18 組）、performance UI（99 檢查）、fresh startup、MCP 313 皆通過；沒有修改 Rust 核心。完整 102 標記為上一個 T45 提交的驗證，此次另跑受影響的回歸，不冒稱全套重跑。未觸發 Windows/Linux CI。

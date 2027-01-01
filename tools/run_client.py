@@ -265,6 +265,7 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "journal_readability_probe.gd"), "--", "--default22"], "GENESIS_JOURNAL_DEFAULT22_READABILITY_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "journal_readability_probe.gd"), "--", "--max32"], "GENESIS_JOURNAL_MAX32_READABILITY_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "default_display_probe.gd"), "--", "fresh"], "GENESIS_STARTUP_DEFAULTS_OK fresh")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "default_mode_probe.gd")], "GENESIS_DEFAULT_MODE_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "default_display_probe.gd"), "--", "legacy"], "GENESIS_STARTUP_DEFAULTS_OK legacy")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "window_typography_probe.gd")], "GENESIS_WINDOW_TYPOGRAPHY_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "font_range_probe.gd")], "GENESIS_FONT_RANGE_OK")

@@ -230,7 +230,7 @@ var auto_last_tick := 0
 var auto_last_ms := 0
 var auto_note: Label
 var auto_notice := ""
-var mode := Mode.OBSERVER
+var mode := Mode.GOD
 var paused := true
 var _pause_reason := "initial"
 var _continue_last_world: Button
@@ -302,6 +302,8 @@ func _ready() -> void:
 	add_child(ai_poll)
 	_read_hud_preferences()
 	world.set_ai_performance_preset(_ai_performance_preset)
+	# Startup God mode enters the same finite, remembered-profile path as an explicit choice.
+	_restore_remembered_ai_profiles()
 	_hud_text_settle = Timer.new()
 	_hud_text_settle.one_shot = true
 	_hud_text_settle.wait_time = 0.12

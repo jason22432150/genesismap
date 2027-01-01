@@ -20,7 +20,10 @@ func _run() -> void:
 	await process_frame
 	app.tutorial_panel.hide()
 	app._set_paused(true)
-	if not check(app._read_ai_status().profiles.is_empty(), "no auto profile before God mode"): return
+	if not check(app.mode == app.Mode.GOD and app.mode_select.selected == app.Mode.GOD, "default God mode"): return
+	var restored_count := 0 if args[0] == "write" else 2
+	if not check(app._read_ai_status().profiles.size() == restored_count, "only previously remembered profiles restore at God mode startup"): return
+	app._set_mode(app.Mode.OBSERVER)
 	app._set_mode(app.Mode.GOD)
 	var panel = app.ai_panel
 	panel.config_toggle.button_pressed = true
