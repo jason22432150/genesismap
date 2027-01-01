@@ -177,3 +177,6 @@ Provider 48/0/1、Bridge meeting 22/22（ledger18/18）及合成 HTTP 10/9/1、q
 Provider source parser 53/53；實際 startup `GENESIS_AI_ENV_STARTUP_OK`（default、true/false、invalid、settings-only、manual override、MCP guard、0 model requests）；`GENESIS_DIALOGUE_RUNTIME_OK` 22 native turns；`GENESIS_AI_TRANSCRIPT_WINDOW_OK`/`GENESIS_AI_TRANSCRIPT_WIRE_OK requests=2`（合成）。Rust workspace 411/0/7、fmt、Clippy、Python5/5、MCP345/exit0。日誌 `target/t49r03-final/{rust,clippy,python,mcp,transcript-final}.log`、`target/t49r03-env-tests/{parser,ai_env_startup_probe,dialogue_runtime_probe}.log`。全套 Godot smoke/Windows/Linux CI 未驗證。
 
 最大字體實際佈局 `GENESIS_MAX_FONT_LAYOUT_OK`：3 尺寸 × 2 語言通過（target/t49r03-final/max_font_layout_probe.log）。
+
+### P07-T50-R04｜外交原生預檢與公開發言（2027-01-01）
+Provider 48/0/1、原生 bilateral 6/6、Bridge 85/85；合成 HTTP 10 次含一次無效修正，等待期間零 worker／零新增派發、Tick 正常前進、同一協議只結算一次；世界變化使協議失效。Godot 562/562、720×720 英文 32px 窄畫面驗證，Rust workspace 416/0/7 既有 ignored、fmt、Clippy -D warnings、Python5/5、MCP345/exit0、獨立審查 GO。日誌 target/t50r04-final/{rust,clippy,build,python,mcp}.log、target/t50r04-ui-green/ui.log、target/t50r04-geometry/output.log。實際安裝 native dylib SHA-256 31b60ed76c34931e42bf01bcb66d03ecd8384abbef52cfc9c30fd874487373ce。完整標準 Godot smoke（Mac 其他圖形程式高負載）與 Windows/Linux CI 尚未驗證；無真實模型。

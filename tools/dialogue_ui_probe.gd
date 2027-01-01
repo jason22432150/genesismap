@@ -307,10 +307,60 @@ func _run() -> void:
 				var expected_result:String=("原生已確認結盟" if zh else "Native alliance confirmed") if agreement=="pact" else ("原生已確認和平" if zh else "Native peace confirmed")
 				check(result_header.text.contains(expected_result) and result_header.text.contains("#1") and result_header.text.contains("#2"),"exact native agreement and pair omitted")
 				check(result_header.tooltip_text.contains("Tick 42"),"native event tick omitted")
+				check(list.get_item_text(0).contains("結盟" if zh else "Alliance") if agreement=="pact" else list.get_item_text(0).contains("和平" if zh else "Peace"),"meeting list omits actual native outcome")
 			meeting.events[0].native_event.kind.event.action.target=3
 			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
 			await settle()
 			check(result_header.text.contains("原生事件明細未提供" if zh else "Native event details unavailable"),"wrong native pair fabricated meeting result")
+			# A native rejection is distinct from a participant declining;
+			# only the typed event for the exact pair can substantiate its cause.
+			meeting.meeting_state="rejected"
+			meeting.reason="native_rejected"
+			for rejection in [
+				["same_tribe","同一部落","Same tribe"],
+				["unknown_tribe","部落不存在","Unknown tribe"],
+				["extinct","部落已滅亡","Tribe extinct"],
+				["cooldown","外交冷卻尚未結束","Diplomatic cooldown active"],
+				["invalid_transition","外交條件不符","Diplomatic conditions not satisfied"],
+				["relation_limit","外交關係已達上限","Relation limit reached"]
+			]:
+				meeting.events=[{"tick":61,"native_event":{"tick":61,"kind":{"type":"diplomacy","event":{"type":"rejected","action":{"kind":"pact","actor":1,"target":2},"origin":"model","reason":rejection[0]}}}}]
+				panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+				await settle()
+				var reject_text:String=rejection[1] if zh else rejection[2]
+				check(result_header.text.contains(reject_text) and list.get_item_text(0).contains(reject_text) and panel.evidence_text().contains(reject_text),"typed native rejection omitted "+str([zh,rejection[0]]))
+				check(result_header.text.contains("原生結算拒絕" if zh else "Native settlement rejected"),"rejection falsely reported as participant decision")
+				check(not result_header.text.contains("原生已確認" if zh else "confirmed"),"rejected native event fabricated agreement")
+			meeting.events[0].native_event.kind.event.action.target=3
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.text.contains("原生拒絕原因未提供" if zh else "Native rejection reason unavailable"),"mismatched native rejection reason guessed")
+			meeting.events=[]
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.text.contains("原生拒絕原因未提供" if zh else "Native rejection reason unavailable"),"missing native rejection reason guessed")
+			# Preflight can provide a typed native cause without a settlement event.
+			meeting.native_rejection="invalid_transition"
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.text.contains("原生預檢拒絕" if zh else "Native preflight rejected") and result_header.text.contains("外交條件不符" if zh else "Diplomatic conditions not satisfied"),"typed preflight rejection mislabeled as settlement")
+			meeting.meeting_state="awaiting_confirmation"
+			meeting.agenda_stage="confirmation"
+			meeting.reason="waiting_for_native_cooldown"
+			meeting.native_rejection="cooldown"
+			meeting.native_current_tick=61
+			meeting.native_ready_tick=90
+			meeting.native_wait_remaining_ticks=29
+			panel.set_data({"enabled":true,"groups":[meeting.duplicate(true)]},123)
+			await settle()
+			check(result_header.text.contains("等待外交冷卻" if zh else "Waiting for diplomatic cooldown") and not result_header.text.contains("會議結果" if zh else "Meeting result"),"native cooldown misreported as terminal")
+			check(result_header.tooltip_text.contains("61") and result_header.tooltip_text.contains("90") and result_header.tooltip_text.contains("29") and panel.evidence_text().contains("61") and panel.evidence_text().contains("90") and panel.evidence_text().contains("29"),"native wait exact ticks unavailable")
+			check(list.get_item_text(0).contains("等待外交冷卻" if zh else "Waiting for diplomatic cooldown") and panel.selected_turn().is_empty(),"native cooldown missing from list or fabricated speech")
+			meeting.erase("native_rejection")
+			meeting.erase("native_current_tick")
+			meeting.erase("native_ready_tick")
+			meeting.erase("native_wait_remaining_ticks")
+			meeting.agenda_stage="result"
 			meeting.events=[]
 			meeting.erase("offer")
 			meeting.meeting_state="no_consensus"

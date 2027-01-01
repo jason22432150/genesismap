@@ -599,3 +599,7 @@ cat >> docs/TESTING.md <<'EOF'
 - 使用者要求直接實作：`GENESIS_AI_DIALOGUE_MODE=true`、`GENESIS_AI_LEARNING_MODE=false`、`GENESIS_AI_LEARNING_LIMIT=12`（12/24/48）。全域嚴格解析、設定-only，缺省對話開/學習關；非法整份拒絕，安全停用。源清單/精確 grant identity 不含全域偏好。真實 `.env` 三鍵已新增，原 bytes 和權限保留、不進 Git；範例、README/AI Guide 更新，真實啟動設定待重開。
 - Native God/session setter 只設啟動預設及既有額度，無自動指派/網路。明確 `.env` 學習 true 僅對後續人員明確指派合格 Twin Valley unlimited keyless llama 模型依原驗證啟用；手動停用/rollback 同世界抑制、clear-world 不釋放物理 worker/已用預算。MCP 領域最終審查發現 AIAssign/StartValley 可能間接啟用已 opt-in 學習，已在 dry 與 actual 共同 guard 拒絕 eligible 自動啟用，保留有限/離線/手動抑制原批准流程。無自動宣告學習成功。
 - RED→GREEN parser 53/53、實際 Godot startup synthetic 狀態及手動切換、MCP guard/zero requests；現有 dialogue 22 原生發言、transcript loopback 2 個合成請求通過。完整 Rust workspace 411/0/7 既有 ignored、fmt、Clippy、Python5、MCP E2E345/exit0，native build/client dylib SHA256 88794d76e58c2c0f83742d65d25f06fe312c02a619208c8444c2c38a0fc906af；獨立複審 GO。未呼叫真實模型、未修改使用者存檔或關閉背景遊戲、未推送/打包。全套 Godot smoke 暫待整合補驗，Windows/Linux CI 尚未觸發。
+
+### P07-T50-R04 — 外交可結算預檢、完整公開發言（2027-01-01）
+- 使用者回報雙方接受後原生拒絕、部分發言空白。原畫面不足以確定當時是哪一個拒絕條件；確認原生文明決策 100 Tick／關係 60 Tick 門檻未在會議派發前一致預檢。原生共享 readiness 驗證，雙方討論後等待真正可結算 Tick（不佔 worker、不額外請求），保留協議與同一對象，結算再次檢查；所有正式意圖要求有效公開發言，UI 顯示實際拒絕、等待與結局。
+- 本機實作、獨立審查 GO、Rust 416/0/7、Godot 對話 UI 562/562、Python 5/5、MCP345 完成；完整標準 smoke 與 Windows/Linux CI 尚待驗證，不重複計算任務進度。未推送、未打包、未呼叫真實模型。

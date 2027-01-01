@@ -459,6 +459,7 @@ func _meeting_state_name(raw: String) -> String:
 func _meeting_reason_name(raw:String) -> String:
 	match raw:
 		"waiting_for_participant":return _tr("等待雙方原有模型請求與原生結果","Waiting for existing model requests and native outcomes")
+		"waiting_for_native_cooldown":return _tr("等待外交冷卻","Waiting for diplomatic cooldown")
 		"deadline":return _tr("會議期限已到","Meeting deadline elapsed")
 		"authorization_changed":return _tr("模型授權已改變","Model authorization changed")
 		"world_conditions_changed":return _tr("原生條件已改變","Native conditions changed")
@@ -489,10 +490,15 @@ func _meeting_caption(group: Dictionary) -> String:
 	var reason:=_meeting_reason(group)
 	var state:=_meeting_state_name(str(group.get("meeting_state","")))
 	match reason:
-		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","attempt_limit","repeated_discussion","native_rejected","participant_deferred":
+		"model_no_response","model_timeout","model_response_invalid","invalid_meeting_intent","invalid_acceptor","invalid_confirmation","deadline","attempt_limit","repeated_discussion","participant_deferred","participant_declined","waiting_for_native_cooldown":
 			return _meeting_reason_name(reason)
 		"retry_invalid_response":
 			return state+" · "+_meeting_reason_name(reason)
+		"native_confirmed":
+			var agreement:=_confirmed_native_agreement(group)
+			if not agreement.is_empty():return _tr("結盟","Alliance confirmed") if agreement.kind=="pact" else _tr("和平","Peace confirmed")
+		"native_rejected":
+			return _native_rejection_caption(group)
 	return state
 
 # Older in-memory fixtures lacked agenda_stage. Map only known legacy
@@ -508,15 +514,16 @@ func _meeting_stage(group:Dictionary)->String:
 		"confirmed","settled","applied","executed","declined","rejected","native_rejected","deferred","defer","postponed","no_consensus","ended","expired","timeout","breakdown","broken","failed","cancelled","canceled":return "result"
 	return ""
 
-# Only the actual changed native diplomacy event for these two participants
-# can substantiate a pact/peace result. A model proposal is never evidence.
-func _confirmed_native_agreement(group:Dictionary)->Dictionary:
+# Both successful settlement and typed rejection require the actual
+# native diplomacy event for these exact two participants. Never use speech.
+func _verified_native_diplomacy(group:Dictionary,event_type:String)->Array:
 	var pair:Array=[]
+	var verified:Array=[]
 	for participant in group.get("participants",[]):
 		if participant is Dictionary and participant.get("kind")=="tribe":
 			var id:Variant=participant.get("id")
-			if id is int or id is float:pair.append(int(id))
-	if pair.size()!=2 or pair[0]<=0 or pair[1]<=0 or pair[0]==pair[1]:return {}
+			if (id is int or id is float) and is_finite(float(id)) and float(id)==floor(float(id)):pair.append(int(id))
+	if pair.size()!=2 or pair[0]<=0 or pair[1]<=0 or pair[0]==pair[1]:return verified
 	pair.sort()
 	for row in group.get("events",[]):
 		if not row is Dictionary:continue
@@ -525,19 +532,64 @@ func _confirmed_native_agreement(group:Dictionary)->Dictionary:
 		var kind:Variant=native.get("kind")
 		if not kind is Dictionary or kind.get("type")!="diplomacy":continue
 		var event:Variant=kind.get("event")
-		if not event is Dictionary or event.get("type")!="changed" or event.get("origin")!="model":continue
+		if not event is Dictionary or event.get("type")!=event_type or event.get("origin")!="model":continue
 		var action:Variant=event.get("action")
-		if not action is Dictionary:continue
+		if not action is Dictionary or not action.get("kind") in ["pact","peace"]:continue
 		var actor:Variant=action.get("actor")
 		var target:Variant=action.get("target")
 		if not (actor is int or actor is float) or not (target is int or target is float):continue
+		if not is_finite(float(actor)) or not is_finite(float(target)) or float(actor)!=floor(float(actor)) or float(target)!=floor(float(target)):continue
 		var actual:Array=[int(actor),int(target)]
 		actual.sort()
 		if actual!=pair:continue
-		var agreement:=str(action.get("kind",""))
-		if (agreement=="pact" and event.get("from")=="neutral" and event.get("to")=="allied") or (agreement=="peace" and event.get("from")=="hostile" and event.get("to")=="neutral"):
-			return {"kind":agreement,"actor":int(actor),"target":int(target),"tick":native.get("tick")}
+		verified.append({"event":event,"kind":str(action.kind),"actor":int(actor),"target":int(target),"tick":native.get("tick")})
+	return verified
+
+func _confirmed_native_agreement(group:Dictionary)->Dictionary:
+	for row:Dictionary in _verified_native_diplomacy(group,"changed"):
+		var event:Dictionary=row.event
+		if (row.kind=="pact" and event.get("from")=="neutral" and event.get("to")=="allied") or (row.kind=="peace" and event.get("from")=="hostile" and event.get("to")=="neutral"):
+			return row
 	return {}
+
+func _native_rejection_name(reason:String)->String:
+	match reason:
+		"same_tribe":return _tr("同一部落","Same tribe")
+		"unknown_tribe":return _tr("部落不存在","Unknown tribe")
+		"extinct":return _tr("部落已滅亡","Tribe extinct")
+		"cooldown":return _tr("外交冷卻尚未結束","Diplomatic cooldown active")
+		"invalid_transition":return _tr("外交條件不符","Diplomatic conditions not satisfied")
+		"relation_limit":return _tr("外交關係已達上限","Relation limit reached")
+	return ""
+
+func _native_rejection_caption(group:Dictionary)->String:
+	var prefix:=_tr("原生結算拒絕","Native settlement rejected")
+	var unavailable:=_tr("原生拒絕原因未提供","Native rejection reason unavailable")
+	var declared:Variant=group.get("native_rejection")
+	var declared_name:=_native_rejection_name(str(declared))
+	var verified:=_verified_native_diplomacy(group,"rejected")
+	if verified.size()==1:
+		var reason:=str(verified[0].event.get("reason",""))
+		var title:=_native_rejection_name(reason)
+		if not title.is_empty() and (declared==null or str(declared)==reason):return prefix+" · "+title
+		return prefix+" · "+unavailable
+	# Native preflight may terminate before attempting any settlement. It
+	# exposes a typed rejection directly; never manufacture a native event.
+	for row in group.get("events",[]):
+		if row is Dictionary and row.get("native_event")!=null:return prefix+" · "+unavailable
+	if not declared_name.is_empty():
+		return _tr("原生預檢拒絕","Native preflight rejected")+" · "+declared_name
+	return prefix+" · "+unavailable
+
+func _native_wait_text(group:Dictionary,compact:=false)->String:
+	if _meeting_reason(group)!="waiting_for_native_cooldown":return ""
+	var now:Variant=group.get("native_current_tick")
+	var ready:Variant=group.get("native_ready_tick")
+	var remaining:Variant=group.get("native_wait_remaining_ticks")
+	for value in [now,ready,remaining]:
+		if not (value is int or value is float) or not is_finite(float(value)) or float(value)<0 or float(value)!=floor(float(value)):return ""
+	if compact:return _tr("剩餘 %d Tick","%d ticks remaining")%int(remaining)
+	return _tr("目前 Tick %d · 可用 Tick %d · 剩餘 %d Tick","Current Tick %d · Ready Tick %d · %d ticks remaining")%[int(now),int(ready),int(remaining)]
 
 func _show_meeting_header(group:Dictionary)->void:
 	var meeting:=str(group.get("kind",""))=="meeting"
@@ -562,11 +614,15 @@ func _show_meeting_header(group:Dictionary)->void:
 	var prefix:=_tr("會議結果：","Meeting result: ") if stage=="result" else _tr("會議進度：","Meeting progress: ")
 	var status:=_meeting_caption(group)
 	var reason:=_meeting_reason(group)
-	if not reason.is_empty():
+	if not reason.is_empty() and reason!="native_rejected":
 		var detail:=_meeting_reason_name(reason)
 		if not status.contains(detail):status+=" · "+detail
 	_meeting_result.text=prefix+status
 	_meeting_result.tooltip_text=_meeting_result.text
+	var wait_detail:=_native_wait_text(group)
+	if not wait_detail.is_empty():
+		_meeting_result.text+=" · "+_native_wait_text(group,_agenda_condensed)
+		_meeting_result.tooltip_text+=" · "+wait_detail
 	if stage=="result" and reason=="native_confirmed":
 		var agreement:=_confirmed_native_agreement(group)
 		if agreement.is_empty():
@@ -782,11 +838,13 @@ func _show_evidence(group: Dictionary) -> void:
 		if offer is Dictionary:
 			_proposal.text=_proposal_name(offer.get("agreement"))
 			if bool(offer.get("peer_accepted",false)):
-				_proposal.text+="\n"+_tr("對方已同意（尚未結算）","Peer accepted (not settled)")
+				_proposal.text+="\n"+(_tr("對方曾同意","Peer previously accepted") if _meeting_stage(group)=="result" else _tr("對方已同意（尚未結算）","Peer accepted (not settled)"))
 
 		var meeting_reason:=_meeting_reason(group)
 		if not meeting_reason.is_empty():
-			_processing.text+="\n"+_tr("會議原因：","Meeting reason: ")+_meeting_reason_name(meeting_reason)
+			_processing.text+="\n"+_tr("會議原因：","Meeting reason: ")+(_native_rejection_caption(group) if meeting_reason=="native_rejected" else _meeting_reason_name(meeting_reason))
+		var wait_detail:=_native_wait_text(group)
+		if not wait_detail.is_empty():_processing.text+="\n"+wait_detail
 		var dispatched:Variant=group.get("attempts_dispatched")
 		var remaining:Variant=group.get("attempts_remaining")
 		if (dispatched is int or dispatched is float) and (remaining is int or remaining is float):

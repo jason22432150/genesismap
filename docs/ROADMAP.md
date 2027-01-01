@@ -298,3 +298,11 @@
 2. Native：學習預設、合法額度、之後已授權 Twin Valley 角色指派、自動 opt-in 安全 gate、手動停止／rollback suppression、原 budget 及 lease；RED→GREEN。
 3. App 啟動：用設定套用 dialogue/learning defaults、保持人員限定、重開/手動淨行為、隔離探針不讀真實配置。相關 UI 說明。
 4. 整合：合成模型零請求驗證、Rust/Godot／Python/MCP、獨立審查。驗證後只針對現有 .env 加三個非秘密設定、不得列印秘密，原權限保留；文件與繁中 Commit，不推送。
+
+#### P07-T50-R04 執行計畫（同 T50 修訂，不增加任務數）
+
+依使用者核准修正規格，Superpowers TDD，實際本機原專案。
+1. Core/Bridge：共享 readiness，映射 civic/relationship deadline；先 RED 再單一原生預檢，冷卻等待不派發，真實拒絕/期限/取消、精確 offer 与雙方同意；合成 HTTP 回歸，更新 fixture 為明確公開發言。
+2. Provider：所有 Meeting intent 必需 speech，精確 closed schema，其他 scope 不變，RED→GREEN。
+3. UI：原生等待及拒絕明細、會議列表結果標籤，真實事件與模型文字分隔，多語尺寸測試。
+4. 整合：獨立審查、Rust/Godot/Python/MCP、適當整合回歸、文件與本機 `[P07-T50-R04]` Commit；不推送。T48-R04 雙向回覆及居民清單標籤另修。

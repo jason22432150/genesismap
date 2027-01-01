@@ -178,3 +178,125 @@ fn peace_only_changes_consented_pair_and_preserves_other_hostilities() {
         sim.snapshot()
     );
 }
+
+#[test]
+fn preflight_reports_maximum_native_cooldown_without_mutation() {
+    use genesis_core::{BilateralReadiness, DiplomaticRejection, Relation};
+    let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+    snap.tick = 61;
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&1)
+        .unwrap()
+        .last_decision = 50;
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&1)
+        .unwrap()
+        .last_model_decision = 50;
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&2)
+        .unwrap()
+        .last_decision = 60;
+    snap.civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&2)
+        .unwrap()
+        .last_model_decision = 60;
+    snap.relations = vec![Relation {
+        a: 1,
+        b: 2,
+        status: RelationStatus::Hostile,
+        cooldown_until: 110,
+    }];
+    let mut sim = Simulation::restore(snap).unwrap();
+    let before = sim.snapshot();
+    assert_eq!(
+        sim.bilateral_agreement_readiness(1, 2, BilateralAgreement::Peace),
+        BilateralReadiness::CoolingDown { ready_tick: 160 }
+    );
+    assert_eq!(
+        sim.bilateral_agreement_readiness(1, 2, BilateralAgreement::Pact),
+        BilateralReadiness::Rejected {
+            reason: DiplomaticRejection::InvalidTransition
+        }
+    );
+    assert!(matches!(
+        sim.settle_bilateral_agreement(1, 2, BilateralAgreement::Peace)
+            .kind,
+        EventKind::Diplomacy {
+            event: DiplomaticEvent::Rejected {
+                reason: DiplomaticRejection::Cooldown,
+                ..
+            }
+        }
+    ));
+    assert_eq!(sim.snapshot(), before);
+    let mut snap = before;
+    for culture in snap.civilization.as_mut().unwrap().cultures.values_mut() {
+        culture.last_model_decision = 0;
+    }
+    let mut sim = Simulation::restore(snap).unwrap();
+    assert_eq!(
+        sim.bilateral_agreement_readiness(1, 2, BilateralAgreement::Peace),
+        BilateralReadiness::CoolingDown { ready_tick: 110 }
+    );
+    while sim.tick() < 110 {
+        sim.step_with_ai_control([false, false], &[1, 2, 3]);
+    }
+    assert_eq!(
+        sim.bilateral_agreement_readiness(1, 2, BilateralAgreement::Peace),
+        BilateralReadiness::Ready
+    );
+    assert!(matches!(
+        sim.settle_bilateral_agreement(1, 2, BilateralAgreement::Peace)
+            .kind,
+        EventKind::Diplomacy {
+            event: DiplomaticEvent::Changed { .. }
+        }
+    ));
+}
+
+#[test]
+fn impossible_civic_tick_overflow_never_reports_ready() {
+    use genesis_core::{BilateralReadiness, DiplomaticRejection};
+    let mut snap = Simulation::civilization_demo().unwrap().snapshot();
+    snap.tick = u64::MAX;
+    let culture = snap
+        .civilization
+        .as_mut()
+        .unwrap()
+        .cultures
+        .get_mut(&2)
+        .unwrap();
+    culture.last_decision = u64::MAX - 1;
+    culture.last_model_decision = u64::MAX - 1;
+    let mut sim = Simulation::restore(snap).unwrap();
+    let before = sim.snapshot();
+    assert_eq!(
+        sim.bilateral_agreement_readiness(1, 2, BilateralAgreement::Pact),
+        BilateralReadiness::Rejected {
+            reason: DiplomaticRejection::Cooldown
+        }
+    );
+    assert!(matches!(
+        sim.settle_bilateral_agreement(1, 2, BilateralAgreement::Pact)
+            .kind,
+        EventKind::Diplomacy {
+            event: DiplomaticEvent::Rejected {
+                reason: DiplomaticRejection::Cooldown,
+                ..
+            }
+        }
+    ));
+    assert_eq!(sim.snapshot(), before);
+}

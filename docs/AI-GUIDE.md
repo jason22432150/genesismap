@@ -363,3 +363,7 @@ P07-T38：獨立動物與狩獵影響生存證據，學習機制升至 4，使�
 - `GENESIS_AI_LEARNING_MODE=false`：啟動預設不自動學習，明確 true 才於後續人員手動指派合資格的雙谷 keyless unlimited llama.cpp 議會代理時啟用。學習中的角色沿用固定學習決策，與該角色的外交/真人對話隔離；其他角色不受影響。手動關閉或 rollback 當世界不因重新指派復活。
 - `GENESIS_AI_LEARNING_LIMIT=12`：每 session 額外學習嘗試預設12，可設24或48；已用及預留、使用資格、worker 容量和原先路由驗證不放寬。
 - 三個都是全域非秘密偏好，不能以 `_2` 之類後綴指定模型，也不屬於模型的身份或不限次數授權。沒有配置檔或未設定時使用缺省；非法配置整份拒絕，對話與自動學習安全關閉。沒有模型來源可只寫全域三鍵。真實 `.env` 不進 Git，不讀取憑證、啟動時不推論；需重開遊戲才套用新文字設定。 當自動學習已明確開啟，MCP 不得透過既有 AIAssign/StartValley 間接啟用合資格不限次數雙谷模型，須由人員直接操作；一般有限或已手動抑制的配置沿原同意流程。
+
+### 外交預檢及必需公開發言（P07-T50-R04）
+
+Meeting scope 的所有 `invite/discuss/propose/accept/decline/defer/end` 均需提供有效 1–80 字 `speech`，仍需與 host allowed_intents/allowed_proposals 精確相符。遺漏或非法發言不代表有效意圖，僅保留原本一次有界補問。Native `BilateralReadiness` 查核雙方最近文明決策、關係冷卻、角色及關係合法性；CoolingDown 不是拒絕，會議暫不派發直到原生實際 Tick 達標，無新增 worker/attempt。原牆鐘期限及授權專用票據不放寬；雙方同一 token 明確確認後原生最後再驗證，不強制同意或宣戰。

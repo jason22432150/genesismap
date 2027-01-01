@@ -31,6 +31,13 @@ impl BilateralAgreement {
         }
     }
 }
+/// A read-only exact-pair forecast, not a reservation or consent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BilateralReadiness {
+    Ready,
+    CoolingDown { ready_tick: u64 },
+    Rejected { reason: DiplomaticRejection },
+}
 const MEETING_CONTACT_RANGE: u64 = 24;
 
 words!(SocialChoice {
@@ -863,6 +870,70 @@ impl Simulation {
         false
     }
 
+    /// Native legality shared by preview and settlement. A ready tick is only
+    /// a lower bound while the current pair and all rules remain unchanged.
+    pub fn bilateral_agreement_readiness(
+        &self,
+        actor: u64,
+        target: u64,
+        agreement: BilateralAgreement,
+    ) -> BilateralReadiness {
+        use BilateralReadiness::*;
+        let reject = |reason| Rejected { reason };
+        if actor == target {
+            return reject(DiplomaticRejection::SameTribe);
+        }
+        if !self.tribes.iter().any(|t| t.id == actor) || !self.tribes.iter().any(|t| t.id == target)
+        {
+            return reject(DiplomaticRejection::UnknownTribe);
+        }
+        let mut alive = [false; 2];
+        for (_, resident) in self.world.query::<&Resident>().iter() {
+            if resident.health > 0 {
+                alive[0] |= resident.tribe_id == Some(actor);
+                alive[1] |= resident.tribe_id == Some(target);
+                if alive == [true; 2] {
+                    break;
+                }
+            }
+        }
+        if alive != [true; 2] {
+            return reject(DiplomaticRejection::Extinct);
+        }
+        if !self.bilateral_contact(actor, target) {
+            return reject(DiplomaticRejection::InvalidTransition);
+        }
+        let c = self
+            .civilization
+            .as_ref()
+            .expect("contact validates civilization");
+        let mut ready_tick = self.tick;
+        for id in [actor, target] {
+            let last = c.cultures[&id].last_model_decision;
+            if last != 0 && self.tick.saturating_sub(last) < CIVIC_PERIOD {
+                let Some(next) = last.checked_add(CIVIC_PERIOD) else {
+                    return reject(DiplomaticRejection::Cooldown);
+                };
+                ready_tick = ready_tick.max(next);
+            }
+        }
+        if let Some(relation) = self.relation_record(actor, target) {
+            ready_tick = ready_tick.max(relation.cooldown_until);
+        }
+        let action = DiplomaticAction {
+            actor,
+            target,
+            kind: agreement.kind(),
+        };
+        // Check transition and table capacity at the earliest eligible time,
+        // so a permanent denial cannot be mislabelled as a temporary wait.
+        match self.relations.allows(action, ready_tick) {
+            Err(reason) => reject(reason),
+            Ok(_) if ready_tick > self.tick => CoolingDown { ready_tick },
+            Ok(_) => Ready,
+        }
+    }
+
     /// Apply only the exact, host-authorized mutual pact or peace. The host
     /// owns session/ticket/consent validation and must call this at the current
     /// simulation boundary, never via an untrusted model or serialized queue.
@@ -888,30 +959,14 @@ impl Simulation {
                 },
             },
         };
-        if actor == target {
-            return rejected(DiplomaticRejection::SameTribe);
-        }
-        if !self.tribes.iter().any(|t| t.id == actor) || !self.tribes.iter().any(|t| t.id == target)
-        {
-            return rejected(DiplomaticRejection::UnknownTribe);
-        }
-        let residents = self.residents();
-        if !living(&residents, actor) || !living(&residents, target) {
-            return rejected(DiplomaticRejection::Extinct);
-        }
-        if !self.bilateral_contact(actor, target) {
-            return rejected(DiplomaticRejection::InvalidTransition);
-        }
-        let c = self
-            .civilization
-            .as_ref()
-            .expect("contact validates civilization");
-        for id in [actor, target] {
-            let last = c.cultures[&id].last_model_decision;
-            if last != 0 && self.tick.saturating_sub(last) < CIVIC_PERIOD {
+        match self.bilateral_agreement_readiness(actor, target, agreement) {
+            BilateralReadiness::Ready => {}
+            BilateralReadiness::CoolingDown { .. } => {
                 return rejected(DiplomaticRejection::Cooldown);
             }
+            BilateralReadiness::Rejected { reason } => return rejected(reason),
         }
+        let residents = self.residents();
         // Existing relation gate checks exact pair, transition and cooldown.
         // No alternate target selection and no resource transfer.
         let event = self.relations.decide(

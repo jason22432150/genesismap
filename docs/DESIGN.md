@@ -457,3 +457,12 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - 學習 true 僅是 owner 本機明確 opt-in：之後在真實 Twin Valley 由人員明確指派原本已授權的 keyless unlimited llama.cpp 模型時，使用既有逐村 `set_learning`/路由/預算/策略版本驗證自動啟用符合資格者；不自動指派、授權、呼叫或重試模型，非 Twin Valley、普通有限／帶金鑰／不合資格連線都不啟用。Native 預設 false。每 session 學習額度保留原已使用/預留/物理 worker 計算，設定不重置；手動停用或 rollback 當世界不得因重新指派而重啟，明確手動開啟可重新啟用；新世界重置 per-actor suppression，預設不自動假造配對。學習已啟用角色保留既有學習／對話隔離，其他角色不受影響。新 native setter 只接受 God/session，MCP 無設定控制。
 - 更新 `.env.example`、README/AI-GUIDE、明確於 owner 現有本機 `.env` 增加三個非秘密鍵且不改動其它行/權限，真實 `.env` 不納入 Git、不印出其它內容。設定本身零 API 呼叫，不自動啟動正在使用的遊戲，重開生效。
 - 驗收：舊單/多來源、設定-only、缺省/true/false/invalid/duplicate/suffix、精確來源 identity、實際隔離 Godot 啟動/手動切換/重新世界；原生合格、有限、不合條件及手動關閉/rollback、預算保留、零呼叫／MCP 仍 protected；Rust/Godot/Python/MCP 回歸、獨立審查、繁中任務 Commit；不打包、不推送或呼叫真實模型。
+
+### P07-T50-R04｜外交結算預檢與完整公開發言（2027-01-01）
+
+- 使用者提供截圖：兩部落完整 7 次派發並接受結盟，Tick61 原生拒絕，畫面只有 generic `native_rejected`；實際拒絕原因未出現在截圖，不推測其確切值。原生 `settle_bilateral_agreement` 已確認雙方文明決策冷卻 100 Tick 及關係冷卻60 Tick 等 gate；舊會議只依關係狀態形成 proposal。另五個開場/正式意圖可不帶公開發言。使用者已要求 fix。採同一原生只讀條件預檢與強制公開發言，不放寬安全結算或從模型文字猜測意圖。
+- 建立共享 `bilateral_agreement_readiness` 檢查 exact pair 存活、接觸、關係、兩方 civic cooldown、關係 cooldown、容量與轉移合法性；回傳 Ready、CoolingDown（原生最早合法 Tick，不延長原期限）、Rejected（typed reason）。現有 `settle_bilateral_agreement` 自身使用同一 predicate 並最後重新驗證，再執行原有 native relation mutation 一次；不預先改變世界、無假事件或替代目標。
+- 雙方完成討論後，在第一份合法提案及後續關鍵確認派發前預檢；如果只因可等待的原生冷卻，保持相同議程、投票角色、有效 offer token（若已存在）並暫停該會議派發，兩方不搶一般 worker、不增加 attempt 或額度，世界繼續模擬且無綁定票據不降速。當原生條件 Ready，下一次公平既有派發恢復；不自動同意或結算。期限3/6/9/12 分鐘、12/24/36/48 次、授權撤銷、pair/世界變化與取消仍優先；逾時／永久無效清楚結束；具體原生拒絕只在有實際事件時顯示已結算拒絕，預檢不捏造 Event。
+- Provider Meeting 所有七種 typed intent 均要求有效 1–80 字公開 speech，保留 exact mask/合法 offer、閉合 schema、原公開文字安全檢查；空白/遺漏不當作成功發言，依既有一次補問及總上限，不冒充同意。非 Meeting scope 暫不改。模型 Prompt 明示所有階段需要公開發言，仍只讓原生受控意圖擁有結算權。
+- 監控台會議標題及對話證據區顯示實際 `結盟／和平／拒絕／延期／未達共識／等待冷卻／結算拒絕`，原生拒絕原因（真實 typed reason）與等待剩餘 Tick，無具體事件時明示未結算／原因未取得，不從模型發言捏造。使用者另要求一般對話清單簡單結果，T48-R04 接續。保持 48 turn 上限與繁中英文、分類、MCP 唯讀限制。
+- 驗收 RED→GREEN：所有 Meeting 意圖必需 speech；雙層冷卻的最早 Tick、永久無效、預檢不改世界，冷卻時無 dispatch/額度增加、確切 token 最新確認、到期/撤權/舊票不活、只結算一次；真實合成 HTTP 進程；UI 原生理由、wait/ready/terminal、原生 pact/peace、無資料不捏造、繁中/英多尺寸；Rust fmt/test/clippy、MCP/Python、獨立審查。本機 Commit，不推送、不打包、不用真實模型。
