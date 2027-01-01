@@ -797,7 +797,7 @@ func _save(remember := false) -> void:
 	feedback.text = _tr("連線已設定；%s；尚未送出推論。", "Connection configured; %s; no inference sent.") % (_tr("API／模型清單已測試", "API/catalog tested") if tested else _tr("API 未測試", "API not tested"))
 	if unlimited_local.button_pressed:
 		feedback.text += " · " + BudgetDisplay.unlimited_label(app)
-		_reset_unlimited()
+		# Reflect the saved session consent until the draft changes or the wizard closes.
 	if remember:
 		var remembered_ok: bool=app.remember_ai_profile(remembered)
 		feedback.text += " · " + (_tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if remembered_ok else _tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))

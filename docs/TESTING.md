@@ -115,3 +115,6 @@ python3 tools/run_client.py --fetch-engine --smoke
 
 ### P07-T46-R01 預設上帝模式
 - 原生 RED：初始 UI 與原生權限兩項未符合上帝模式；GREEN：兩項通過，啟動暫停 tick=0、不建立外部連線、手動三模式仍可切換。跨程序記住設定恢復兩筆有限 profile、實際 HTTP 0 GET／0 POST；.env 本身仍不授權。最後版主場景 30 成功標記／exit 0，player flow、wizard flow（18 組）、performance UI（99 檢查）、fresh startup、MCP 313 皆通過；沒有修改 Rust 核心。完整 102 標記為上一個 T45 提交的驗證，此次另跑受影響的回歸，不冒稱全套重跑。未觸發 Windows/Linux CI。
+
+### P07-T47-R01 不限次數儲存狀態
+- 真實 Godot UI RED：首次儲存後勾選被清除；GREEN：原生不限狀態及勾選一致，第二次儲存／記住連線均保留；明確取消勾選再儲存回有限，變更模型清除草稿許可但不改動已儲存 profile。Wizard 勾選保留、MCP 無法代存、記住檔案不含不限次數；兩程序重新載入仍有限及零 HTTP。全套標準 Godot 103 個成功標記／exit 0；Rust 269 passed／0 failed／7 既有 ignored，fmt、Clippy、Python 5/5、MCP 313、獨立安全複審 GO。無真實模型請求；Windows/Linux CI 未觸發。

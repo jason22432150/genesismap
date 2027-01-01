@@ -12,6 +12,7 @@ func _run() -> void:
 	root.size = Vector2i(1120, 720)
 	await process_frame
 	app = load("res://main.tscn").instantiate()
+	app.remembered_ai_profiles_override = "user://unlimited-test-%d.json" % OS.get_process_id()
 	root.add_child(app)
 	await process_frame
 	app.tutorial_panel.hide()
@@ -54,6 +55,38 @@ func _run() -> void:
 		return
 	if not panel.profile_status.text.contains("不限次數"):
 		_fail("Profile display does not show unlimited mode")
+		return
+	# Saving preserves explicit consent for this exact unchanged local draft.
+	if not unlimited.button_pressed:
+		_fail("Saving unexpectedly clears the unlimited toggle")
+		return
+	await HUD._press(app, "AIProfileSave")
+	profiles = app._read_ai_status().get("profiles", [])
+	if not unlimited.button_pressed or not profiles[0].get("unlimited", false):
+		_fail("Repeated save silently reinstates limited mode")
+		return
+	if registry.run("invoke", {"id":"AIProfileSave"}, true).ok:
+		_fail("MCP could resave an active unlimited draft")
+		return
+	await HUD._press(app, "AIProfileRemember")
+	profiles = app._read_ai_status().get("profiles", [])
+	var remembered = load("res://local_ai_preset.gd").read_remembered(app.remembered_ai_profiles_override)
+	if not unlimited.button_pressed or not profiles[0].get("unlimited", false) or remembered.status != "loaded" or remembered.profiles.size() != 1 or remembered.profiles[0].has("unlimited"):
+		_fail("Remembering should retain this session consent without writing unlimited permission to disk")
+		return
+	await HUD._press(app, "AIUnlimitedLocal")
+	await HUD._press(app, "AIProfileSave")
+	profiles = app._read_ai_status().get("profiles", [])
+	if unlimited.button_pressed or profiles[0].get("unlimited", false):
+		_fail("Explicit opt-out does not restore finite mode")
+		return
+	await HUD._press(app, "AIUnlimitedLocal")
+	await HUD._press(app, "AIProfileSave")
+	panel.model.text = "different-after-save"
+	panel.model.text_changed.emit(panel.model.text)
+	profiles = app._read_ai_status().get("profiles", [])
+	if unlimited.button_pressed or not profiles[0].get("unlimited", false) or int(profiles[0].requests) != 0:
+		_fail("Editing saved draft must clear consent without changing saved native profile")
 		return
 	# A long model name may truncate the visible suffix in MCP confirmation;
 	# budget authorization must therefore be an independent native-backed field.
@@ -110,7 +143,7 @@ func _run() -> void:
 		_fail("MCP wizard control exposed unlimited consent")
 		return
 	wizard.save_button.pressed.emit()
-	if not wizard.feedback.text.contains("不限次數"):
+	if not wizard_opt.button_pressed or not wizard.feedback.text.contains("不限次數"):
 		_fail("Wizard saved profile without explicit unlimited feedback")
 		return
 	wizard.next.pressed.emit()

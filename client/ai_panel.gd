@@ -1384,7 +1384,9 @@ func _save_profile(remember := false) -> void:
 			translated = app._tr("連線已設定，尚未送出模型請求。", "Profile saved. No model request has been sent.")
 		if unlimited:
 			translated += " · " + BudgetDisplay.unlimited_label(app)
-			_reset_unlimited()
+			# Keep explicit consent for the unchanged draft. Changing identity or
+			# leaving the authorized editor still clears consent; Tailscale clears
+			# its draft above. Re-saving the same local profile must not downgrade it.
 		if remember:
 			var remembered_ok: bool=app.remember_ai_profile(remembered)
 			translated += " · " + (app._tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if remembered_ok else app._tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
