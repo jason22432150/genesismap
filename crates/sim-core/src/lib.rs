@@ -47,17 +47,17 @@ pub use tribe::{Tribe, DEFAULT_TRIBE_SIZE, MAX_TRIBES, MAX_TRIBE_SIZE};
 
 use hecs::World;
 pub use map::{
-    Deposit, EcologyChange, EcologyKind, EcologySnapshot, EcologyStage, EcologyView, EditArea,
-    EditError, EditOperation, EditOutcome, MapEdit, RandomSite, Rect, Resource, Terrain,
-    TerrainGeneration, Tile, TileEdit, CHUNK_SIDE, DEFAULT_SIDE, MAX_BRUSH_RADIUS,
-    MAX_DEPOSIT_AMOUNT, MAX_ECOLOGY_SITES, MAX_EDIT_TILES, MAX_ELEVATION, MAX_MAP_SIDE,
-    MAX_OVERRIDES, MIN_ELEVATION,
+    Deposit, EcologyChange, EcologyKind, EcologyProfile, EcologySnapshot, EcologyStage,
+    EcologyView, EditArea, EditError, EditOperation, EditOutcome, MapEdit, RandomSite, Rect,
+    Resource, Terrain, TerrainGeneration, Tile, TileEdit, CHUNK_SIDE, DEFAULT_SIDE,
+    MAX_BRUSH_RADIUS, MAX_DEPOSIT_AMOUNT, MAX_ECOLOGY_SITES, MAX_EDIT_TILES, MAX_ELEVATION,
+    MAX_MAP_SIDE, MAX_OVERRIDES, MIN_ELEVATION,
 };
 use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 20;
+pub const SNAPSHOT_VERSION: u32 = 21;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -413,6 +413,14 @@ impl TryFrom<SnapshotWire> for Snapshot {
             }
             _ => return Err("ecology state does not match snapshot schema"),
         };
+        if wire.version < 21 && ecology.has_richer_fields() {
+            return Err("legacy snapshot contains richer ecology");
+        }
+        if ecology.profile.is_some() != ecology.extra_fruit.is_some()
+            || ecology.profile.is_some() && ecology.enabled_since != Some(0)
+        {
+            return Err("invalid richer ecology marker");
+        }
         if wire.version < 20 && wire.wildlife.is_some()
             || wire.version >= 20 && wire.wildlife.is_some() != ecology.enabled_since.is_some()
         {
@@ -443,6 +451,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
 
 pub struct Simulation {
     civilization: Option<Civilization>,
+    fresh_world: bool,
     valley: Option<Valley>,
     world: World,
     tribes: Vec<Tribe>,
@@ -483,6 +492,33 @@ impl Simulation {
         Ok(sim)
     }
 
+    /// Explicit new-world-only richer profile. Restored legacy worlds and
+    /// already activated ecology cannot silently change their mechanics.
+    pub fn with_richer_ecology_generation(
+        seed: u64,
+        width: u32,
+        height: u32,
+        generation: TerrainGeneration,
+    ) -> Result<Self, EditError> {
+        let mut sim = Self::with_terrain_generation(seed, width, height, generation)?;
+        sim.enable_richer_ecology();
+        Ok(sim)
+    }
+    pub fn enable_richer_ecology(&mut self) -> bool {
+        if !self.fresh_world || self.tick != 0 || self.population() != 0 || !self.tribes.is_empty()
+        {
+            return false;
+        }
+        let enabled = self.map.enable_richer_ecology();
+        if enabled {
+            self.map.enable_wildlife();
+        }
+        enabled
+    }
+    pub fn richer_ecology_enabled(&self) -> bool {
+        self.map.richer_ecology_enabled()
+    }
+
     pub fn ecology_enabled(&self) -> bool {
         self.map.ecology_enabled()
     }
@@ -518,6 +554,7 @@ impl Simulation {
             return Err(EditError::Dimensions);
         }
         Ok(Self {
+            fresh_world: true,
             world: World::new(),
             valley: None,
             civilization: None,
@@ -1556,6 +1593,9 @@ impl Simulation {
             return Err("disabled ecology contains autonomous settlement state".into());
         }
         tribe::validate_all(&tribes, &map, snapshot.version)?;
+        if snapshot.version < 21 && snapshot.ecology.has_richer_fields() {
+            return Err("legacy snapshot contains richer ecology".into());
+        }
         if snapshot.version < 19 && snapshot.ecology.random.is_some() {
             return Err("legacy snapshot contains random ecology".into());
         }
@@ -1647,6 +1687,7 @@ impl Simulation {
             return Err("invalid resident allocator state".into());
         }
         Ok(Self {
+            fresh_world: false,
             world,
             tribes,
             relations,

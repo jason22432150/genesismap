@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_LESSON_BYTES: usize = 512;
 pub const MAX_REPLAY_BYTES: usize = 1_048_576;
-pub const MECHANICS_VERSION: u32 = 5;
+// Isolate benchmark/lesson evidence across ecology or replay mechanics changes.
+pub const MECHANICS_VERSION: u32 = 6;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -319,6 +320,45 @@ mod tests {
         );
         assert!(!improves(1, [keep, share], [keep, share]));
     }
+    #[test]
+    fn replay_generation_rejects_old_snapshot_even_if_old_game_can_load() {
+        assert_eq!(MECHANICS_VERSION, 6);
+        let world = Simulation::valley_demo().unwrap();
+        let snapshot = world.snapshot();
+        assert_eq!(snapshot.version, genesis_core::SNAPSHOT_VERSION);
+        let mut old = serde_json::to_value(&snapshot).unwrap();
+        old["version"] = serde_json::json!(20);
+        let old = old.to_string();
+        let migrated =
+            Simulation::restore(serde_json::from_str::<Snapshot>(&old).unwrap()).unwrap();
+        assert_eq!(
+            migrated.snapshot(),
+            snapshot,
+            "legacy world simulation preserved"
+        );
+        // An old save may migrate to the current format, but historical
+        // benchmark evidence must never be replayed as current mechanics.
+        assert_eq!(
+            replay(&old, 1, 1, r#"{"action":"granary","choice":"keep"}"#),
+            Err("incompatible_mechanics")
+        );
+        let current = serde_json::to_string(&snapshot).unwrap();
+        assert!(replay(&current, 1, 1, r#"{"action":"granary","choice":"keep"}"#).is_ok());
+        assert_eq!(world.snapshot(), snapshot);
+    }
+
+    #[test]
+    fn richer_valley_replay_uses_its_own_current_snapshot_and_never_mutates_live_world() {
+        let world = Simulation::playable_valley_demo().unwrap();
+        let before = world.snapshot();
+        assert_eq!(before.version, 21);
+        let snapshot = serde_json::to_string(&before).unwrap();
+        let baseline = replay(&snapshot, 1, 1, r#"{"action":"granary","choice":"keep"}"#).unwrap();
+        let repeat = replay(&snapshot, 1, 1, r#"{"action":"granary","choice":"keep"}"#).unwrap();
+        assert_eq!(repeat, baseline);
+        assert_eq!(world.snapshot(), before);
+    }
+
     #[test]
     fn replay_is_isolated_and_safety_measures_actual_outcomes() {
         let world = Simulation::valley_demo().unwrap();

@@ -11,6 +11,14 @@ func finish():
 	for why in failures: push_error("WIZARD_FLOW_FAIL "+why)
 	if failures.is_empty(): print("GENESIS_WIZARD_FLOW_OK")
 	quit(0 if failures.is_empty() else 1)
+func check_wild_food_start(label: String) -> void:
+	check(app.world.ecology_enabled(), label + " must enable native wild ecology")
+	var size: Vector2i = app.world.map_size()
+	for y in range(size.y):
+		for x in range(size.x):
+			if app.world.tile_info(x,y)[2] == 1:
+				check(false, label + " started with an authored food deposit")
+				return
 func pick_metadata(control:OptionButton, id:String)->bool:
 	for i in range(control.item_count):
 		if str(control.get_item_metadata(i))==id:
@@ -122,6 +130,7 @@ func _run():
 	await settle()
 	var state:Dictionary=app._read_ai_status()
 	check(not wiz.visible and state.get("agents",[]).size()==6,"offline quick finish not native six roles")
+	check_wild_food_start("Chronicle quick start")
 	for a:Dictionary in state.get("agents",[]): check(str(a.get("profile_id",a.get("profile","")))== "local","quick route external assignment: "+str(a.keys()))
 	app._set_paused(true)
 	app.world.advance_ticks(120)
@@ -137,6 +146,7 @@ func _run():
 	app.timeline.stop()
 	await settle()
 	check(not wiz.visible and app._read_ai_status().get("agents",[]).size()==2,"Two-Valley offline quick finish incorrect")
+	check_wild_food_start("Two-Valley quick start")
 	app._set_paused(true)
 	await responsive(wiz)
 	finish()

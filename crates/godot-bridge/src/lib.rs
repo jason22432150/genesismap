@@ -272,6 +272,10 @@ fn tutorial_world() -> Option<Simulation> {
 }
 
 fn survival_demo() -> Option<Simulation> {
+    survival_demo_with_ecology(false)
+}
+
+fn survival_demo_with_ecology(richer: bool) -> Option<Simulation> {
     let mut sim = Simulation::with_terrain_generation(
         42,
         64,
@@ -295,15 +299,20 @@ fn survival_demo() -> Option<Simulation> {
         })
         .ok()?;
     }
-    for (x, y) in [(5, 6), (6, 11), (12, 6), (11, 12)] {
-        sim.edit(MapEdit {
-            area: EditArea::Brush { x, y, radius: 0 },
-            operation: EditOperation::SetDeposit(Some(Deposit {
-                resource: Resource::Food,
-                amount: 400,
-            })),
-        })
-        .ok()?;
+    if !richer {
+        for (x, y) in [(5, 6), (6, 11), (12, 6), (11, 12)] {
+            sim.edit(MapEdit {
+                area: EditArea::Brush { x, y, radius: 0 },
+                operation: EditOperation::SetDeposit(Some(Deposit {
+                    resource: Resource::Food,
+                    amount: 400,
+                })),
+            })
+            .ok()?;
+        }
+    }
+    if richer && !sim.enable_richer_ecology() {
+        return None;
     }
     for (species, x, y) in [
         (Species::Human, 7, 7),
@@ -323,11 +332,18 @@ fn survival_demo() -> Option<Simulation> {
 /// Authored starter camp with real depletable supplies, but no completed buildings.
 /// All homes and later town work must be built by the ordinary native plan.
 fn residential_demo() -> Option<Simulation> {
+    residential_demo_with_ecology(false)
+}
+
+fn residential_demo_with_ecology(richer: bool) -> Option<Simulation> {
     const CAMP: (u32, u32) = (24, 24);
     const FOUNDERS: u16 = 48;
-    let mut sim =
+    let mut sim = if richer {
+        Simulation::with_terrain_generation(197, 96, 96, TerrainGeneration::CoherentBiomesV2)
+    } else {
         Simulation::with_ecology_generation(197, 96, 96, TerrainGeneration::CoherentBiomesV2)
-            .ok()?;
+    }
+    .ok()?;
     let patch = EditArea::Rectangle(Rect {
         x0: 12,
         y0: 12,
@@ -354,6 +370,9 @@ fn residential_demo() -> Option<Simulation> {
         (21, 25, Resource::Food),
         (27, 25, Resource::Food),
     ] {
+        if richer && resource == Resource::Food {
+            continue;
+        }
         sim.edit(MapEdit {
             area: EditArea::Brush { x, y, radius: 0 },
             operation: EditOperation::SetDeposit(Some(Deposit {
@@ -362,6 +381,9 @@ fn residential_demo() -> Option<Simulation> {
             })),
         })
         .ok()?;
+    }
+    if richer && !sim.enable_richer_ecology() {
+        return None;
     }
     sim.queue(Command::FoundTribe {
         species: Species::Human,
@@ -386,14 +408,14 @@ fn residential_demo() -> Option<Simulation> {
 
 /// Starter world for comparing two local tribes without editing an archive.
 fn tribal_demo() -> Option<Simulation> {
-    realm_demo(false)
+    realm_demo_with_ecology(false, false)
 }
 
 fn playable_demo() -> Option<Simulation> {
-    realm_demo(true)
+    realm_demo_with_ecology(true, false)
 }
 
-fn realm_demo(playable: bool) -> Option<Simulation> {
+fn realm_demo_with_ecology(playable: bool, richer: bool) -> Option<Simulation> {
     let size = if playable { 512 } else { 64 };
     let second = if playable { 13 } else { 26 };
     let mut sim = Simulation::with_terrain_generation(
@@ -428,6 +450,9 @@ fn realm_demo(playable: bool) -> Option<Simulation> {
             (home_x + 2, home_y + 2, Resource::Food),
             (home_x, home_y + 4, Resource::Food),
         ] {
+            if richer && resource == Resource::Food {
+                continue;
+            }
             sim.edit(MapEdit {
                 area: EditArea::Brush { x, y, radius: 0 },
                 operation: EditOperation::SetDeposit(Some(Deposit {
@@ -437,6 +462,9 @@ fn realm_demo(playable: bool) -> Option<Simulation> {
             })
             .ok()?;
         }
+    }
+    if richer && !sim.enable_richer_ecology() {
+        return None;
     }
     for (species, x, y) in [(Species::Human, 6, 7), (Species::Elf, second, 7)] {
         sim.queue(Command::FoundTribe {
@@ -456,6 +484,24 @@ fn realm_demo(playable: bool) -> Option<Simulation> {
         return None;
     }
     Simulation::restore(sim.snapshot()).ok()
+}
+
+fn ecology_demo_with_ecology(richer: bool) -> Option<Simulation> {
+    let mut sim = if richer {
+        Simulation::with_richer_ecology_generation(24, 96, 96, TerrainGeneration::CoherentBiomesV2)
+    } else {
+        Simulation::with_ecology_generation(24, 96, 96, TerrainGeneration::CoherentBiomesV2)
+    }
+    .ok()?;
+    sim.queue(Command::FoundTribe {
+        species: Species::Human,
+        count: 6,
+        x: 47,
+        y: 15,
+    })
+    .ok()?;
+    sim.step();
+    (!sim.tribes().is_empty()).then_some(sim)
 }
 
 fn commodity(raw: i64) -> Option<Commodity> {
@@ -785,7 +831,12 @@ impl GenesisWorld {
         ) else {
             return false;
         };
-        let Ok(sim) = Simulation::with_ecology(seed, width, height) else {
+        let Ok(sim) = Simulation::with_richer_ecology_generation(
+            seed,
+            width,
+            height,
+            TerrainGeneration::default(),
+        ) else {
             return false;
         };
         self.replace_world(sim);
@@ -822,26 +873,93 @@ impl GenesisWorld {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
-        let Ok(mut sim) =
-            Simulation::with_ecology_generation(24, 96, 96, TerrainGeneration::CoherentBiomesV2)
-        else {
+        let Some(sim) = ecology_demo_with_ecology(false) else {
             return false;
         };
-        if sim
-            .queue(Command::FoundTribe {
-                species: Species::Human,
-                count: 6,
-                x: 47,
-                y: 15,
-            })
-            .is_err()
-        {
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_richer_ecology_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
-        sim.step();
-        if sim.tribes().is_empty() {
+        let Some(sim) = ecology_demo_with_ecology(true) else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_residential_ecology_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
             return false;
         }
+        let Some(sim) = residential_demo_with_ecology(true) else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_survival_ecology_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let Some(sim) = survival_demo_with_ecology(true) else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_tribal_ecology_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let Some(sim) = realm_demo_with_ecology(false, true) else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_playable_ecology_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageWorld) {
+            return false;
+        }
+        let Some(sim) = realm_demo_with_ecology(true, true) else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_civilization_ecology_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let Some(sim) = Simulation::playable_civilization_demo().ok() else {
+            return false;
+        };
+        self.replace_world(sim);
+        true
+    }
+
+    #[func]
+    fn begin_valley_ecology_demo(&mut self) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let Some(sim) = Simulation::playable_valley_demo().ok() else {
+            return false;
+        };
         self.replace_world(sim);
         true
     }
@@ -881,6 +999,49 @@ impl GenesisWorld {
         dimensions: Vector2i,
         species_codes: PackedInt32Array,
         counts: PackedInt32Array,
+    ) -> bool {
+        self.begin_configured_world_inner(
+            scenario,
+            map,
+            seed,
+            dimensions,
+            species_codes,
+            counts,
+            false,
+        )
+    }
+
+    #[func]
+    fn begin_configured_playable_world(
+        &mut self,
+        scenario: i64,
+        map: i64,
+        seed: i64,
+        dimensions: Vector2i,
+        species_codes: PackedInt32Array,
+        counts: PackedInt32Array,
+    ) -> bool {
+        self.begin_configured_world_inner(
+            scenario,
+            map,
+            seed,
+            dimensions,
+            species_codes,
+            counts,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_configured_world_inner(
+        &mut self,
+        scenario: i64,
+        map: i64,
+        seed: i64,
+        dimensions: Vector2i,
+        species_codes: PackedInt32Array,
+        counts: PackedInt32Array,
+        richer: bool,
     ) -> bool {
         use genesis_core::{MapPreset, Scenario, VillageSpec, WorldSetup};
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
@@ -923,7 +1084,12 @@ impl GenesisWorld {
             height,
             villages,
         };
-        let Ok(sim) = Simulation::configured_world(&setup) else {
+        let candidate = if richer {
+            Simulation::configured_playable_world(&setup)
+        } else {
+            Simulation::configured_world(&setup)
+        };
+        let Ok(sim) = candidate else {
             return false;
         };
         self.replace_world(sim);
@@ -2189,6 +2355,100 @@ impl GenesisWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playable_starts_have_only_wild_food_and_keep_legacy_fixtures() {
+        for sim in [
+            survival_demo_with_ecology(true),
+            residential_demo_with_ecology(true),
+            realm_demo_with_ecology(false, true),
+            realm_demo_with_ecology(true, true),
+            ecology_demo_with_ecology(true),
+            Simulation::playable_valley_demo().ok(),
+            Simulation::playable_civilization_demo().ok(),
+        ] {
+            let sim = sim.expect("player scenario");
+            assert!(sim.richer_ecology_enabled());
+            assert!(sim.population() > 0);
+            for y in 0..sim.height() {
+                for x in 0..sim.width() {
+                    assert!(sim
+                        .tile_at(x, y)
+                        .unwrap()
+                        .deposit
+                        .is_none_or(|d| d.resource != Resource::Food));
+                }
+            }
+        }
+        for legacy in [
+            survival_demo(),
+            residential_demo(),
+            tribal_demo(),
+            playable_demo(),
+            Simulation::valley_demo().ok(),
+            Simulation::civilization_demo().ok(),
+        ] {
+            let legacy = legacy.expect("controlled legacy fixture");
+            assert!(!legacy.richer_ecology_enabled());
+            assert!(
+                (0..legacy.height()).any(|y| (0..legacy.width()).any(|x| legacy
+                    .tile_at(x, y)
+                    .unwrap()
+                    .deposit
+                    .is_some_and(|d| d.resource == Resource::Food)))
+            );
+        }
+    }
+
+    #[test]
+    fn playable_demos_survive_by_wild_gathering() {
+        use genesis_core::{EconomyEvent, EventKind};
+        for (name, sim) in [
+            ("survival", survival_demo_with_ecology(true)),
+            ("residential", residential_demo_with_ecology(true)),
+            ("tribal", realm_demo_with_ecology(false, true)),
+            ("campaign", realm_demo_with_ecology(true, true)),
+            ("ecology", ecology_demo_with_ecology(true)),
+            ("valley", Simulation::playable_valley_demo().ok()),
+            (
+                "civilization",
+                Simulation::playable_civilization_demo().ok(),
+            ),
+        ] {
+            let mut sim = sim.unwrap();
+            let initial = sim.population();
+            let mut alive200 = 0;
+            let mut food = 0u64;
+            for i in 1..=600 {
+                for event in sim.step() {
+                    match event.kind {
+                        EventKind::Gathered {
+                            resource: Resource::Food,
+                            amount,
+                            ..
+                        }
+                        | EventKind::Economy {
+                            event:
+                                EconomyEvent::Harvested {
+                                    resource: Commodity::Food,
+                                    amount,
+                                    ..
+                                },
+                        } => food += u64::from(amount),
+                        _ => {}
+                    }
+                }
+                if i == 200 {
+                    alive200 = sim.population();
+                }
+            }
+            eprintln!("PLAYABLE_DEMO_WILD {name} initial={initial} alive200={alive200} alive600={} wild_food={food}",sim.population());
+            assert!(
+                food > 0 && alive200 > initial / 2 && sim.population() > 0,
+                "{name} no successful early food survival"
+            );
+        }
+    }
 
     #[test]
     fn residential_demo_builds_distinct_funded_homes_without_player_and_stops_at_capacity() {

@@ -167,3 +167,7 @@ Provider schema RED 4，GREEN 46/0/1；Bridge meeting 16/16，loopback 模型協
 ### P07-T50-R03｜會議議程與可調式上限（2027-01-01）
 
 Provider 48/0/1、Bridge meeting 22/22（ledger18/18）及合成 HTTP 10/9/1、queue cap 1/1。Godot UI 510/510、設定 write/read/invalid 三程序 exit0。完整 Rust workspace 396/0/7（既有 ignore）、fmt、Clippy、Python5/5、MCP345。保留 `target/t50r03-final/{rust,clippy,build,python-final,mcp}.log`、`target/t50r03-ui-final/ui.log`、`target/t50r03-limit-final/{write,read,invalid}.log`；完整標準 smoke/Windows/Linux CI 及真實模型品質尚未驗證。
+
+### P07-T35-R02｜自然食源、野生動物與舊存檔（2027-01-01）
+
+4 richer integration +3 map/slot/lottery +1 actual SQLite legacy v20 unchanged and richer v21 replay；learning 15/15。18 map/seed scenarios 45 villages reachable fruit 1–10步、600 Tick 全部存活並採食，7 demo 600 Tick 存活及覓食，原預置測試 fixture 保持。`GENESIS_WORLD_SETUP_WIZARD_OK`、`WIZARD_FLOW_RESPONSIVE_CASES 18`／`GENESIS_WIZARD_FLOW_OK`、`GENESIS_NATURAL_TERRAIN_UI_OK` 全部 exit0；Rust workspace 410/0/7、fmt、Clippy、Python5/5、MCP345。日誌 `target/t35r02-final/{rust,clippy,python,mcp,natural}.log`、`target/t35r02-playable-ui/{native-world-setup,native-demos,world_setup_wizard_probe,wizard_flow_probe}.log`。完整標準 Godot smoke/Windows/Linux CI 待驗；無真實模型。

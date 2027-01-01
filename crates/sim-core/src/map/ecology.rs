@@ -9,8 +9,16 @@ const SITE_SIDE: u32 = 8;
 type Point = (u32, u32);
 type Slot = (u32, u32, bool);
 const MAX_SPAWN_ATTEMPTS: usize = 64;
-// At most one renewable and one stone slot per 8×8 square.
-pub const MAX_ECOLOGY_SITES: usize = 2 * (super::MAX_MAP_SIDE / SITE_SIDE).pow(2) as usize;
+// Legacy two regional slots unchanged; richer worlds add one independent fruit.
+const MAX_REGIONS: usize = (super::MAX_MAP_SIDE / SITE_SIDE).pow(2) as usize;
+const LEGACY_MAX_ECOLOGY_SITES: usize = 2 * MAX_REGIONS;
+pub const MAX_ECOLOGY_SITES: usize = 3 * MAX_REGIONS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EcologyProfile {
+    RicherV1,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,11 +144,22 @@ pub struct EcologySnapshot {
     pub changes: Vec<EcologyChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub random: Option<Vec<RandomSite>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<EcologyProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_fruit: Option<Vec<RandomSite>>,
 }
 
 impl EcologySnapshot {
+    pub(crate) fn has_richer_fields(&self) -> bool {
+        self.profile.is_some() || self.extra_fruit.is_some()
+    }
     pub(crate) fn is_disabled(&self) -> bool {
-        self.enabled_since.is_none() && self.changes.is_empty() && self.random.is_none()
+        self.enabled_since.is_none()
+            && self.changes.is_empty()
+            && self.random.is_none()
+            && self.profile.is_none()
+            && self.extra_fruit.is_none()
     }
 }
 
@@ -156,6 +175,9 @@ pub(super) struct Ecology {
     random: bool,
     relocated: BTreeMap<Slot, RandomSite>,
     vacant: BTreeSet<Slot>,
+    richer: bool,
+    extra_fruit: BTreeMap<Point, RandomSite>,
+    extra_vacant: BTreeSet<Point>,
 }
 
 fn region_pattern(seed: u64, rx: u32, ry: u32) -> u64 {
@@ -168,6 +190,18 @@ fn original_point(seed: u64, key: Slot) -> Point {
         key.0 * SITE_SIDE + ((pattern as u32 & 7) ^ offset),
         key.1 * SITE_SIDE + (((pattern as u32 >> 3) & 7) ^ offset),
     )
+}
+// A third coordinate is guaranteed distinct from both original coordinates.
+// Its mapping does not change either original renewable or stone generator.
+fn extra_point(seed: u64, region: Point) -> Point {
+    let (x, y) = original_point(seed, (region.0, region.1, false));
+    (
+        region.0 * SITE_SIDE + ((x % SITE_SIDE) ^ 2),
+        region.1 * SITE_SIDE + ((y % SITE_SIDE) ^ 2),
+    )
+}
+fn region_of(x: u32, y: u32) -> Point {
+    (x / SITE_SIDE, y / SITE_SIDE)
 }
 fn site(seed: u64, x: u32, y: u32) -> Option<(EcologyKind, u64, bool)> {
     let pattern = region_pattern(seed, x / SITE_SIDE, y / SITE_SIDE);
@@ -202,6 +236,26 @@ impl Ecology {
         true
     }
 
+    pub(super) fn enable_richer(&mut self) -> bool {
+        if self.now != 0 || !self.enable() {
+            return false;
+        }
+        self.richer = true;
+        true
+    }
+    pub(super) fn richer_enabled(&self) -> bool {
+        self.richer
+    }
+    fn extra_location(&self, seed: u64, region: Point) -> Point {
+        self.extra_fruit
+            .get(&region)
+            .map_or_else(|| extra_point(seed, region), |r| r.point())
+    }
+    fn original_location(&self, seed: u64, key: Slot) -> Point {
+        self.relocated
+            .get(&key)
+            .map_or_else(|| original_point(seed, key), |r| r.point())
+    }
     pub(super) fn enabled(&self) -> bool {
         self.enabled_since.is_some()
     }
@@ -269,7 +323,7 @@ impl Ecology {
             let (_, p) = self.due.pop_first().expect("queue prefix checked");
             self.changed.remove(&p);
         }
-        if !self.random || self.vacant.is_empty() {
+        if !self.random || (self.vacant.is_empty() && self.extra_vacant.is_empty()) {
             return;
         }
         // Bounded work even on maximal maps. A seeded rotating start chooses
@@ -280,13 +334,19 @@ impl Ecology {
             ((start >> 32) as u32) % height.div_ceil(SITE_SIDE),
             false,
         );
+        let legacy_budget = if self.extra_vacant.is_empty() {
+            MAX_SPAWN_ATTEMPTS
+        } else {
+            MAX_SPAWN_ATTEMPTS / 2
+        };
         let candidates: Vec<_> = self
             .vacant
             .range(begin..)
             .chain(self.vacant.range(..begin))
-            .take(MAX_SPAWN_ATTEMPTS)
+            .take(legacy_budget)
             .copied()
             .collect();
+        let extra_budget = MAX_SPAWN_ATTEMPTS - candidates.len();
         for key in candidates {
             let old = self.relocated[&key];
             let random =
@@ -295,6 +355,9 @@ impl Ecology {
             let y = key.1 * SITE_SIDE + ((random as u32 >> 3) & 7);
             if x >= width || y >= height || (x, y) == old.point() || self.occupied.contains(&(x, y))
             {
+                continue;
+            }
+            if self.richer && self.extra_location(seed, (key.0, key.1)) == (x, y) {
                 continue;
             }
             let other_key = (key.0, key.1, !key.2);
@@ -327,6 +390,56 @@ impl Ecology {
             );
             self.vacant.remove(&key);
         }
+        // Shared per-tick bound: when both categories have vacancies,
+        // reserve half for each. Legacy-only worlds follow exactly the old
+        // rotating sequence and full 64-attempt budget.
+        if self.richer && extra_budget > 0 && !self.extra_vacant.is_empty() {
+            let begin = (begin.0, begin.1);
+            let extra: Vec<_> = self
+                .extra_vacant
+                .range(begin..)
+                .chain(self.extra_vacant.range(..begin))
+                .take(extra_budget)
+                .copied()
+                .collect();
+            for region in extra {
+                let old = self.extra_fruit[&region];
+                let n = mix(start
+                    ^ 0x98d1_afc3_4c65_385b
+                    ^ (u64::from(region.0) << 32)
+                    ^ u64::from(region.1));
+                let x = region.0 * SITE_SIDE + (n as u32 & 7);
+                let y = region.1 * SITE_SIDE + ((n >> 3) as u32 & 7);
+                let p = (x, y);
+                if x >= width
+                    || y >= height
+                    || p == old.point()
+                    || self.occupied.contains(&p)
+                    || [false, true]
+                        .into_iter()
+                        .any(|stone| self.original_location(seed, (region.0, region.1, stone)) == p)
+                {
+                    continue;
+                }
+                let t = tile(x, y);
+                if t.deposit.is_some()
+                    || !EcologyKind::Fruit.suitable(t.terrain)
+                    || (n >> 32) % 512 >= spawn_weight(seed, now, x, y, EcologyKind::Fruit, t)
+                {
+                    continue;
+                }
+                self.extra_fruit.insert(
+                    region,
+                    RandomSite {
+                        x,
+                        y,
+                        kind: EcologyKind::Fruit,
+                        remaining: EcologyKind::Fruit.capacity(),
+                    },
+                );
+                self.extra_vacant.remove(&region);
+            }
+        }
     }
 
     pub(super) fn read(&self, seed: u64, x: u32, y: u32, terrain: Terrain) -> Option<EcologyView> {
@@ -351,6 +464,24 @@ impl Ecology {
                         },
                     );
                 }
+            }
+        }
+        if self.richer {
+            let region = region_of(x, y);
+            if self.extra_location(seed, region) == (x, y) {
+                let remaining = self
+                    .extra_fruit
+                    .get(&region)
+                    .map_or(EcologyKind::Fruit.capacity(), |r| r.remaining);
+                return (remaining > 0 && EcologyKind::Fruit.suitable(terrain)).then_some(
+                    EcologyView {
+                        kind: EcologyKind::Fruit,
+                        stage: EcologyStage::Available,
+                        available: remaining,
+                        capacity: EcologyKind::Fruit.capacity(),
+                        ticks_until_change: 0,
+                    },
+                );
             }
         }
         let (kind, first_growth, common_land) = site(seed, x, y)?;
@@ -397,12 +528,38 @@ impl Ecology {
         })
     }
 
-    pub(super) fn take(&mut self, x: u32, y: u32, view: EcologyView, requested: u16) -> u16 {
+    pub(super) fn take(
+        &mut self,
+        seed: u64,
+        x: u32,
+        y: u32,
+        view: EcologyView,
+        requested: u16,
+    ) -> u16 {
         let taken = requested.min(view.available);
         if taken == 0 {
             return 0;
         }
         let remaining = view.available - taken;
+        if self.richer
+            && view.kind == EcologyKind::Fruit
+            && self.extra_location(seed, region_of(x, y)) == (x, y)
+        {
+            let region = region_of(x, y);
+            self.extra_fruit.insert(
+                region,
+                RandomSite {
+                    x,
+                    y,
+                    kind: EcologyKind::Fruit,
+                    remaining,
+                },
+            );
+            if remaining == 0 {
+                self.extra_vacant.insert(region);
+            }
+            return taken;
+        }
         if self.random {
             let key = slot(x, y, view.kind);
             if remaining == 0 || self.relocated.contains_key(&key) {
@@ -446,6 +603,10 @@ impl Ecology {
             random: self
                 .random
                 .then(|| self.relocated.values().copied().collect()),
+            profile: self.richer.then_some(EcologyProfile::RicherV1),
+            extra_fruit: self
+                .richer
+                .then(|| self.extra_fruit.values().copied().collect()),
         }
     }
 
@@ -460,12 +621,27 @@ impl Ecology {
             .changes
             .len()
             .saturating_add(snapshot.random.as_ref().map_or(0, Vec::len))
-            > MAX_ECOLOGY_SITES
+            > LEGACY_MAX_ECOLOGY_SITES
         {
             return Err("ecology exceeds natural site limit");
         }
+        // A richer profile and its separate records are an inseparable v21
+        // extension. The legacy activation/slot format remains unchanged.
+        let richer = snapshot.profile == Some(EcologyProfile::RicherV1);
+        if richer != snapshot.extra_fruit.is_some()
+            || richer && (snapshot.random.is_none() || snapshot.enabled_since != Some(0))
+            || snapshot
+                .extra_fruit
+                .as_ref()
+                .is_some_and(|rows| rows.len() > MAX_REGIONS)
+        {
+            return Err("invalid richer ecology profile or slot count");
+        }
         let Some(since) = snapshot.enabled_since else {
-            if !snapshot.changes.is_empty() || snapshot.random.is_some() {
+            if !snapshot.changes.is_empty()
+                || snapshot.random.is_some()
+                || snapshot.has_richer_fields()
+            {
                 return Err("disabled ecology contains harvested sources");
             }
             return Ok(Self {
@@ -480,6 +656,7 @@ impl Ecology {
             now,
             enabled_since: Some(since),
             random: snapshot.random.is_some(),
+            richer,
             ..Self::default()
         };
         let mut previous = None;
@@ -558,6 +735,38 @@ impl Ecology {
                 }
             }
         }
+        if let Some(records) = snapshot.extra_fruit {
+            let mut last = None;
+            for r in records {
+                let region = region_of(r.x, r.y);
+                let initial = extra_point(seed, region);
+                if r.kind != EcologyKind::Fruit
+                    || r.remaining > EcologyKind::Fruit.capacity()
+                    || r.x >= width
+                    || r.y >= height
+                    || initial.0 >= width
+                    || initial.1 >= height
+                    || last.is_some_and(|old| old >= region)
+                    || [false, true].into_iter().any(|stone| {
+                        ecology.original_location(seed, (region.0, region.1, stone)) == r.point()
+                    })
+                {
+                    return Err("invalid extra fruit slot");
+                }
+                if r.remaining == 0 {
+                    ecology.extra_vacant.insert(region);
+                }
+                ecology.extra_fruit.insert(region, r);
+                last = Some(region);
+            }
+            // Even an untouched extra candidate is reserved; no original
+            // relocated record may claim it unless that extra slot moved.
+            for (&key, source) in &ecology.relocated {
+                if ecology.extra_location(seed, (key.0, key.1)) == source.point() {
+                    return Err("random ecology overlaps extra fruit slot");
+                }
+            }
+        }
         Ok(ecology)
     }
 }
@@ -620,6 +829,154 @@ fn spawn_weight(seed: u64, tick: u64, x: u32, y: u32, kind: EcologyKind, t: Tile
 #[cfg(test)]
 mod climate_tests {
     use super::*;
+    #[test]
+    fn richer_max_map_lottery_reserves_both_slot_kinds_and_never_exceeds_64_probes() {
+        let seed = 17;
+        let mut original = Vec::new();
+        let mut extra = Vec::new();
+        for rx in 0..160 {
+            let region = (rx, 0);
+            let p = original_point(seed, (rx, 0, false));
+            original.push(RandomSite {
+                x: p.0,
+                y: p.1,
+                kind: site(seed, p.0, p.1).unwrap().0,
+                remaining: 0,
+            });
+            let p = extra_point(seed, region);
+            extra.push(RandomSite {
+                x: p.0,
+                y: p.1,
+                kind: EcologyKind::Fruit,
+                remaining: 0,
+            });
+        }
+        let snap = EcologySnapshot {
+            enabled_since: Some(0),
+            changes: Vec::new(),
+            random: Some(original),
+            profile: Some(EcologyProfile::RicherV1),
+            extra_fruit: Some(extra),
+        };
+        let mut e = Ecology::restore(
+            snap.clone(),
+            seed,
+            super::super::MAX_MAP_SIDE,
+            super::super::MAX_MAP_SIDE,
+            1000,
+        )
+        .unwrap();
+        let mut replay = Ecology::restore(
+            snap,
+            seed,
+            super::super::MAX_MAP_SIDE,
+            super::super::MAX_MAP_SIDE,
+            1000,
+        )
+        .unwrap();
+        let probes = std::cell::Cell::new(0);
+        let grass = Tile {
+            terrain: Terrain::Grassland,
+            elevation: 1,
+            deposit: None,
+        };
+        for tick in 1001..=1120 {
+            probes.set(0);
+            e.advance(
+                tick,
+                seed,
+                super::super::MAX_MAP_SIDE,
+                super::super::MAX_MAP_SIDE,
+                |_, _| {
+                    probes.set(probes.get() + 1);
+                    grass
+                },
+            );
+            replay.advance(
+                tick,
+                seed,
+                super::super::MAX_MAP_SIDE,
+                super::super::MAX_MAP_SIDE,
+                |_, _| grass,
+            );
+            assert!(probes.get() <= 64);
+            assert_eq!(e.snapshot(), replay.snapshot());
+            for (region, r) in &e.extra_fruit {
+                assert!([false, true].into_iter().all(|stone| e
+                    .original_location(seed, (region.0, region.1, stone))
+                    != r.point()));
+            }
+        }
+        assert!(e.extra_fruit.values().any(|r| r.remaining > 0));
+        assert!(e.relocated.values().any(|r| r.remaining > 0));
+    }
+
+    #[test]
+    fn richer_slot_restore_rejects_duplicate_kind_amount_and_all_original_collisions() {
+        let seed = 17;
+        let p = extra_point(seed, (0, 0));
+        let good = EcologySnapshot {
+            enabled_since: Some(0),
+            changes: Vec::new(),
+            random: Some(Vec::new()),
+            profile: Some(EcologyProfile::RicherV1),
+            extra_fruit: Some(vec![RandomSite {
+                x: p.0,
+                y: p.1,
+                kind: EcologyKind::Fruit,
+                remaining: 3,
+            }]),
+        };
+        assert!(Ecology::restore(good.clone(), seed, 64, 64, 1000).is_ok());
+        let mut duplicate = good.clone();
+        duplicate
+            .extra_fruit
+            .as_mut()
+            .unwrap()
+            .push(good.extra_fruit.as_ref().unwrap()[0]);
+        assert!(Ecology::restore(duplicate, seed, 64, 64, 1000).is_err());
+        let mut wrong = good.clone();
+        wrong.extra_fruit.as_mut().unwrap()[0].kind = EcologyKind::Tree;
+        assert!(Ecology::restore(wrong, seed, 64, 64, 1000).is_err());
+        let mut wrong = good.clone();
+        wrong.extra_fruit.as_mut().unwrap()[0].remaining = 19;
+        assert!(Ecology::restore(wrong, seed, 64, 64, 1000).is_err());
+        for stone in [false, true] {
+            let mut conflict = good.clone();
+            let p = original_point(seed, (0, 0, stone));
+            let r = &mut conflict.extra_fruit.as_mut().unwrap()[0];
+            r.x = p.0;
+            r.y = p.1;
+            assert!(
+                Ecology::restore(conflict, seed, 64, 64, 1000).is_err(),
+                "extra cannot overlap original seeded slot"
+            );
+        }
+        // An original slot cannot relocate to an untouched extra coordinate,
+        // even if either record is vacant, hidden or currently depleted.
+        let original = original_point(seed, (0, 0, false));
+        let kind = site(seed, original.0, original.1).unwrap().0;
+        for remaining in [0, 1] {
+            let mut conflict = good.clone();
+            conflict.extra_fruit = Some(Vec::new());
+            conflict.random = Some(vec![RandomSite {
+                x: p.0,
+                y: p.1,
+                kind,
+                remaining,
+            }]);
+            assert!(Ecology::restore(conflict, seed, 64, 64, 1000).is_err());
+            let mut conflict = good.clone();
+            conflict.random = Some(vec![RandomSite {
+                x: p.0,
+                y: p.1,
+                kind,
+                remaining,
+            }]);
+            assert!(Ecology::restore(conflict, seed, 64, 64, 1000).is_err());
+        }
+    }
+
     #[test]
     fn climate_and_season_weights_have_real_effects() {
         let grass = Tile {

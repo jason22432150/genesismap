@@ -29,8 +29,8 @@ func _run() -> void:
 	var wizard = app.ai_world_wizard
 	wizard.open()
 	if not check(wizard.pages.size() == 6 and app.world.snapshot_json() == before, "expected six draft-only pages"): return
-	if not check(app.world.has_method("begin_configured_world"), "native scenario API missing"): return
-	if not check(not app.world.begin_configured_world(0, 2, 90, Vector2i(128, 96), PackedInt32Array([3, 1]), PackedInt32Array([13, 8])) and app.world.snapshot_json() == before, "invalid native population changed live world"): return
+	if not check(app.world.has_method("begin_configured_playable_world"), "native scenario API missing"): return
+	if not check(not app.world.begin_configured_playable_world(0, 2, 90, Vector2i(128, 96), PackedInt32Array([3, 1]), PackedInt32Array([13, 8])) and app.world.snapshot_json() == before, "invalid native population changed live world"): return
 	if not await HUD._press(app, "WizardNext"): fail("map button was not clickable"); return
 	if not check(wizard.step == 1 and wizard.map_pick.selected > 0 and wizard.map_seed.text.is_valid_int(), "map defaults missing"): return
 	wizard.map_seed.text = "-1"
@@ -82,6 +82,10 @@ func _run() -> void:
 	app.timeline.stop()
 	var snap: Dictionary = JSON.parse_string(app.world.snapshot_json())
 	if not check(not wizard.visible and int(snap.seed) == 12345 and int(snap.width) == 128 and int(snap.height) == 96 and snap.tribes.size() == 2 and snap.entities.size() == 16, "native custom world dimensions/population incorrect"): return
+	if not check(app.world.ecology_enabled(), "actual wizard route must enable wild ecology"): return
+	for y in range(int(snap.height)):
+		for x in range(int(snap.width)):
+			if not check(app.world.tile_info(x,y)[2] != 1, "actual wizard route preplaced finite food"): return
 	if not check(snap.tribes[0].species == "orc" and snap.tribes[1].species == "dwarf", "native species not reflected"): return
 	if not check(app.ui_snapshot.get("valley") is Dictionary and app._read_ai_status().get("agents", []).size() == 2, "story or role IDs lost"): return
 	app._set_paused(true)

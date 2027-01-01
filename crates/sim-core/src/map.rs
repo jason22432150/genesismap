@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use ecology::Ecology;
 pub use ecology::{
-    EcologyChange, EcologyKind, EcologySnapshot, EcologyStage, EcologyView, RandomSite,
-    MAX_ECOLOGY_SITES,
+    EcologyChange, EcologyKind, EcologyProfile, EcologySnapshot, EcologyStage, EcologyView,
+    RandomSite, MAX_ECOLOGY_SITES,
 };
 pub use editing::{EditArea, EditError, EditOperation, EditOutcome, MapEdit, Rect};
 use generation::Generator;
@@ -172,6 +172,13 @@ impl Map {
         self.ecology.enable()
     }
 
+    pub(crate) fn enable_richer_ecology(&mut self) -> bool {
+        self.ecology.enable_richer()
+    }
+    pub(crate) fn richer_ecology_enabled(&self) -> bool {
+        self.ecology.richer_enabled()
+    }
+
     pub(crate) fn ecology_enabled(&self) -> bool {
         self.ecology.enabled()
     }
@@ -221,7 +228,7 @@ impl Map {
         else {
             return 0;
         };
-        self.ecology.take(p.0, p.1, v, v.available)
+        self.ecology.take(self.seed, p.0, p.1, v, v.available)
     }
     pub(crate) fn migrate_random_ecology(&mut self) {
         self.ecology.migrate_random(self.seed);
@@ -336,7 +343,9 @@ impl Map {
                     source.kind.resource() == resource
                         && (self.wildlife.is_none() || source.kind != EcologyKind::Wildlife)
                 })
-                .map_or(0, |source| self.ecology.take(x, y, source, requested));
+                .map_or(0, |source| {
+                    self.ecology.take(self.seed, x, y, source, requested)
+                });
         };
         if stock.resource != resource {
             return 0;
@@ -439,6 +448,146 @@ mod ecology_fixtures {
                     .map(|view| (x, y, view))
             })
             .expect("natural fixture contains each supplied habitat")
+    }
+
+    #[test]
+    fn richer_extra_fruit_depletes_relocates_and_respects_manual_deposit_and_structure() {
+        let mut rich = Map::new(17, 8, 8);
+        let mut legacy = Map::new(17, 8, 8);
+        for map in [&mut rich, &mut legacy] {
+            map.edit_checked(
+                MapEdit {
+                    area: EditArea::Rectangle(Rect {
+                        x0: 0,
+                        y0: 0,
+                        x1: 7,
+                        y1: 7,
+                    }),
+                    operation: EditOperation::SetTerrain(Terrain::Grassland),
+                },
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        }
+        assert!(rich.enable_richer_ecology());
+        assert!(legacy.enable_ecology());
+        let point = (0..8)
+            .flat_map(|y| (0..8).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                legacy.ecology_at(x, y).is_none()
+                    && rich
+                        .ecology_at(x, y)
+                        .is_some_and(|v| v.kind == EcologyKind::Fruit)
+            })
+            .unwrap();
+        assert_eq!(rich.take_resource(point.0, point.1, Resource::Food, 4), 4);
+        let partial = rich.ecology_snapshot();
+        assert_eq!(partial.extra_fruit.as_ref().unwrap()[0].remaining, 14);
+        assert!(partial.random.as_ref().unwrap().is_empty());
+        let mut replay = Map::new(17, 8, 8);
+        replay
+            .edit_checked(
+                MapEdit {
+                    area: EditArea::Rectangle(Rect {
+                        x0: 0,
+                        y0: 0,
+                        x1: 7,
+                        y1: 7,
+                    }),
+                    operation: EditOperation::SetTerrain(Terrain::Grassland),
+                },
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        replay.restore_ecology(partial, 0).unwrap();
+        assert_eq!(
+            replay.ecology_at(point.0, point.1),
+            rich.ecology_at(point.0, point.1)
+        );
+        for map in [&mut rich, &mut replay] {
+            map.edit_checked(
+                MapEdit {
+                    area: EditArea::Brush {
+                        x: point.0,
+                        y: point.1,
+                        radius: 0,
+                    },
+                    operation: EditOperation::SetDeposit(Some(Deposit {
+                        resource: Resource::Food,
+                        amount: 3,
+                    })),
+                },
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+            assert!(map.ecology_at(point.0, point.1).is_none());
+            assert_eq!(map.take_resource(point.0, point.1, Resource::Food, 3), 3);
+            // Explicit authored zero deposit remains finite; removing the
+            // override reveals the same partially harvested natural source.
+            map.edit_checked(
+                MapEdit {
+                    area: EditArea::Brush {
+                        x: point.0,
+                        y: point.1,
+                        radius: 0,
+                    },
+                    operation: EditOperation::SetDeposit(None),
+                },
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(map.ecology_at(point.0, point.1).unwrap().available, 14);
+            assert_eq!(map.take_resource(point.0, point.1, Resource::Food, 14), 14);
+            assert!(map.ecology_at(point.0, point.1).is_none());
+            for y in 0..8 {
+                for x in 0..8 {
+                    map.occupy_ecology_at(x, y);
+                }
+            }
+        }
+        for tick in 1..500 {
+            rich.advance_ecology(tick);
+            replay.advance_ecology(tick);
+            assert_eq!(rich.ecology_snapshot(), replay.ecology_snapshot());
+        }
+        assert_eq!(
+            rich.ecology_snapshot().extra_fruit.unwrap()[0].remaining,
+            0,
+            "occupied world cannot spawn fruit"
+        );
+        // Restore sparse depletion without structures into a new synthetic map,
+        // then successful lottery must relocate away from both original slots.
+        let mut open = Map::new(17, 8, 8);
+        open.edit_checked(
+            MapEdit {
+                area: EditArea::Rectangle(Rect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 7,
+                    y1: 7,
+                }),
+                operation: EditOperation::SetTerrain(Terrain::Grassland),
+            },
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        open.restore_ecology(rich.ecology_snapshot(), 499).unwrap();
+        let mut found = None;
+        for tick in 500..=4000 {
+            open.advance_ecology(tick);
+            let r = open.ecology_snapshot().extra_fruit.unwrap()[0];
+            if r.remaining > 0 {
+                found = Some(r);
+                break;
+            }
+        }
+        let r = found.expect("extra fruit relocates by bounded lottery");
+        assert_ne!((r.x, r.y), point);
+        assert!(
+            legacy.ecology_at(r.x, r.y).is_none(),
+            "no original slot collision"
+        );
+        assert_eq!(r.remaining, EcologyKind::Fruit.capacity());
     }
 
     #[test]

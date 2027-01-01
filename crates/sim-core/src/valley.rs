@@ -511,7 +511,15 @@ impl Simulation {
         Some(valley.forecast(self.tick / COUNCIL_PERIOD + 1, &self.tribes, living))
     }
     pub fn valley_demo() -> Result<Self, String> {
-        let mut s = Self::with_scenario_ecology(81, 64, 48).map_err(|_| "dimensions")?;
+        Self::valley_demo_with_ecology(false)
+    }
+
+    pub fn playable_valley_demo() -> Result<Self, String> {
+        Self::valley_demo_with_ecology(true)
+    }
+
+    fn valley_demo_with_ecology(richer: bool) -> Result<Self, String> {
+        let mut s = Self::scenario_base(81, 64, 48, richer)?;
         for operation in [
             EditOperation::SetTerrain(Terrain::Grassland),
             EditOperation::SetElevation(1),
@@ -527,12 +535,17 @@ impl Simulation {
             })
             .map_err(|_| "fields")?;
         }
-        Self::start_valley(s, &[(Species::Human, 8, 20, 22), (Species::Elf, 8, 35, 22)])
+        Self::start_valley(
+            s,
+            &[(Species::Human, 8, 20, 22), (Species::Elf, 8, 35, 22)],
+            richer,
+        )
     }
 
     pub(crate) fn start_valley(
         mut s: Self,
         camps: &[(Species, u16, u32, u32)],
+        richer: bool,
     ) -> Result<Self, String> {
         for &(species, count, x, y) in camps {
             for (dx, dy, res, amount) in [
@@ -541,6 +554,9 @@ impl Simulation {
                 (1, 0, Resource::Wood, 90),
                 (-1, 0, Resource::Stone, 90),
             ] {
+                if richer && res == Resource::Food {
+                    continue;
+                }
                 s.edit(MapEdit {
                     area: EditArea::Brush {
                         x: (x as i32 + dx) as u32,
@@ -560,6 +576,9 @@ impl Simulation {
                 x,
                 y,
             })?;
+        }
+        if richer && !s.enable_richer_ecology() {
+            return Err("richer ecology initialization".into());
         }
         s.step();
         if s.tribes.len() != 2 {

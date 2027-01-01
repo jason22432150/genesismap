@@ -330,7 +330,7 @@ func _locate() -> void:
 		app._refresh()
 
 func _start_demo() -> void:
-	if app.mode == app.Mode.OBSERVER or not app.paused or not app.world.begin_tribal_demo():
+	if app.mode == app.Mode.OBSERVER or not app.paused or not app.world.begin_tribal_ecology_demo():
 		return
 	app._after_world_change()
 	app.world_title_code = "tribal"

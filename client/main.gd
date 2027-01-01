@@ -2547,7 +2547,7 @@ func _enable_ecology() -> void:
 		_update_readout()
 
 func _start_ecology_demo() -> void:
-	if tutorial_active or mode == Mode.OBSERVER or not paused or not world.begin_ecology_demo():
+	if tutorial_active or mode == Mode.OBSERVER or not paused or not world.begin_richer_ecology_demo():
 		return
 	_after_world_change()
 	world_title_code = "ecology"
@@ -2560,7 +2560,7 @@ func _start_ecology_demo() -> void:
 	_update_readout()
 
 func _start_residential_demo() -> void:
-	if tutorial_active or mode == Mode.OBSERVER or not paused or not world.begin_residential_demo():
+	if tutorial_active or mode == Mode.OBSERVER or not paused or not world.begin_residential_ecology_demo():
 		return
 	_after_world_change()
 	world_title_code = "residential"
@@ -2578,7 +2578,7 @@ func _start_residential_demo() -> void:
 func _start_demo() -> void:
 	if tutorial_active:
 		return
-	if mode == Mode.OBSERVER or not paused or not world.begin_survival_demo():
+	if mode == Mode.OBSERVER or not paused or not world.begin_survival_ecology_demo():
 		return
 	_after_world_change()
 	world_title_code = "survival"

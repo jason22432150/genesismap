@@ -1021,7 +1021,7 @@ func _finish() -> void:
 	var chosen := role_ids.duplicate()
 	var created := false
 	if map_pick.selected == 0:
-		created = app.world.begin_valley_demo() if scenario == 0 else app.world.begin_civilization_demo()
+		created = app.world.begin_valley_ecology_demo() if scenario == 0 else app.world.begin_civilization_ecology_demo()
 	else:
 		var races := PackedInt32Array()
 		var counts := PackedInt32Array()
@@ -1029,7 +1029,7 @@ func _finish() -> void:
 			races.append(species_picks[i].selected)
 			counts.append(int(population_picks[i].value))
 		var dims := _map_dimensions()
-		created = app.world.begin_configured_world(scenario, map_pick.selected - 1, map_seed.text.strip_edges().to_int(), dims, races, counts)
+		created = app.world.begin_configured_playable_world(scenario, map_pick.selected - 1, map_seed.text.strip_edges().to_int(), dims, races, counts)
 	if not created:
 		finish_feedback.text = _tr("無法建立世界，原世界不變。請返回檢查設定。", "Could not create the world; the current world is unchanged. Go back and check settings.")
 		finish_feedback.show()

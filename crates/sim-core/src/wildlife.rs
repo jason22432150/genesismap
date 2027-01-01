@@ -254,7 +254,9 @@ impl Wildlife {
             .collect();
         // Bounded, seeded region probes. Existing natural stock is transferred
         // rather than duplicated. No full-map scan or fixed respawn timer.
-        for i in 0..8 {
+        let richer = map.richer_ecology_enabled();
+        let probes = if richer { 12 } else { 8 };
+        for i in 0..probes {
             if self.animals.len() >= WILDLIFE_LIMIT || self.next_id > MAX_ANIMAL_ID {
                 break;
             }
@@ -281,7 +283,15 @@ impl Wildlife {
                     }
                 }
             }
-            if fish_count < 128 && !slots.contains(&(r, true)) && n.is_multiple_of(32) {
+            // Richer water lottery is independent of the region's low bits;
+            // otherwise power-of-two maps accidentally confine fish probes to
+            // a few columns. Legacy saves retain their exact old sequence.
+            let fish_spawn = if richer {
+                mix(n ^ 0x658d_34ef_f0ac_91ab).is_multiple_of(24)
+            } else {
+                n.is_multiple_of(32)
+            };
+            if fish_count < 128 && !slots.contains(&(r, true)) && fish_spawn {
                 let p = (
                     r.0 * REGION + ((n >> 9) as u32 & 7),
                     r.1 * REGION + ((n >> 17) as u32 & 7),

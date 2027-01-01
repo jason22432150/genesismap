@@ -1863,7 +1863,7 @@ mod tests {
             std::env::temp_dir().join(format!("genesis-learning-meta-{}", std::process::id()));
         std::fs::create_dir(&scratch).unwrap();
         let path = scratch.join("world.sqlite");
-        // Previous learning mechanics remain untouched and v5 uses a fresh sidecar.
+        // Previous learning mechanics remain untouched and v6 uses a fresh sidecar.
         let old_sidecar = path.with_file_name(format!(
             "{}.learning.sqlite",
             path.file_name().unwrap().to_string_lossy()
@@ -1892,6 +1892,23 @@ mod tests {
         old_payload["mechanics"] = json!(3);
         genesis_storage::save(&v3, &old_payload.to_string()).unwrap();
         let v3_bytes = std::fs::read(&v3).unwrap();
+        // v5 learned under the old ecology/previous snapshot mechanics. Its
+        // bytes remain recoverable with that version, but no archive can join
+        // the new replay generation even with a matching world digest.
+        let v5 = path.with_file_name(format!(
+            "{}.learning-v5.sqlite",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        assert_ne!(sidecar, v5);
+        old_payload["mechanics"] = json!(5);
+        genesis_storage::save(&v5, &old_payload.to_string()).unwrap();
+        let v5_bytes = std::fs::read(&v5).unwrap();
+        let mut old = Learning::default();
+        assert!(old.stage_metadata(a, &old_payload.to_string()).is_err());
+        assert!(old.archives.is_empty());
+        old.read_metadata(path.to_str().unwrap(), a, false).unwrap();
+        assert!(old.archives.is_empty());
+        assert!(!sidecar.exists(), "loading must not mutate either sidecar");
         assert!(
             Learning::publish_new_sidecar(&sidecar, &payload, |_, _| Err(
                 "simulated_first_write_failure"
@@ -1993,6 +2010,7 @@ mod tests {
         assert_eq!(std::fs::read(&old_sidecar).unwrap(), old_bytes);
         assert_eq!(std::fs::read(&v2).unwrap(), v2_bytes);
         assert_eq!(std::fs::read(&v3).unwrap(), v3_bytes);
+        assert_eq!(std::fs::read(&v5).unwrap(), v5_bytes);
         #[cfg(unix)]
         {
             use std::os::unix::fs::{symlink, PermissionsExt};

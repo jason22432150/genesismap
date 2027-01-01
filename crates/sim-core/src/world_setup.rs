@@ -90,11 +90,40 @@ impl Simulation {
         Ok(sim)
     }
 
+    pub(crate) fn scenario_base(
+        seed: u64,
+        width: u32,
+        height: u32,
+        richer: bool,
+    ) -> Result<Self, String> {
+        if richer {
+            Self::with_terrain_generation(
+                seed,
+                width,
+                height,
+                crate::TerrainGeneration::CoherentBiomesV2,
+            )
+        } else {
+            Self::with_scenario_ecology(seed, width, height)
+        }
+        .map_err(|_| "dimensions".into())
+    }
+
+    /// Legacy authored scenario fixture used by controlled tests and learning.
     pub fn configured_world(setup: &WorldSetup) -> Result<Self, String> {
+        Self::configured_world_with_ecology(setup, false)
+    }
+
+    /// Player-facing new scenario: wild food, no authored food crates.
+    pub fn configured_playable_world(setup: &WorldSetup) -> Result<Self, String> {
+        Self::configured_world_with_ecology(setup, true)
+    }
+
+    fn configured_world_with_ecology(setup: &WorldSetup, richer: bool) -> Result<Self, String> {
         setup.validate()?;
         let w = setup.width;
         let h = setup.height;
-        let mut s = Self::with_scenario_ecology(setup.seed, w, h).map_err(|_| "dimensions")?;
+        let mut s = Self::scenario_base(setup.seed, w, h, richer)?;
         // Presets visibly alter the native terrain rather than merely naming
         // different seeds. The unpainted coherent terrain remains seed-specific.
         let shift = (setup.seed % 7) as u32;
@@ -208,8 +237,8 @@ impl Simulation {
             )?;
         }
         match setup.scenario {
-            Scenario::Valley => Self::start_valley(s, &camps),
-            Scenario::Civilization => Self::start_civilization(s, &camps),
+            Scenario::Valley => Self::start_valley(s, &camps, richer),
+            Scenario::Civilization => Self::start_civilization(s, &camps, richer),
         }
     }
 }

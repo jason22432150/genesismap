@@ -305,7 +305,7 @@ func _start() -> void:
 	var chosen: Array[String] = []
 	for pick in picks:
 		chosen.append(aliases[pick.selected] if pick.selected >= 0 and pick.selected < aliases.size() else "local")
-	if not app.world.begin_civilization_demo():
+	if not app.world.begin_civilization_ecology_demo():
 		notice.text = _tr("建立世界失敗，原世界不變。","Cannot create the world.")
 		return
 	complete_start(chosen, int(budget.value))

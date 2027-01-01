@@ -960,7 +960,15 @@ impl Simulation {
         self.civilization.as_ref()
     }
     pub fn civilization_demo() -> Result<Self, String> {
-        let mut s = Self::with_scenario_ecology(971, 80, 64).map_err(|_| "dimensions")?;
+        Self::civilization_demo_with_ecology(false)
+    }
+
+    pub fn playable_civilization_demo() -> Result<Self, String> {
+        Self::civilization_demo_with_ecology(true)
+    }
+
+    fn civilization_demo_with_ecology(richer: bool) -> Result<Self, String> {
+        let mut s = Self::scenario_base(971, 80, 64, richer)?;
         // Connected fictional playfield keeps village encounters observable.
         for operation in [
             EditOperation::SetTerrain(Terrain::Grassland),
@@ -984,12 +992,14 @@ impl Simulation {
                 (Species::Elf, 12, 40, 22),
                 (Species::Dwarf, 12, 30, 41),
             ],
+            richer,
         )
     }
 
     pub(crate) fn start_civilization(
         mut s: Self,
         camps: &[(Species, u16, u32, u32)],
+        richer: bool,
     ) -> Result<Self, String> {
         for &(species, count, x, y) in camps {
             for operation in [
@@ -1007,20 +1017,22 @@ impl Simulation {
                 })
                 .map_err(|_| "terrain")?;
             }
-            for dy in [-4i32, -2, 2, 4] {
-                for dx in [-4i32, -2, 2, 4] {
-                    s.edit(MapEdit {
-                        area: EditArea::Brush {
-                            x: (x as i32 + dx) as u32,
-                            y: (y as i32 + dy) as u32,
-                            radius: 0,
-                        },
-                        operation: EditOperation::SetDeposit(Some(Deposit {
-                            resource: Resource::Food,
-                            amount: 120,
-                        })),
-                    })
-                    .map_err(|_| "food")?;
+            if !richer {
+                for dy in [-4i32, -2, 2, 4] {
+                    for dx in [-4i32, -2, 2, 4] {
+                        s.edit(MapEdit {
+                            area: EditArea::Brush {
+                                x: (x as i32 + dx) as u32,
+                                y: (y as i32 + dy) as u32,
+                                radius: 0,
+                            },
+                            operation: EditOperation::SetDeposit(Some(Deposit {
+                                resource: Resource::Food,
+                                amount: 120,
+                            })),
+                        })
+                        .map_err(|_| "food")?;
+                    }
                 }
             }
             for (dx, dy, res) in [
@@ -1048,6 +1060,9 @@ impl Simulation {
                 x,
                 y,
             })?;
+        }
+        if richer && !s.enable_richer_ecology() {
+            return Err("richer ecology initialization".into());
         }
         s.step();
         if s.tribes.len() != 3 {

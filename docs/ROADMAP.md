@@ -282,3 +282,11 @@
 3. 選擇與保存：native wrapper、既有本機偏好與 human-only UI，無效值、重啟、既有活動保持原 cap，MCP 保護。
 4. 監控：議程狀態、最多 48 回應的完整可捲動記錄、可見終止原因/原生結果、繁中/英；不擴權、無請求。
 5. 統一 diff 審查及 Rust/Godot/MCP/Python/完整整合可行性驗證，更新既有 docs，`[P07-T50-R03]` 本機 Commit，不推送或打包。
+
+#### P07-T35-R02 執行計畫（同 T35 修訂，不增加任務數）
+
+依核准 DESIGN，Superpowers 測試先行，直接本機實際 repo。
+1. Core：獨立新增食源槽、richer profile 及動物機率；保留原候選法與既有上限；v21 schema、舊版讀取及 SQLite 持久回歸。先 RED 再實作，測確定及有界、食物來源正確。
+2. World/start：實際 UI 新遊戲和故事/示範的 richer 入口及取消自動食物箱；保留手動、教學與受控 regression/learning fixtures；多種地圖種子可達性/實際居民探索生存，既有木石與 scenario 規則不變。
+3. Learning：檢查新版生態/存檔影響舊證據，必要才版本隔離，保留現有 sidecar，不發真實請求。
+4. 整合：核對 actual game entry、視覺/原生/存檔/探索、Rust fmt/test/clippy、Godot/Python/MCP；獨立審查、記錄實際測試與風險後 `[P07-T35-R02]` 本機 Commit，不推送、不打包。

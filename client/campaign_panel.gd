@@ -138,7 +138,7 @@ func _render() -> void:
 	activity_label.text = "\n".join(lines)
 
 func _start() -> void:
-	if app.mode == app.Mode.OBSERVER or not app.paused or not app.world.begin_playable_demo():
+	if app.mode == app.Mode.OBSERVER or not app.paused or not app.world.begin_playable_ecology_demo():
 		return
 	app._after_world_change()
 	app.world_title_code = "playable"

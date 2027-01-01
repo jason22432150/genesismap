@@ -47,7 +47,7 @@ func _start() -> void:
 		if pick.selected < 0 or pick.selected >= aliases.size():
 			return
 		chosen.append(aliases[pick.selected])
-	if not app.world.begin_valley_demo():
+	if not app.world.begin_valley_ecology_demo():
 		return
 	complete_start(chosen)
 
