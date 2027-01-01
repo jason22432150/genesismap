@@ -608,3 +608,7 @@ cat >> docs/TESTING.md <<'EOF'
 - 已依使用者授權完成：同一精確居民配對交替發言，原生對方按真實處境在 2–4 Tick 回應，模型對方僅下一次既有合法排程。等待期間仍可進行一般行動，不增請求、不冒充模型；會話上限 4 組／8 句／360 Tick／90 秒、每人只一組。確切 ticket、世代、授權、死亡離開、急迫、延遲、撤銷、失效及同 Tick 戰鬥中止皆有回歸。
 - 清單標題以公開意圖或精確原生傷害證據表示爭執、分歧、求助、交易意圖、實際戰鬥；不將意圖視為已執行。顯示等待對方與實際中止原因。正式外交會議及學習不擴權。
 - 實作、局部本機驗收與獨立複審 GO：Rust 423/0/7、Godot 725/725、原生日常 22 句、10 份實際合成 HTTP（含舊 6 筆部落；新原生/模型雙向；同 actor 等待時普通 action 仍派發並依原生 freshness 如實標 stale）、Python5/5、MCP345。完整標準 smoke 在實際 Generate 512² 斷言失敗，已找到舊 v20 對目前核准 v21 的過時測試條件，另於 T35-R03 修復與重新驗證；Windows/Linux CI 尚未觸發，不計新完成任務，未推送／打包。
+
+### P07-T35-R03 — 更新 v21 自然地形驗收（2027-01-01）
+- T48-R04 完整 smoke 實際停在 Generate 512²；舊 Godot 驗收仍要求 snapshot v20，T35-R02 經核准的原生格式已升 v21。修正為精確 v21，保留 natural_relief_v3、512²、重現性、7 地形及連續性原標準，不改產品、存檔或地圖生成。
+- 重新執行標準 smoke，原本失敗點 GENESIS_BIOME_GENERATION_UI_OK 及整個 GENESIS_SMOKE_OK 均通過，後續進至 GENESIS_AI_TRANSPORT_OK，但 llama.cpp 合成相容性測試另有失敗（tribe 請求未完成），全套仍未通過，需另查；未觸發 Windows/Linux CI。

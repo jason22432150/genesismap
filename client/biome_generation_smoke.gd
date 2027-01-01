@@ -99,7 +99,9 @@ static func _generate(app: Control, scroll: ScrollContainer, seed: String, dimen
 	var snapshot: Dictionary = JSON.parse_string(world.snapshot_json())
 	if image == null or image.get_size() != dimensions or not app.paused:
 		return PackedByteArray()
-	if int(snapshot.version) != 20 or str(snapshot.terrain_generation) != "natural_relief_v3":
+	# The v21 ecology migration preserves the natural terrain generator.
+	# Keep the exact current schema assertion rather than accepting old saves.
+	if int(snapshot.version) != 21 or str(snapshot.terrain_generation) != "natural_relief_v3":
 		return PackedByteArray()
 	return image.get_data()
 

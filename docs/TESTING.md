@@ -183,3 +183,6 @@ Provider 48/0/1、原生 bilateral 6/6、Bridge 85/85；合成 HTTP 10 次含一
 
 ### P07-T48-R04｜雙向居民對話、真實結果（2027-01-01）
 RED：原模型連續發言、原生對方不回應；parser argue、provider 閉合 enum、UI 標籤與等待狀態、combat/not_dispatched/no_new_speech 原缺失。GREEN：22 ledger 測試，含 1000 人原生不變、同人阻擋、精確對方/票據/世代、同一對新世代原生再回覆、保留最新相同意圖不同 Tick、360 Tick／90s expiry、撤銷、離開/緊急/有限模型、cap，真實 runtime 同 Tick combat 先取消公開發言而 ordinary Wait 照常結算。Rust workspace 423/0/7 原有 ignored、fmt、Clippy -D warnings；Godot 實際對話 22 native turns，UI 725/725；合成 HTTP 10 次（6 舊部落及4新居民）、精確雙向、普通 request 無 dialogue_context 且實際回執 stale（原位置 freshness 未放寬）；Python5/5、MCP345、獨立複審 GO。日誌 target/t48r04-final/{rust,clippy,fmt,wire,runtime,ui,python,mcp,smoke}.log；native dylib ce1a9dc70122f8adb09025143142679b0f3473d934f7f1a66b38950693a83bc9。標準 smoke exit1：Generate 512² 斷言失敗，核對 client/biome_generation_smoke.gd 仍要求 20，原生 SNAPSHOT_VERSION=21，另修過時的驗收條件，不放寬地形與地圖尺寸。Windows/Linux CI 未觸發，未呼叫真實模型。
+
+### P07-T35-R03｜新版存檔與地形驗收一致
+RED: target/t48r04-final/smoke.log 實際 Generate 512² 失敗，舊測試固定 v20 與 native SNAPSHOT_VERSION=21 不符。GREEN: target/t35r03-final/smoke.log 中 GENESIS_BIOME_GENERATION_UI_OK 與 GENESIS_SMOKE_OK 通過；完整程序 exit1，後續 GENESIS_LLAMA_CPP_RUNTIME_FAIL: native fixture request failed to complete: llama-tribe 是另一項待查，未改該測試標準。修改僅測試版本預期，未修改產品原生程式；上一提交 Rust423/0/7 不冒充新 CI。Windows/Linux CI 尚未觸發。
