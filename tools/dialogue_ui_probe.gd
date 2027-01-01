@@ -1,0 +1,127 @@
+extends SceneTree
+## Presentation fixture only; does not represent actual simulation or model output.
+var failures:Array[String]=[]
+var count:=0
+var app:Control
+func _initialize() -> void: _run.call_deferred()
+func check(ok:bool,why:String) -> void:
+	count+=1
+	if not ok: failures.append(why)
+func settle() -> void:
+	for i in range(8):await process_frame
+func fixture() -> Dictionary:
+	return {"enabled":true,"revision":"1","groups":[
+		{"id":"alpha","title_zh":"河谷相談","title_en":"Valley talk","kind":"tribe","participants":[{"kind":"tribe","id":1},{"kind":"resident","id":2}],"turns":[
+			{"id":"a1","source":"native","speaker_kind":"resident","speaker_id":2,"tick":11,"text_zh":"這裡需要食物。","text_en":"We need food.","intent":"food","proposal":"","status":"native","error":""},
+			{"id":"a2","source":"model","speaker_kind":"tribe","speaker_id":1,"tick":12,"text_zh":"先去找食物。","text_en":"先去找食物。","intent":"request_help","proposal":"{\"action\":\"civilization\",\"choice\":\"trade\"}","status":"queued","error":"","facts":{"actor":{"kind":"tribe","id":1,"food_stock":8},"peer":{"kind":"resident","id":2,"hunger":72,"energy":45}}}],
+			"events":[{"tick":14,"text_zh":"附近出現樹果。","text_en":"Berries appeared nearby."}]},
+		{"id":"beta","title_zh":"營地談話","title_en":"Camp talk","kind":"resident","participants":[{"kind":"resident","id":3}],"turns":[{"id":"b1","source":"native","speaker_kind":"resident","speaker_id":3,"tick":13,"text_zh":"該休息了。","text_en":"Time to rest.","intent":"rest","proposal":"","status":"native","error":""}],"events":[]}]}
+func node(view:Node,id:String) -> Node:return view.find_child(id,true,false)
+func _run() -> void:
+	root.size=Vector2i(1920,1080)
+	app=load("res://main.tscn").instantiate()
+	app.hud_preferences_override="user://dialogue-ui-fixture.cfg"
+	root.add_child(app)
+	await settle()
+	app.tutorial_panel.hide()
+	app._set_paused(true)
+	var win=app.ai_transcript_window
+	var panel=node(win,"DialogueViewPanel")
+	check(panel!=null,"missing read-only dialogue view")
+	if panel==null:_finish();return
+	win.show()
+	win.refresh()
+	win._set_dialogue_view(true)
+	panel.set_data(fixture(),123)
+	await settle()
+	var list=node(panel,"DialogueViewList") as ItemList
+	var search=node(panel,"DialogueViewSearch") as LineEdit
+	var filter=node(panel,"DialogueViewSource") as OptionButton
+	var pause=node(panel,"DialogueViewPause") as CheckButton
+	var chat=node(panel,"DialogueViewChat") as Control
+	var evidence=node(panel,"DialogueViewEvidence") as Control
+	check(list.item_count==2,"fixture groups missing")
+	list.select(0)
+	list.item_selected.emit(0)
+	await settle()
+	check(panel.selected_group()=="alpha","group selection missing")
+	check(chat.find_child("DialogueTurn_a1",true,false)!=null and chat.find_child("DialogueTurn_a2",true,false)!=null,"speech turns missing")
+	check(panel.selected_turn()=="a2","latest turn evidence not selected")
+	check(panel.evidence_text().contains("交換物資" if app.chinese else "Trade resources") and panel.evidence_text().contains("14"),"proposal and observed event unavailable")
+	check(panel.evidence_text().contains("8") and panel.evidence_text().contains("72") and panel.evidence_text().contains("45"),"native dispatch facts missing")
+	check(panel.evidence_text().contains("請求協助" if app.chinese else "Request help"),"closed intent not localized")
+	panel._select_turn("a1")
+	var updated=fixture()
+	updated.groups[0].turns[1].status="executed"
+	panel.set_data(updated,123)
+	await settle()
+	check(panel.selected_turn()=="a1","live update lost manually selected earlier turn")
+	filter.select(1)
+	filter.item_selected.emit(1)
+	await settle()
+	check(list.item_count==1 and chat.find_child("DialogueTurn_a1",true,false)==null and chat.find_child("DialogueTurn_a2",true,false)!=null,"model filter includes native")
+	filter.select(2)
+	filter.item_selected.emit(2)
+	await settle()
+	check(list.item_count==2 and chat.find_child("DialogueTurn_a2",true,false)==null,"native filter includes model")
+	filter.select(0)
+	filter.item_selected.emit(0)
+	search.text="Camp" if not app.chinese else "營地"
+	search.text_changed.emit(search.text)
+	await settle()
+	check(list.item_count==1 and panel.selected_group()=="beta","search not applied")
+	search.clear()
+	search.text_changed.emit("")
+	pause.button_pressed=true
+	var newer=fixture()
+	newer.revision="2"
+	newer.groups[1].turns.append({"id":"b2","source":"native","speaker_kind":"resident","speaker_id":3,"tick":15,"text_zh":"找到營火。","text_en":"Found a campfire.","intent":"rest","proposal":"","status":"native","error":""})
+	panel.set_data(newer,123)
+	await settle()
+	check(panel.selected_group()=="beta" and panel.selected_turn()=="b1" and chat.find_child("DialogueTurn_b2",true,false)!=null,"pause should keep selection while displaying newer data")
+	for zh in [true,false]:
+		if app.chinese!=zh:app._toggle_language()
+		await settle()
+		panel.set_data(newer,123)
+		for dims in [Vector2i(720,720),Vector2i(1120,720),Vector2i(1920,1080)]:
+			win.size=dims
+			for px in [12,22,32]:
+				app._set_hud_font_size(px)
+				win._resize()
+				await settle()
+				check(panel.layout_is_usable(),"layout failed "+str([zh,dims,px]))
+				var visible:=Rect2(Vector2.ZERO,win.size).grow(2)
+				for widget in [win._close,win._raw_button,win._dialogue_button,search,filter,pause]:
+					check(widget.is_visible_in_tree() and visible.encloses(widget.get_global_rect()),"header/filter clipped "+str([widget.name,zh,dims,px,widget.get_global_rect()]))
+				if panel._compact:
+					panel._select_page(1)
+					await settle()
+					check(chat.is_visible_in_tree() and visible.encloses(chat.get_global_rect()),"compact chat unavailable")
+					panel._select_page(2)
+					await settle()
+					check(evidence.is_visible_in_tree() and visible.encloses(evidence.get_global_rect()),"compact evidence unavailable")
+					panel._select_page(0)
+				check(list.item_count==2 and panel.selected_group()=="beta","resize changed selected conversation")
+	if DisplayServer.get_name()!="headless" and not OS.get_cmdline_user_args().is_empty():
+		if not app.chinese:app._toggle_language()
+		app._set_hud_font_size(22)
+		win.size=Vector2i(1920,1080)
+		list.select(0)
+		list.item_selected.emit(0)
+		win._resize()
+		await settle()
+		await RenderingServer.frame_post_draw
+		var shot: Image=win.get_texture().get_image()
+		check(shot!=null and not shot.is_empty() and shot.save_png(OS.get_cmdline_user_args()[0])==OK,"native fixture screenshot")
+	panel.set_data({"enabled":false,"groups":[]},124)
+	await settle()
+	check(list.item_count==0 and panel.selected_group().is_empty(),"disabled or new world retained old conversation")
+	win._set_dialogue_view(false)
+	check(win._panes.visible and not panel.visible,"old raw view unavailable")
+	win.close()
+	_finish()
+func _finish() -> void:
+	for why in failures:push_error("DIALOGUE_UI_FAIL "+why)
+	print("GENESIS_DIALOGUE_UI_CHECKS ",count," FAILURES ",failures.size())
+	if failures.is_empty():print("GENESIS_DIALOGUE_UI_OK")
+	quit(0 if failures.is_empty() else 1)

@@ -1,0 +1,566 @@
+extends VBoxContainer
+## Read-only presentation. Owns only the bounded native ledger's UI copy.
+const Shell = preload("res://hud_shell.gd")
+var app: Control
+var _groups: Array=[]
+var _visible_groups: Array=[]
+var _turns: Array=[]
+var _group_id:=""
+var _turn_id:=""
+var _world_id:=0
+var _enabled:=false
+var _bars: HFlowContainer
+var _search: LineEdit
+var _source: OptionButton
+var _pause: CheckButton
+var _tabs: HBoxContainer
+var _tab_buttons: Array[Button]=[]
+var _page:=0
+var _panes: HBoxContainer
+var _cards: Array[PanelContainer]=[]
+var _headings: Array[Label]=[]
+var _list: ItemList
+var _chat: ScrollContainer
+var _chat_stack: VBoxContainer
+var _evidence: ScrollContainer
+var _evidence_stack: VBoxContainer
+var _decision: Label
+var _intent: Label
+var _proposal: Label
+var _processing: Label
+var _evidence_titles: Array[Label]=[]
+var _fact_card: PanelContainer
+var _list_summary: Label
+var _bubble_spacers: Array[Control]=[]
+var _facts: Label
+var _events: Label
+var _empty: Label
+var _chat_empty: Label
+var _compact:=false
+var _chat_dirty:=true
+var _scroll_generation:=0
+
+func setup(owner: Control) -> void:
+	app=owner
+	name="DialogueViewPanel"
+	size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	size_flags_vertical=Control.SIZE_EXPAND_FILL
+	add_theme_constant_override("separation",8)
+	_bars=HFlowContainer.new()
+	_bars.add_theme_constant_override("h_separation",8)
+	_bars.add_theme_constant_override("v_separation",6)
+	add_child(_bars)
+	_search=LineEdit.new()
+	_search.name="DialogueViewSearch"
+	_search.custom_minimum_size=Vector2(180,36)
+	_search.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_search.max_length=180
+	_search.text_changed.connect(func(_text: String): _rebuild())
+	_bars.add_child(_search)
+	_source=app._options(_bars,[],"DialogueViewSource")
+	_source.custom_minimum_size.x=130
+	_source.item_selected.connect(func(_i: int): _rebuild())
+	_pause=CheckButton.new()
+	_pause.name="DialogueViewPause"
+	_pause.custom_minimum_size=Vector2(170,36)
+	_pause.toggled.connect(func(paused: bool):
+		if not paused and not _turns.is_empty():
+			_scroll_chat.call_deferred(-1,_scroll_generation))
+	_bars.add_child(_pause)
+	_tabs=HBoxContainer.new()
+	add_child(_tabs)
+	for i in range(3):
+		var button:Button=app._button("",_select_page.bind(i),"DialogueViewPane%d"%i)
+		button.clip_text=true
+		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		_tabs.add_child(button)
+		_tab_buttons.append(button)
+	_panes=HBoxContainer.new()
+	_panes.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_panes.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	_panes.add_theme_constant_override("separation",10)
+	add_child(_panes)
+	for ratio in [0.78,1.48,0.98]:
+		var card:=PanelContainer.new()
+		card.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		card.size_flags_vertical=Control.SIZE_EXPAND_FILL
+		card.size_flags_stretch_ratio=ratio
+		var style:=Shell.panel_style("card")
+		style.content_margin_left=12
+		style.content_margin_right=12
+		card.add_theme_stylebox_override("panel",style)
+		_panes.add_child(card)
+		_cards.append(card)
+	var left:VBoxContainer=app._column(_cards[0])
+	var middle:VBoxContainer=app._column(_cards[1])
+	var right:VBoxContainer=app._column(_cards[2])
+	for pane in [left,middle,right]:
+		var heading:=_label(pane,"",16,Shell.GOLD)
+		_headings.append(heading)
+	_list_summary=_label(left,"",13,Shell.MUTED)
+	_list=ItemList.new()
+	_list.name="DialogueViewList"
+	_list.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_list.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	_list.auto_height=false
+	_list.auto_width=false
+	_list.max_columns=1
+	_list.fixed_column_width=140
+	_list.same_column_width=true
+	_list.fixed_icon_size=Vector2i(30,30)
+	_list.add_theme_constant_override("v_separation",14)
+	_list.add_theme_constant_override("h_separation",12)
+	_list.item_selected.connect(_select_group)
+	left.add_child(_list)
+	_empty=_label(left,"",13,Shell.MUTED)
+	_chat=_scroll(middle,"DialogueViewChat")
+	_chat_stack=app._column(_chat)
+	_chat_stack.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_chat_stack.add_theme_constant_override("separation",14)
+	_chat_empty=_label(_chat_stack,"",14,Shell.MUTED)
+	_evidence=_scroll(right,"DialogueViewEvidence")
+	_evidence_stack=app._column(_evidence)
+	_evidence_stack.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	_evidence_stack.add_theme_constant_override("separation",10)
+	_decision=_section()
+	_intent=_section()
+	_proposal=_section()
+	_processing=_section()
+	_facts=_section()
+	_fact_card=_facts.get_parent().get_parent()
+	_events=_section()
+	localize()
+
+func _tr(zh: String,en: String) -> String:return app._tr(zh,en)
+
+func _label(parent: Container,text: String,px: int,tint: Color) -> Label:
+	var label:Label=app._label(text,px,tint)
+	label.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(label)
+	return label
+
+func _section() -> Label:
+	var card:=PanelContainer.new()
+	card.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	var style:=Shell.panel_style("status")
+	style.bg_color=Shell.PANEL
+	style.content_margin_left=12
+	style.content_margin_right=12
+	style.content_margin_top=8
+	style.content_margin_bottom=8
+	card.add_theme_stylebox_override("panel",style)
+	_evidence_stack.add_child(card)
+	var col:VBoxContainer=app._column(card)
+	col.add_theme_constant_override("separation",3)
+	_evidence_titles.append(_label(col,"",13,Shell.GOLD))
+	return _label(col,"",15,Shell.INK)
+
+func _scroll(parent: Container,id: String) -> ScrollContainer:
+	var scroll:=ScrollContainer.new()
+	scroll.name=id
+	scroll.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus=true
+	parent.add_child(scroll)
+	return scroll
+
+func _localized(row: Dictionary,prefix: String) -> String:
+	return str(row.get(prefix+("_zh" if app.chinese else "_en"),""))
+
+func _actor(kind: String,id: Variant) -> String:
+	var actor_id:=int(id) if id!=null else 0
+	if kind=="tribe" and actor_id>0:
+		if app.ui_snapshot.get("valley") is Dictionary and actor_id in [1,2]:
+			return (_tr("西谷","West") if actor_id==1 else _tr("東谷","East"))+" #%d"%actor_id
+		if app.ui_snapshot.get("civilization") is Dictionary and actor_id in [1,2,3]:
+			return [_tr("晨曦谷","Dawn Valley"),_tr("翠林城","Greenwood"),_tr("石脊堡","Stone Ridge")][actor_id-1]+" #%d"%actor_id
+	var caption: String
+	match kind:
+		"tribe":caption=_tr("部落","Tribe")
+		"resident":caption=_tr("居民","Resident")
+		_:caption=_tr("世界","World")
+	return "%s #%s"%[caption,str(int(id))] if id!=null and int(id)>0 else caption
+
+func _source_name(raw: String) -> String:
+	return _tr("模型","Model") if raw=="model" else _tr("原生","Native")
+
+func _status_name(raw: String) -> String:
+	match raw:
+		"pending","waiting","dispatched","queued":return _tr("待處理（未執行）","Pending (not executed)")
+		"accepted":return _tr("已接受（尚未證明執行）","Accepted (execution not established)")
+		"applied","executed":return _tr("已執行","Applied")
+		"dispute_recorded","crisis_recorded","pledge_recorded","recorded":return _tr("已登記（未結算）","Recorded (not settled)")
+		"rejected":return _tr("已拒絕","Rejected")
+		"cancelled","canceled":return _tr("已取消","Cancelled")
+		"failed","failure","error":return _tr("失敗","Failed")
+		"stale":return _tr("過期","Stale")
+		"native","native_observation","local","local_rules":return _tr("原生規則觀察","Native rule observation")
+		"fallback":return _tr("已回退至原生規則","Fell back to native rules")
+		"paused":return _tr("已暫停","Paused")
+		"outcome_untracked":return _tr("結果追蹤已結束","Outcome tracking ended")
+		"":return "—"
+	return raw
+
+func _intent_name(raw: String) -> String:
+	match raw:
+		"ask_aid":return _tr("請求援助","Ask for aid")
+		"offer_trade":return _tr("提出交易","Offer trade")
+		"accept":return _tr("接受","Accept")
+		"decline":return _tr("拒絕","Decline")
+		"reassure":return _tr("安撫","Reassure")
+		"caution":return _tr("提醒風險","Caution")
+		"discuss":return _tr("討論","Discuss")
+		"request_help":return _tr("請求協助","Request help")
+		"greet":return _tr("打招呼","Greet")
+		"share_news":return _tr("分享消息","Share news")
+		"rest":return _tr("休息","Rest")
+		"":return "—"
+	return raw
+
+# Human-readable descriptions of the exact closed native action. Raw JSON
+# remains in the existing diagnostic view, not the player's conversation card.
+func _proposal_name(raw: Variant) -> String:
+	if raw==null or str(raw).is_empty():return "—"
+	var value:Variant=raw if raw is Dictionary else JSON.parse_string(str(raw))
+	if not value is Dictionary:return _tr("無法辨識的提案","Unrecognized proposal")
+	var action:=str(value.get("action",""))
+	var choice:=str(value.get("choice",""))
+	match action:
+		"wait":return _tr("等待，不提交新動作","Wait; submit no new action")
+		"rest":return _tr("休息，恢復體力","Rest to recover energy")
+		"craft":return _tr("提出製造 %d 批","Propose crafting %d batches")%int(value.get("batches",0))
+		"build":
+			match str(value.get("building","")):
+				"settlement":return _tr("建立聚落","Build settlement")
+				"warehouse":return _tr("建造倉庫","Build warehouse")
+				"workshop":return _tr("建造工坊","Build workshop")
+		"set_policy":
+			match str(value.get("policy","")):
+				"subsistence":return _tr("設定生存政策","Set subsistence policy")
+				"craft":return _tr("設定製造政策","Set crafting policy")
+				"territorial":return _tr("設定領土政策","Set territorial policy")
+		"civilization":
+			match choice:
+				"trade":return _tr("交換物資","Trade resources")
+				"pact":return _tr("提議結盟","Propose alliance")
+				"betray":return _tr("背棄關係","Betray relation")
+				"peace":return _tr("提議和平","Propose peace")
+				"faith":return _tr("調整信仰與政策","Change faith and policy")
+				"found_nation":return _tr("建立國家","Found nation")
+				"declare_war":return _tr("宣告對立","Declare conflict")
+				"defend":return _tr("採取防守立場","Adopt defensive stance")
+				"withdraw":return _tr("採取撤退立場","Adopt withdrawal stance")
+				"food_dispute":return _tr("提出糧食爭端","Propose food dispute")
+		"social":
+			match choice:
+				"befriend":return _tr("建立友誼","Befriend")
+				"betray":return _tr("背棄信任","Betray trust")
+				"court":return _tr("尋求伴侶關係","Court")
+				"care":return _tr("照顧他人","Care for someone")
+				"guard":return _tr("擔任守衛","Take guard role")
+				"flee":return _tr("撤離危險","Flee danger")
+		"granary":
+			match choice:
+				"keep":return _tr("保留糧食","Keep food")
+				"share":return _tr("提出分享糧食","Propose sharing food")
+				"reciprocate":return _tr("提出回報糧援","Propose repaying aid")
+		"crisis":
+			match choice:
+				"abstain":return _tr("不發起糧食衝突","Abstain from food conflict")
+				"raid":return _tr("提出糧食衝突","Propose food crisis conflict")
+	return _tr("無法辨識的提案","Unrecognized proposal")
+
+func _fact_text(row: Dictionary) -> String:
+	var fields:PackedStringArray=[]
+	for spec in [
+		["food_stock",_tr("存糧","Food stock")],["hunger",_tr("飢餓","Hunger")],
+		["energy",_tr("體力","Energy")],["health",_tr("健康","Health")],
+		["carried_food",_tr("攜帶糧食","Carried food")],["relation",_tr("關係","Relation")],
+		["distance",_tr("距離","Distance")]]:
+		var value:Variant=row.get(spec[0])
+		if value is int or value is float:
+			fields.append("%s %d"%[spec[1],int(value)])
+		elif spec[0]=="relation" and value in ["neutral","allied","hostile"]:
+			fields.append("%s %s"%[spec[1],{ "neutral":_tr("中立","Neutral"),"allied":_tr("同盟","Allied"),"hostile":_tr("敵對","Hostile")}[value]])
+	if fields.is_empty():return ""
+	return _actor(str(row.get("kind","")),row.get("id"))+" · "+", ".join(fields)
+
+func _show_facts(value: Variant) -> void:
+	var lines:PackedStringArray=[]
+	if value is Dictionary:
+		for key in ["actor","peer"]:
+			var item:Variant=value.get(key)
+			if not item is Dictionary:continue
+			var line:=_fact_text(item)
+			if not line.is_empty():lines.append(line)
+	_fact_card.visible=not lines.is_empty()
+	_facts.text=_tr("真實遊戲數據，非推理","Game data, not reasoning")+"\n"+"\n".join(lines) if not lines.is_empty() else ""
+
+func localize() -> void:
+	var keep:=maxi(0,_source.selected)
+	_source.clear()
+	for caption in [_tr("全部來源","All sources"),_tr("模型","Model"),_tr("原生","Native")]:_source.add_item(caption)
+	_source.select(keep)
+	_search.placeholder_text=_tr("搜尋對話、角色或內容…","Search conversations, actors or speech…")
+	_pause.text=_tr("暫停自動捲動","Pause auto-scroll")
+	_pause.tooltip_text=_tr("新紀錄仍會更新；停止自動移動閱讀位置。","New records still update; keep the current reading position.")
+	var captions=[_tr("對話清單","Conversations"),_tr("角色對話","Dialogue"),_tr("決策／證據","Decisions / evidence")]
+	var titles=[_tr("選取角色","Selected actor"),_tr("意圖","Intent"),_tr("已驗證提案","Validated proposal"),_tr("實際處理狀態","Actual processing status"),_tr("當時觀察","Observations at the time"),_tr("相關世界觀察","Related world observations")]
+	for i in _evidence_titles.size():_evidence_titles[i].text=titles[i]
+	for i in range(3):
+		_headings[i].text=captions[i]
+		_tab_buttons[i].text=captions[i]
+		_tab_buttons[i].tooltip_text=captions[i]
+	_rebuild(true)
+
+func resize_view(available: Vector2,text_scale: float) -> void:
+	_compact=available.x<1250 or (available.x<1600 and app.hud_font_size>22)
+	_tabs.visible=_compact
+	for i in range(3):
+		_cards[i].visible=not _compact or _page==i
+		Shell.dock_tab_style(_tab_buttons[i],i==_page)
+	_list.fixed_column_width=maxi(100,int(available.x*(0.92 if _compact else 0.23))-30)
+	_list.add_theme_font_size_override("font_size",Shell.font_pixels(15,text_scale))
+	for spacer in _bubble_spacers:
+		if is_instance_valid(spacer):spacer.custom_minimum_size.x=28 if _compact else 64
+	app._resize_label_tree(self,text_scale)
+
+func _select_page(i: int) -> void:
+	_page=clampi(i,0,2)
+	for n in range(3):
+		_cards[n].visible=not _compact or _page==n
+		Shell.dock_tab_style(_tab_buttons[n],n==_page)
+
+func close_popups() -> void:_source.get_popup().hide()
+
+func set_data(data: Dictionary,world_id: int) -> void:
+	if _world_id!=world_id:
+		_group_id=""
+		_turn_id=""
+		_world_id=world_id
+		_page=0
+	_enabled=bool(data.get("enabled",false))
+	_groups=data.get("groups",[]) if _enabled and data.get("groups") is Array else []
+	_rebuild()
+
+func clear_data() -> void:
+	_search.clear()
+	_source.select(0)
+	_pause.set_pressed_no_signal(false)
+	set_data({},0)
+
+func selected_group() -> String:return _group_id
+func selected_turn() -> String:return _turn_id
+func evidence_text() -> String:return "\n".join(PackedStringArray([_decision.text,_intent.text,_proposal.text,_processing.text,_facts.text,_events.text]))
+
+func _filtered_turns(group: Dictionary) -> Array:
+	var result:Array=[]
+	var source:=_source.selected
+	for value in group.get("turns",[]):
+		if not value is Dictionary:continue
+		if source==1 and value.get("source")!="model":continue
+		if source==2 and value.get("source")!="native":continue
+		result.append(value)
+	return result
+
+func _matches(group: Dictionary,turns: Array,query: String) -> bool:
+	if query.is_empty():return true
+	if (_localized(group,"title")+" "+str(group.get("id",""))).to_lower().contains(query):return true
+	for row: Dictionary in turns:
+		if (_localized(row,"text")+" "+_actor(str(row.get("speaker_kind","")),row.get("speaker_id"))+" "+str(row.get("intent",""))+" "+_intent_name(str(row.get("intent","")))+" "+str(row.get("proposal",""))).to_lower().contains(query):return true
+	return false
+
+func _rebuild(force := false) -> void:
+	if not is_instance_valid(_list):return
+	var list_scroll:=_list.get_v_scroll_bar().value
+	_visible_groups.clear()
+	_list.clear()
+	var query:=_search.text.strip_edges().to_lower()
+	var selected:=-1
+	for value in _groups:
+		if not value is Dictionary:continue
+		var id:=str(value.get("id",""))
+		var turns:=_filtered_turns(value)
+		if id.is_empty() or turns.is_empty() or not _matches(value,turns,query):continue
+		var pos:=_visible_groups.size()
+		_visible_groups.append(value)
+		var caption:=_localized(value,"title")
+		var residents_only:=true
+		for turn: Dictionary in turns:
+			if turn.get("speaker_kind")=="tribe":residents_only=false
+		_list.add_item(caption+"  ·  "+str(turns.size()),Shell.icon_texture("residents" if residents_only else "tribes",id==_group_id))
+		var participants:PackedStringArray=[]
+		for participant in value.get("participants",[]):
+			if participant is Dictionary:
+				participants.append(_actor(str(participant.get("kind","")),participant.get("id")))
+		_list.set_item_tooltip(pos,caption+"\n"+", ".join(participants))
+		if id==_group_id:selected=pos
+	if selected<0 and not _visible_groups.is_empty():selected=0
+	_list_summary.text=_tr("%d 組對話 · 點選查看發言","%d conversations · select to read")%_visible_groups.size()
+	_empty.text=_tr("尚未啟用對話紀錄。請至 AI 設定開啟。","Dialogue logging is off. Enable it in AI settings.") if not _enabled else _tr("目前沒有符合條件的對話。","No conversations match the filters.")
+	_empty.visible=selected<0
+	_list.visible=selected>=0
+	if selected<0:
+		_group_id=""
+		_turn_id=""
+		_turns.clear()
+		_show_chat(true)
+		_show_evidence({})
+		return
+	_list.select(selected)
+	_list.get_v_scroll_bar().value=list_scroll
+	_show_group(selected,force)
+
+func _select_group(index: int) -> void:
+	_show_group(index,true)
+	if _compact:_select_page(1)
+
+func _show_group(index: int,force: bool) -> void:
+	if index<0 or index>=_visible_groups.size():return
+	var group:Dictionary=_visible_groups[index]
+	var changed:=_group_id!=str(group.get("id",""))
+	var prior_turns:=_turns
+	var follow_latest:=not _pause.button_pressed and (prior_turns.is_empty() or _turn_id==str(prior_turns[-1].get("id","")))
+	_group_id=str(group.get("id",""))
+	_turns=_filtered_turns(group)
+	var found:=false
+	for row:Dictionary in _turns:
+		if str(row.get("id",""))==_turn_id:found=true
+	if changed or not found or (follow_latest and prior_turns!=_turns):
+		_turn_id=str(_turns[-1].get("id","")) if not _turns.is_empty() else ""
+	if force or changed or prior_turns!=_turns or _chat_dirty:
+		_show_chat(changed,follow_latest)
+	_show_evidence(group)
+
+func _show_chat(group_changed: bool,follow_latest := true) -> void:
+	_scroll_generation+=1
+	var old_scroll:=_chat.scroll_vertical
+	for child in _chat_stack.get_children():
+		if child!=_chat_empty:
+			_chat_stack.remove_child(child)
+			child.queue_free()
+	_bubble_spacers.clear()
+	_chat_empty.visible=_turns.is_empty()
+	_chat_empty.text=_tr("選擇左側對話，閱讀角色的公開發言。","Choose a conversation to read public in-character speech.")
+	var first_actor: String=""
+	for row: Dictionary in _turns:
+		var id:=str(row.get("id",""))
+		var actor_key:=str(row.get("speaker_kind",""))+":"+str(row.get("speaker_id",""))
+		if first_actor.is_empty():first_actor=actor_key
+		var other:=actor_key!=first_actor
+		var line:=HBoxContainer.new()
+		line.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		line.add_theme_constant_override("separation",10)
+		_chat_stack.add_child(line)
+		var spacer:=Control.new()
+		spacer.custom_minimum_size.x=28 if _compact else 64
+		_bubble_spacers.append(spacer)
+		var avatar:=PanelContainer.new()
+		avatar.custom_minimum_size=Vector2(50,50)
+		avatar.size_flags_vertical=Control.SIZE_SHRINK_BEGIN
+		var avatar_style:=Shell.panel_style("status")
+		avatar_style.bg_color=Color("#33493D") if other else Color("#3F3930")
+		avatar_style.border_color=Shell.GOLD if id==_turn_id else Shell.LINE
+		for side in [SIDE_LEFT,SIDE_RIGHT,SIDE_TOP,SIDE_BOTTOM]:avatar_style.set_content_margin(side,7)
+		avatar.add_theme_stylebox_override("panel",avatar_style)
+		var icon:=TextureRect.new()
+		icon.texture=Shell.icon_texture("residents" if row.get("speaker_kind")=="resident" else "tribes",other)
+		icon.custom_minimum_size=Vector2(34,34)
+		icon.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		avatar.add_child(icon)
+		var bubble:=VBoxContainer.new()
+		bubble.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		bubble.add_theme_constant_override("separation",3)
+		if other:
+			line.add_child(spacer)
+			line.add_child(bubble)
+			line.add_child(avatar)
+		else:
+			line.add_child(avatar)
+			line.add_child(bubble)
+			line.add_child(spacer)
+		var actor_text:=_actor(str(row.get("speaker_kind","")),row.get("speaker_id"))
+		var header:Button=app._button(actor_text,_select_turn.bind(id))
+		header.flat=true
+		header.clip_text=true
+		header.alignment=HORIZONTAL_ALIGNMENT_RIGHT if other else HORIZONTAL_ALIGNMENT_LEFT
+		header.tooltip_text=actor_text+" · "+_tr("查看決策與證據","View decisions and evidence")
+		bubble.add_child(header)
+		var meta:=_label(bubble,"%s  ·  Tick %d"%[_source_name(str(row.get("source",""))),int(row.get("tick",0))],13,Shell.MUTED)
+		meta.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT if other else HORIZONTAL_ALIGNMENT_LEFT
+		var card:=PanelContainer.new()
+		card.name="DialogueTurn_"+id.validate_node_name()
+		card.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		var style:=Shell.panel_style("card")
+		style.bg_color=Color("#304238") if other else Shell.PANEL
+		style.border_color=Shell.GOLD if id==_turn_id else Shell.LINE
+		style.content_margin_left=14
+		style.content_margin_right=14
+		style.content_margin_top=10
+		style.content_margin_bottom=10
+		card.add_theme_stylebox_override("panel",style)
+		card.mouse_filter=Control.MOUSE_FILTER_STOP
+		card.tooltip_text=header.tooltip_text
+		card.gui_input.connect(func(event: InputEvent):
+			if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:_select_turn(id))
+		bubble.add_child(card)
+		_label(card,_localized(row,"text"),16,Shell.INK)
+	_chat_dirty=false
+	var target:=-1 if not _pause.button_pressed and (group_changed or follow_latest) else (0 if group_changed else old_scroll)
+	_scroll_chat.call_deferred(target,_scroll_generation)
+
+func _scroll_chat(target: int,generation: int) -> void:
+	if generation!=_scroll_generation or not is_instance_valid(_chat):return
+	_chat.scroll_vertical=int(_chat.get_v_scroll_bar().max_value) if target<0 else target
+
+func _select_turn(id: String) -> void:
+	_turn_id=id
+	_show_chat(false,false)
+	for group:Dictionary in _visible_groups:
+		if str(group.get("id",""))==_group_id:
+			_show_evidence(group)
+			break
+	if _compact:_select_page(2)
+
+func _show_evidence(group: Dictionary) -> void:
+	var selected: Dictionary={}
+	for row:Dictionary in _turns:
+		if str(row.get("id",""))==_turn_id:
+			selected=row
+			break
+	_intent.text="—"
+	_proposal.text="—"
+	_processing.text="—"
+	_processing.add_theme_color_override("font_color",Shell.INK)
+	if selected.is_empty():
+		_decision.text=_tr("尚未選擇發言。","No speech selected.")
+	else:
+		_proposal.text=_proposal_name(selected.get("proposal"))
+		var error: Variant=selected.get("error")
+		var intent: Variant=selected.get("intent")
+		var status:=str(selected.get("status",""))
+		_decision.text=_actor(str(selected.get("speaker_kind","")),selected.get("speaker_id"))+"\n"+_source_name(str(selected.get("source","")))+" · Tick "+str(int(selected.get("tick",0)))
+		_intent.text=_intent_name(str(intent)) if intent!=null else "—"
+		_processing.text=_status_name(status)
+		if status in ["applied","executed"]:_processing.add_theme_color_override("font_color",Shell.LIME)
+		elif status in ["pending","waiting","dispatched","queued","accepted","dispute_recorded","crisis_recorded","pledge_recorded","recorded"]:_processing.add_theme_color_override("font_color",Shell.GOLD)
+		if error!=null and not str(error).is_empty():_processing.text+="\n"+_tr("錯誤：","Error: ")+str(error)
+	_show_facts(selected.get("facts"))
+	_events.text=_tr("不代表由本次發言造成","Not proof of causation")
+	var count:=0
+	for value in group.get("events",[]):
+		if value is Dictionary:
+			_events.text+="\n\nT%d · %s"%[int(value.get("tick",0)),_localized(value,"text")]
+			count+=1
+	if count==0:_events.text+="\n"+_tr("暫無相關事件。","No related events.")
+
+func layout_is_usable() -> bool:
+	if not visible:return false
+	for part in [_search,_source,_pause,_panes]:
+		if not part.is_visible_in_tree() or part.size.x<64 or part.size.y<22:return false
+	for card in _cards:
+		if card.visible and (card.size.x<90 or card.size.y<80):return false
+	return true

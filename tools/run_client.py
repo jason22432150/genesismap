@@ -23,6 +23,7 @@ from transcript_window_probe import exercise_transcript
 from resident_ai_activity_probe import run_resident_ai_activity_probe
 from settings_ux_probe import exercise_settings_ux
 from performance_wire_probe import exercise_performance_wire
+from dialogue_wire_probe import exercise_dialogue_wire
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "client"
@@ -291,6 +292,9 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "performance_runtime_probe.gd")], "GENESIS_PERFORMANCE_RUNTIME_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "performance_ui_probe.gd")], "GENESIS_PERFORMANCE_UI_OK")
         exercise_performance_wire(engine, CLIENT)
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "dialogue_runtime_probe.gd")], "GENESIS_DIALOGUE_RUNTIME_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "dialogue_ui_probe.gd")], "GENESIS_DIALOGUE_UI_OK")
+        exercise_dialogue_wire(engine, CLIENT, tmp)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "ai_learning_ui_probe.gd")], "LEARNING_UI_PASS")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "ai_learning_native_probe.gd")], "GENESIS_LEARNING_NATIVE_UI_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "natural_terrain_probe.gd")], "GENESIS_NATURAL_TERRAIN_UI_OK")

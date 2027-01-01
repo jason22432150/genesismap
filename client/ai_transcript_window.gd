@@ -2,6 +2,7 @@ extends Window
 ## Human-only view over the native bounded, session-scoped transcript.
 ## No inference, tick, filesystem, save or provider control is implemented here.
 const Shell = preload("res://hud_shell.gd")
+const DialoguePanel = preload("res://ai_dialogue_panel.gd")
 var app: Control
 var supported := false
 var content: Control
@@ -34,6 +35,14 @@ var _states := [""]
 var _models := [""]
 var _show_system := false
 var _revision_key := ""
+var _dialogue: VBoxContainer
+var _dialogue_enabled:=false
+var _dialogue_view:=false
+var _dialogue_world_id:=0
+var _dialogue_revision:=""
+var _dialogue_button: Button
+var _raw_button: Button
+var _raw_filters: GridContainer
 
 func setup(owner: Control) -> void:
 	app=owner
@@ -79,7 +88,15 @@ func setup(owner: Control) -> void:
 	_summary=_line(top,Shell.MUTED)
 	_modal_notice=_line(top,Shell.GOLD)
 	_modal_notice.hide()
+	var views:=app._row(top) as HBoxContainer
+	_dialogue_button=app._button("",_set_dialogue_view.bind(true),"DialogueViewConversation")
+	_raw_button=app._button("",_set_dialogue_view.bind(false),"DialogueViewRaw")
+	for button in [_dialogue_button,_raw_button]:
+		button.size_flags_horizontal=Control.SIZE_SHRINK_BEGIN
+		button.clip_text=false
+		views.add_child(button)
 	var filters:=GridContainer.new()
+	_raw_filters=filters
 	filters.columns=4
 	filters.add_theme_constant_override("h_separation",8)
 	top.add_child(filters)
@@ -128,6 +145,10 @@ func setup(owner: Control) -> void:
 	_system.hide()
 	_titles.append(_line(_detail,Shell.GOLD))
 	_observation=_line(_detail,Shell.INK)
+	_dialogue=DialoguePanel.new()
+	outer.add_child(_dialogue)
+	_dialogue.setup(app)
+	_dialogue.hide()
 	app.settings_center.visibility_changed.connect(sync_modal)
 	app.ai_world_wizard.visibility_changed.connect(sync_modal)
 	app.debug_mcp.prompt.visibility_changed.connect(sync_modal)
@@ -196,6 +217,12 @@ func localize() -> void:
 	title=_tr("GenesisMap AI 對話監控台","GenesisMap AI Conversation Monitor")
 	_heading.text=_tr("AI 對話監控台","AI conversation monitor")
 	_close.text=_tr("關閉","Close")
+	_dialogue_button.text=_tr("角色對話","Character dialogue")
+	_raw_button.text=_tr("原始紀錄","Raw transcript")
+	_dialogue_button.tooltip_text=_dialogue_button.text
+	_raw_button.tooltip_text=_raw_button.text
+	_dialogue.localize()
+	_set_dialogue_view(_dialogue_view,false)
 	_summary.text=_tr("同一世界 · 唯讀 · 僅工作階段記憶 · 不增加模型請求","Shared world · read-only · session memory only · no extra model requests")
 	_modal_notice.text=_tr("主窗正在確認操作；完成或取消後恢復操作。","Main window is awaiting confirmation; complete or cancel to resume.")
 	_titles[0].text=_tr("決策回合","Decision rounds")
@@ -223,9 +250,10 @@ func _resize() -> void:
 	_list.add_theme_font_size_override("font_size",Shell.font_pixels(19 if app.hud_large_text else 15,text_scale))
 	_filter_labels[0].get_parent().get_parent().columns=2 if _panes.vertical else 4
 	var extended: bool=app.hud_font_size>app.HUD_DEFAULT_FONT_SIZE
-	_header_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
-	_header_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended else ScrollContainer.SCROLL_MODE_DISABLED
-	_header_scroll.custom_minimum_size.y=minf(225.0,maxf(100.0,size.y*0.38)) if extended else 0.0
+	_header_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended and not _dialogue_view else ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO if extended and not _dialogue_view else ScrollContainer.SCROLL_MODE_DISABLED
+	_header_scroll.custom_minimum_size.y=minf(225.0,maxf(100.0,size.y*0.38)) if extended and not _dialogue_view else 0.0
+	_dialogue.resize_view(Vector2(size)-Vector2(24,24),text_scale)
 
 func _has_modal() -> bool:
 	return app.settings_center.visible or app.ai_world_wizard.visible or app.debug_mcp.prompt.visible or not app.debug_mcp.pending.is_empty()
@@ -238,6 +266,7 @@ func sync_modal() -> void:
 	var blocked:=_has_modal()
 	if blocked and visible and not gui_disable_input:
 		for field in [_scope_filter,_model_filter,_status_filter,_order_filter]:field.get_popup().hide()
+		_dialogue.close_popups()
 		app.get_window().grab_focus()
 	gui_disable_input=blocked
 	_modal_notice.visible=blocked
@@ -259,6 +288,11 @@ func close() -> void:
 	# Drop the secondary UI copy; the core retains the bounded session ledger.
 	_rows.clear()
 	_filtered.clear()
+	_dialogue.clear_data()
+	_dialogue_enabled=false
+	_dialogue_world_id=0
+	_dialogue_revision=""
+	_set_dialogue_view(false,false)
 	_list.clear()
 	_selection=""
 	_revision_key=""
@@ -267,7 +301,32 @@ func close() -> void:
 	_show_empty()
 	app._sync_ai_transcript_toggle()
 
+func _set_dialogue_view(enabled: bool, update_size := true) -> void:
+	_dialogue_view=enabled
+	_dialogue.visible=enabled
+	_raw_filters.visible=not enabled
+	_panes.visible=not enabled
+	Shell.dock_tab_style(_dialogue_button,enabled)
+	Shell.dock_tab_style(_raw_button,not enabled)
+	if update_size:_resize()
+
+func _refresh_dialogue() -> void:
+	if not app.world.has_method("ai_dialogue_revision") or not app.world.has_method("ai_dialogue_json"):return
+	var world_id:int=app.world.get_instance_id()
+	var revision:=str(app.world.ai_dialogue_revision())
+	if world_id==_dialogue_world_id and revision==_dialogue_revision:return
+	var value:Variant=JSON.parse_string(app.world.ai_dialogue_json())
+	if not value is Dictionary:return
+	var enabled:=bool(value.get("enabled",false))
+	var changed:=world_id!=_dialogue_world_id or enabled!=_dialogue_enabled
+	_dialogue_world_id=world_id
+	_dialogue_revision=revision
+	_dialogue_enabled=enabled
+	_dialogue.set_data(value,world_id)
+	if changed:_set_dialogue_view(enabled)
+
 func refresh() -> void:
+	if is_instance_valid(app.world):_refresh_dialogue()
 	if not is_instance_valid(app.world) or not app.world.has_method("ai_transcript_json") or not app.world.has_method("ai_transcript_revision"):return
 	var world_id: int=app.world.get_instance_id()
 	var revision_key:=str(app.world.ai_transcript_revision())

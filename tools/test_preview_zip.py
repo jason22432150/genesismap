@@ -70,7 +70,7 @@ class PreviewArchiveTests(unittest.TestCase):
         # must not silently convert any existing human-only operation to an
         # executable MCP control. Future legitimate additions are permitted.
         required_human = {
-            "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
+            "AIDialogueMode", "AICredential", "AIKeySave", "AIKeyRemove", "AITailnetHttp",
             "AIProfileRemember", "AIProfileForget", "WizardRememberProfile",
             "DebugMcpToggle", "DebugMcpPair", "AIUnlimitedLocal", "WizardUnlimitedLocal",
             "StartAIWorld", "WizardCancel", "WizardBack", "WizardNext", "WizardFinish",
@@ -89,6 +89,7 @@ class PreviewArchiveTests(unittest.TestCase):
         self.assertTrue({"ControlWindowToggle", "ControlWindowDock", "ControlWindowControls", "ControlWindowJournal", "ControlWindowChronicle"}.issubset(native["BUTTONS"]), "native control window navigation floor changed")
         self.assertTrue({"AITranscriptToggle", "AITranscriptClose"}.issubset(native["BUTTONS"]), "transcript navigation missing")
         self.assertEqual({x for x in seen if x.startswith("AITranscript")}, {"AITranscriptToggle","AITranscriptClose"}, "private transcript leaked into MCP registry")
+        self.assertFalse({x for x in seen if x.startswith(("DialogueView", "DialogueTurn"))}, "private dialogue leaked into MCP registry")
         self.assertGreaterEqual(len(seen), 220, "stable inventory lost existing controls")
 
     def test_packs_consolidated_ai_guide_and_complete_mcp_inventory(self):

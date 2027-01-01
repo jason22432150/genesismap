@@ -118,3 +118,8 @@ python3 tools/run_client.py --fetch-engine --smoke
 
 ### P07-T47-R01 不限次數儲存狀態
 - 真實 Godot UI RED：首次儲存後勾選被清除；GREEN：原生不限狀態及勾選一致，第二次儲存／記住連線均保留；明確取消勾選再儲存回有限，變更模型清除草稿許可但不改動已儲存 profile。Wizard 勾選保留、MCP 無法代存、記住檔案不含不限次數；兩程序重新載入仍有限及零 HTTP。全套標準 Godot 103 個成功標記／exit 0；Rust 269 passed／0 failed／7 既有 ignored，fmt、Clippy、Python 5/5、MCP 313、獨立安全複審 GO。無真實模型請求；Windows/Linux CI 未觸發。
+
+### P07-T48-R01 真人式角色對話與決策監控
+- 原生 Rust 278 passed／0 failed／7 既有 ignored；fmt、Clippy -D warnings、bridge build、Python 5/5。新增嚴格 public speech/schema（裸 action/reflection 不變）、最近同組意圖、1/2/4 上限保留對方模型意圖、原生自然語句與實際數據分離、精確 serial 收據等 RED→GREEN。1,000 初始居民、720 Tick 的兩獨立觀察帳本一致，遊戲 snapshot 不變；兩組實際原生世界 72 Tick 開啟與關閉對話結果一致。獨立原生、wire、UI 複審 GO。
+- 最終 Godot 單次完整標準 smoke 107 個成功標記／exit 0；UI 183/183（繁中/英文、720/1120/1920、12/22/32，窄窗三頁、選取、搜尋及暫停捲動、提案名稱、實際觀察）。實際 native 72 Tick、7 對話組、0 外部連線；原生真實 Metal/OpenGL 截圖 1920×1080 有自然原生對話及右側實際數據。
+- 原生 Godot→Rust→真實隔離 localhost HTTP fixture 共 6 requests，兩模型三輪的後續角色實際收到前一位同組語意，首兩合法提案 executed、第三提案 native rejected（精確 decision serial），畫面真實呈現。測試無對話模式舊 schema、非法欄位／URL 拒絕、停用重啟後在途 speech 不復活、當時 actor/peer facts 與 worker cap。不是對真實 LLM 的品質驗證；無真實模型呼叫。MCP 314 controls、AIDialogueMode human-only、對話內容不登錄。未觸發 Windows/Linux CI、未打包。

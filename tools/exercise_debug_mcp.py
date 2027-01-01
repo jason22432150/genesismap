@@ -103,10 +103,11 @@ def exercise(godot, render=False, shot=None, project=None, bridge=None):
                 button("WorkspaceToolsToggle")
                 assert action("get",id="AITranscriptToggle")["visible"]
                 assert action("get",id="ControlWindowToggle")["visible"]
-                for ident in ("AIPerformancePreset", "AIModelProbe", "AIModelCatalog", "ContinueLastWorld", "RestoreLatestSave", "EventLocationReturn", "ChronicleLatestModelLocate", "ValleyJournalLocate0", "ChronicleEventLocate0", "ChronicleWildlifeLocate0", "ChronicleMemoryLocate0", "ChronicleBattleLocate0"):
+                for ident in ("AIDialogueMode", "AIPerformancePreset", "AIModelProbe", "AIModelCatalog", "ContinueLastWorld", "RestoreLatestSave", "EventLocationReturn", "ChronicleLatestModelLocate", "ValleyJournalLocate0", "ChronicleEventLocate0", "ChronicleWildlifeLocate0", "ChronicleMemoryLocate0", "ChronicleBattleLocate0"):
                     assert next(x for x in rows if x["id"]==ident)["type"]=="human_only"
                     action("get",False,id=ident);action("invoke",False,id=ident)
                 action("set",False,id="AIPerformancePreset",value=2)
+                action("set",False,id="AIDialogueMode",value=True)
                 transcript_toggle = next(x for x in action("inventory") if x["id"]=="AITranscriptToggle")
                 if not render:
                     assert not transcript_toggle["enabled"]

@@ -421,6 +421,9 @@ impl Learning {
         self.cancel_actor(actor);
         Ok(())
     }
+    pub fn enabled_for(&self, actor: AgentId) -> bool {
+        self.agents.get(&actor).is_some_and(|state| state.enabled)
+    }
     pub fn lesson(&self, actor: AgentId) -> Option<Lesson> {
         self.agents.get(&actor).and_then(|s| s.current().lesson)
     }

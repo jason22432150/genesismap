@@ -24,6 +24,12 @@ pub enum ProposalScope {
     Resident,
     ChronicleTribe,
     ChronicleResident,
+    DialogueTribe,
+    DialogueValleyCouncil,
+    DialogueValleyCrisis,
+    DialogueResident,
+    DialogueChronicleTribe,
+    DialogueChronicleResident,
 }
 
 #[derive(Serialize)]
@@ -52,6 +58,30 @@ struct Schema {
 }
 
 impl ProposalScope {
+    pub fn dialogue(self) -> Self {
+        match self {
+            Self::Tribe => Self::DialogueTribe,
+            Self::ValleyCouncil => Self::DialogueValleyCouncil,
+            Self::ValleyCrisis => Self::DialogueValleyCrisis,
+            Self::Resident => Self::DialogueResident,
+            Self::ChronicleTribe => Self::DialogueChronicleTribe,
+            Self::ChronicleResident => Self::DialogueChronicleResident,
+            other => other,
+        }
+    }
+
+    fn bare(self) -> Self {
+        match self {
+            Self::DialogueTribe => Self::Tribe,
+            Self::DialogueValleyCouncil => Self::ValleyCouncil,
+            Self::DialogueValleyCrisis => Self::ValleyCrisis,
+            Self::DialogueResident => Self::Resident,
+            Self::DialogueChronicleTribe => Self::ChronicleTribe,
+            Self::DialogueChronicleResident => Self::ChronicleResident,
+            other => other,
+        }
+    }
+
     pub(crate) fn response_format(self) -> ResponseFormat {
         // Use the conservative grammar converter subset: a top-level anyOf
         // of disjoint closed objects, with explicit required fields. Keep in
@@ -71,11 +101,12 @@ impl ProposalScope {
                 },
             };
         }
+        let base = self.bare();
         let mut actions = vec![action("wait", None)];
-        let name = match self {
+        let name = match base {
             Self::Resident | Self::ChronicleResident => {
                 actions.push(action("rest", None));
-                if self == Self::ChronicleResident {
+                if base == Self::ChronicleResident {
                     actions.push(action(
                         "social",
                         Some((
@@ -125,12 +156,31 @@ impl ProposalScope {
                         )),
                     ),
                 ]);
-                if self == Self::ChronicleTribe {
+                if base == Self::ChronicleTribe {
                     actions.push(action("civilization", Some(("choice",json!({"type":"string","enum":["trade","pact","betray","peace","faith","found_nation","declare_war","defend","withdraw","food_dispute"]})))));
                 }
                 "genesismap_tribe_action"
             }
+            _ => unreachable!("bare scope"),
         };
+        if self != base {
+            let spoken: Vec<_> = actions
+                .iter()
+                .cloned()
+                .map(|mut action| {
+                    action["properties"]["speech_intent"] = json!({"type":"string","enum":[
+                        "ask_aid","offer_trade","accept","decline","reassure","caution","discuss",
+                        "request_help","greet","share_news","rest"
+                    ]});
+                    action["properties"]["speech"] =
+                        json!({"type":"string","minLength":1,"maxLength":80});
+                    let required = action["required"].as_array_mut().expect("closed action");
+                    required.extend([json!("speech_intent"), json!("speech")]);
+                    action
+                })
+                .collect();
+            actions.extend(spoken);
+        }
         ResponseFormat {
             format: "json_schema",
             json_schema: Schema {
@@ -198,9 +248,62 @@ mod chronicles_tests {
             assert_eq!(action["additionalProperties"], false);
             assert_eq!(action["required"], json!(["action", "choice"]));
             assert_eq!(action["properties"]["choice"]["enum"], json!(expected));
-            assert!(array.iter().all(|b| forbidden
-                .iter()
-                .all(|f| b["properties"]["action"]["enum"][0] != *f)));
+            assert!(array.iter().all(|b| {
+                forbidden
+                    .iter()
+                    .all(|f| b["properties"]["action"]["enum"][0] != *f)
+            }));
         }
+    }
+}
+
+#[cfg(test)]
+mod dialogue_schema_tests {
+    use super::*;
+    #[test]
+    fn dialogue_scope_has_exact_bare_and_closed_spoken_variants() {
+        for scope in [
+            ProposalScope::Tribe,
+            ProposalScope::ValleyCouncil,
+            ProposalScope::ValleyCrisis,
+            ProposalScope::Resident,
+            ProposalScope::ChronicleTribe,
+            ProposalScope::ChronicleResident,
+        ] {
+            let bare = serde_json::to_value(scope.response_format()).unwrap();
+            let rich = serde_json::to_value(scope.dialogue().response_format()).unwrap();
+            let old = bare["json_schema"]["schema"]["anyOf"].as_array().unwrap();
+            let all = rich["json_schema"]["schema"]["anyOf"].as_array().unwrap();
+            assert_eq!(all.len(), old.len() * 2);
+            for action in old {
+                assert!(all.contains(action));
+                let talk = all
+                    .iter()
+                    .find(|b| {
+                        b["properties"]["action"] == action["properties"]["action"]
+                            && b["properties"]["speech"].is_object()
+                    })
+                    .unwrap();
+                assert_eq!(talk["additionalProperties"], false);
+                assert_eq!(talk["properties"]["speech"]["maxLength"], 80);
+                assert_eq!(
+                    talk["properties"]["speech_intent"]["enum"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    11
+                );
+                let required = talk["required"].as_array().unwrap();
+                for key in action["required"].as_array().unwrap() {
+                    assert!(required.contains(key));
+                }
+                assert!(required.contains(&json!("speech_intent")));
+                assert!(required.contains(&json!("speech")));
+            }
+        }
+        assert_eq!(
+            ProposalScope::ValleyReflection.dialogue(),
+            ProposalScope::ValleyReflection
+        );
     }
 }

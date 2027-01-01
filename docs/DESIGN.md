@@ -312,3 +312,11 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - 平衡/高效能保留明確設定的排程間隔，新文明外部代理及未修改的分配草稿建議 60/30 Tick；低配建議 120 Tick，雙谷既有 60 Tick 收成時間和本機規則不變。低配/平衡對外部模型僅裁切歷史陣列（新近事件/交戰/記憶、糧約與危機歷史）；完整 typed current observation、可用行為及驗證不變，High 原始序列化。回覆上限 96/128/128 tokens；Context 建議 2–4K/4–8K/8–16K 與模型 1.5–3B/3–8B/8–14B，不是對遠端 llama.cpp 啟動參數的設定，也不保證大型自訂世界所有模型請求都適合最小 context。若服務拒絕或逾期仍依既有回退。
 - 原生固定 Tick 仍由相同 `advance_one()` 執行；只有計時器回呼使用 soft wall-clock 預算 8/16/32ms，至少執行一個有效 Tick，超過預算後讓出剩餘工作，無 backlog 追趕、無世界事件跳過、無 Tick 內強制中斷。單 Tick 若本身超預算仍完整處理。UI 顯示實際調節；手動/測試的固定 Tick API、世界規格、存檔相容性、原生玩法、人口上限及核心完全不變。既有渲染器保持，不自動切換畫面品質、不新增 GPU 模擬依賴。
 - 設定中心 AI 模型頁在未啟用進階設定與觀察者仍顯示選單，保存本機非敏感偏好（舊檔缺失或非法預設 Balanced），顯示原生模式、保留中工作和排空。人工限定 `AIPerformancePreset`，不新增模型連線、授權、請求或伺服器設置；原生獨立練習世界禁止變更。GPU／外部模型是既有 OpenAI 相容連線；遊戲的核心仍以 CPU 運行。
+
+
+### P07-T48｜真人式對話決策資料流
+
+- `DialogueLedger` 為 bridge 工作階段有界觀察帳本（不屬世界 snapshot），以同種角色的規範化雙方 ID 建組。原生採樣每 12 Tick（有限鄰近配對及真實需求）；原生文字只是觀察／互動敘事，不是額外世界動作。實際交易與外交事件另列，避免錯認為某句話造成。
+- Existing scheduler → 當時原生 Observation＋同組當時 actor/peer typed facts 及最近語意 intents（限 1/2/4，優先待回應模型發言）→ optional public turn → strict parse canonical original proposal → scheduler 原有 scope/freshness/budget → actual core outcome receipt。只有合法當前票據的公開 speech 可顯示與成為後續 intent；自由文字不重送給其他服務、不執行工具、不提供隱藏推理、不取代 engine。AI 模型回覆可以只提供合法 action。
+- 現有 profile/世界 epoch、dialogue 開關 epoch、票據、實際 serial+actor report 保證過期工作不復活，queued 與 executed/recorded/rejected 分開，記憶限 24 groups × 16 turns + 8 observed events/group。無新增 worker/權限/模型 request；學習啟用代理沿用無對話原輸入，世界與存檔格式不變。
+- Native Godot 獨立視窗新增３欄或窄窗分頁；原始紀錄頁保留。人工上帝模式開關，預設關閉；讀取與切換不造成請求，模型/原生發言、意圖、當時觀察與真實結果明確標示。

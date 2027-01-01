@@ -66,6 +66,7 @@ var workspace_active := false
 var _workspace_title: Label
 var _performance_section: VBoxContainer
 var _performance_picker: OptionButton
+var _dialogue_toggle: CheckButton
 var _performance_details: Label
 var _performance_feedback: Label
 var _performance_last_period := -1
@@ -360,6 +361,13 @@ func _setup_performance() -> void:
 	_performance_details.name="AIPerformanceDetails"
 	_performance_details.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	_performance_section.add_child(_performance_details)
+	_dialogue_toggle=CheckButton.new()
+	_dialogue_toggle.name="AIDialogueMode"
+	_dialogue_toggle.text=app._tr("真人式角色對話（本次工作階段）","Character dialogue (this session)")
+	_dialogue_toggle.tooltip_text=app._tr("在既有決策回合加入公開對話；不增加模型請求。原生對話、正式提案和引擎結果分開顯示。開啟 AI 對話視窗觀察。","Adds public dialogue to existing decision rounds with no extra model calls. Native talk, proposals and engine outcomes are separate. Open the AI dialogue window to observe.")
+	_dialogue_toggle.disabled=true
+	_dialogue_toggle.toggled.connect(_choose_dialogue)
+	_performance_section.add_child(_dialogue_toggle)
 	_performance_feedback=app._label("",13,app.MUTED)
 	_performance_feedback.name="AIPerformanceFeedback"
 	_performance_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -379,7 +387,19 @@ func _choose_performance(index: int) -> void:
 	_performance_feedback.visible=not _performance_feedback.text.is_empty()
 	refresh()
 
+func _choose_dialogue(enabled: bool) -> void:
+	if not _is_god() or app.tutorial_active or not app.debug_mcp.pending.is_empty() or app.ai_world_wizard.visible or not app.world.has_method("set_ai_dialogue_mode"):
+		refresh()
+		return
+	var error: String=app.world.set_ai_dialogue_mode(enabled)
+	if not error.is_empty():
+		_dialogue_toggle.tooltip_text=app._tr("未能套用對話模式。","Could not apply dialogue mode.")
+	refresh()
+	if is_instance_valid(app.ai_transcript_window) and app.ai_transcript_window.visible: app.ai_transcript_window.refresh()
+
 func _refresh_performance(state: Dictionary) -> void:
+	_dialogue_toggle.disabled=app.tutorial_active or not _is_god() or not state.has("dialogue_enabled")
+	_dialogue_toggle.set_pressed_no_signal(bool(state.get("dialogue_enabled",false)))
 	if _performance_save_error and app._performance_pref_saved:
 		_performance_save_error=false
 		_performance_feedback.text=""

@@ -514,3 +514,8 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 ### P07-T47-R01 — 不限次數儲存狀態（2027-01-01）
 - 問題：進階 AI 及嚮導成功儲存後清掉草稿不限勾選，已存 native profile 仍不限；進階 AI 同一草稿重存則誤降有限。修正保留同一草稿的人工授權；明確取消、編輯身份及離開授權模式仍可撤銷，Tailscale 仍清空草稿，跨程序仍只恢復有限連線，不改 MCP 或 native 授權。
 - RED→GREEN；實際重複儲存／記住及明確撤銷通過，Wizard 狀態一致；完整 Godot 103 標記／exit 0、Rust 269/0/7、fmt、Clippy、Python 5/5、MCP 313、獨立複審 GO。無真實模型呼叫、跨平台 CI 尚未觸發。
+
+### P07-T48-R01 — 真人式角色對話與決策監控（2027-01-01）
+- 使用者核准三欄；Godot 獨立視窗新增角色對話／原始紀錄切換、頭像色塊、左右自然氣泡、搜尋/來源/停捲、窄窗分頁與公開意圖、繁中/英文提案及當時原生數據證據卡。已驗證命令與實際 engine 結果及相關世界觀察分開。原生對話採樣以實際健康、飢餓、距離、精力、存糧等 facts；語句自然且多種確定性變化，數字移到證據區。
+- Rust 有界世界內工作階段帳本，既有授權請求可選公開 speech+closed intent，下一位相同對話角色取得語意與 typed facts（不重新傳 raw speech 或私有推理）；模型可等待後續決策，沒有新增推論回合或 worker，保留原生玩法/snapshot、模型安全與學習隔離。近期 peer model intent 優先且 1/2/4 cap；實際 receipt，過期/取消/重啟隔離。God mode 手動開關預設關閉。
+- 最終 Rust 278/0/7 ignored、fmt、Clippy、Python 5/5、Godot 完整 107 標記 exit 0、UI 183/183、MCP 314、獨立複審 GO。1,000 人720 Tick 原生測試 deterministic 且不改遊戲；真實 mock HTTP 6 requests／兩模型三輪（兩次 executed，一次 engine rejected），全部無真實模型呼叫。兩張 1920×1080 原生截圖已交付；無正式打包／Windows/Linux CI 尚未觸發。

@@ -2,6 +2,7 @@
 //! The host dispatches each Request once and acknowledges its worker after it
 //! stops I/O, even after a logical timeout, reassignment, or world reset.
 //! Completion returns only typed actions.
+pub mod dialogue_wire;
 pub mod learning;
 mod proposal;
 

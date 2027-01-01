@@ -1,0 +1,91 @@
+"""Real loopback provider verifies scoped dialogue turns without an actual model."""
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+
+
+def exercise_dialogue_wire(engine, client, scratch, shot=None):
+    seen = Counter()
+    errors = []
+    lock = threading.Lock()
+    replies = {
+        "dialogue-off": {"action": "wait"},
+        "dialogue-west": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "我們希望先與你們合作。"},
+        "dialogue-east": {"action": "civilization", "choice": "faith", "speech_intent": "accept", "speech": "我明白了，讓我們維持友好。"},
+        "dialogue-invalid": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "https://forbidden.example"},
+        "dialogue-revoked": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "這是已取消的對話。"},
+    }
+
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_POST(self):
+            try:
+                length = int(self.headers["Content-Length"])
+                assert 0 < length <= 65536 and self.path == "/v1/chat/completions"
+                assert self.headers.get("Authorization") is None
+                data = json.loads(self.rfile.read(length))
+                model = data["model"]
+                assert model in replies and data["max_tokens"] == 128 and data["stream"] is False
+                observation = json.loads(data["messages"][1]["content"])
+                schema = data["response_format"]["json_schema"]["schema"]
+                schema_text = json.dumps(schema)
+                if model == "dialogue-off":
+                    assert "dialogue_context" not in observation and "speech_intent" not in schema_text
+                else:
+                    assert "speech_intent" in schema_text and "speech" in schema_text
+                    ctx = observation["dialogue_context"]
+                    assert ctx["group_id"] == "tribe:1:2"
+                    assert len(ctx["previous_turns"]) <= 4
+                    for turn in ctx["previous_turns"]:
+                        assert set(turn) == {"speaker_kind", "speaker_id", "tick", "intent"}
+                    assert "我們希望先與你們合作。" not in json.dumps(ctx, ensure_ascii=False)
+                    assert ctx["actor"]["id"] == observation["id"] and ctx["peer"]["id"] != observation["id"]
+                    if model == "dialogue-east":
+                        assert any(t["speaker_id"] == 1 and t["intent"] == "reassure" for t in ctx["previous_turns"]), ctx
+                    if model == "dialogue-west" and seen[model] == 1:
+                        assert any(t["speaker_id"] == 2 and t["intent"] == "accept" for t in ctx["previous_turns"]), ctx
+                    assert "public spoken sentence" in data["messages"][0]["content"]
+                with lock:
+                    seen[model] += 1
+                    reply = replies[model]
+                    if model == "dialogue-west" and seen[model] == 2:
+                        reply = {"action":"civilization","choice":"faith","speech_intent":"accept","speech":"好，我們繼續照顧居民。"}
+                if model == "dialogue-revoked": time.sleep(0.20)
+                body = json.dumps({"choices": [{"message": {"role": "assistant", "content": json.dumps(reply, ensure_ascii=False)}, "finish_reason": "stop"}]}, ensure_ascii=False).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as exc:
+                with lock: errors.append(repr(exc))
+                self.send_error(400)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory(dir=scratch) as home:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        env = dict(os.environ, **{k: home for k in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA")})
+        try:
+            script = Path(__file__).with_suffix(".gd")
+            mode = ["--rendering-method", "gl_compatibility"] if shot else ["--headless"]
+            args = [str(engine), *mode, "--path", str(client), "--script", str(script), "--", str(server.server_port)]
+            if shot: args.append(str(shot))
+            result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
+            print(result.stdout, end="")
+            result.check_returncode()
+            assert "GENESIS_DIALOGUE_WIRE_OK" in result.stdout and "SCRIPT ERROR:" not in result.stdout
+            assert not errors and seen == Counter({key: (2 if key == "dialogue-west" else 1) for key in replies}), (seen, errors)
+            print("GENESIS_DIALOGUE_WIRE_HTTP_OK requests=6 three_model_turns=verified")
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+if __name__ == "__main__":
+    import sys
+    exercise_dialogue_wire(sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4] if len(sys.argv)>4 else None)

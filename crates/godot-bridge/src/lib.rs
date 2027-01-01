@@ -1,4 +1,5 @@
 //! Godot is a view/controller. All authoritative mutations go through genesis-core.
+mod ai_dialogue;
 mod ai_runtime;
 mod ai_transcript;
 mod motion_history;
@@ -1468,6 +1469,25 @@ impl GenesisWorld {
     #[func]
     fn ai_transcript_json(&self) -> GString {
         GString::from(self.ai.transcript().as_str())
+    }
+
+    #[func]
+    fn ai_dialogue_revision(&self) -> GString {
+        GString::from(self.ai.dialogue_revision().to_string().as_str())
+    }
+
+    #[func]
+    fn ai_dialogue_json(&self) -> GString {
+        GString::from(self.ai.dialogue_view().as_str())
+    }
+
+    #[func]
+    fn set_ai_dialogue_mode(&mut self, enabled: bool) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("dialogue settings require God mode outside tutorial");
+        }
+        self.ai.set_dialogue_mode(enabled);
+        GString::default()
     }
 
     /// Nonsecret local performance preference. It does not authorize or assign a model.
