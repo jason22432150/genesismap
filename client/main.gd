@@ -299,6 +299,10 @@ func _ready() -> void:
 	world = ClassDB.instantiate("GenesisWorld")
 	world.begin_ecology_world(42, 512, 512)
 	world.set_player_mode(mode)
+	var startup_ai := LocalAIPreset.startup_settings(local_ai_preset)
+	world.set_ai_dialogue_mode(startup_ai.dialogue_enabled)
+	if world.has_method("set_ai_learning_defaults"):
+		world.set_ai_learning_defaults(startup_ai.learning_enabled, startup_ai.learning_limit)
 	timeline = Timer.new()
 	timeline.wait_time = BASE_SECONDS
 	timeline.one_shot=true
@@ -2859,12 +2863,13 @@ func _profile_remove_memory_snapshot(id: String) -> Dictionary:
 	for source: Dictionary in LocalAIPreset.sources(local_ai_preset):
 		if source.profile == id: locked = true
 	var source_changed: bool = local_ai_preset.get("status") == "invalid"
+	var source_identity := LocalAIPreset.source_identity(local_ai_preset)
 	if DisplayServer.get_name() != "headless" and "--script" not in OS.get_cmdline_args():
 		var current_source := LocalAIPreset.read_source()
-		source_changed = source_changed or current_source != local_ai_preset or current_source.get("status") == "invalid"
+		source_changed = source_changed or LocalAIPreset.source_identity(current_source) != source_identity or current_source.get("status") == "invalid"
 		for source: Dictionary in LocalAIPreset.sources(current_source):
 			if source.profile == id: locked = true
-	return {"path":path,"status":saved.status,"row":row,"locked":locked,"source_changed":source_changed,"source_stamp":JSON.stringify(local_ai_preset).sha256_text()}
+	return {"path":path,"status":saved.status,"row":row,"locked":locked,"source_changed":source_changed,"source_stamp":JSON.stringify(source_identity).sha256_text()}
 
 # Preview/confirm both capture the native canonical payload and exact memory row.
 # Stored row remains internal; no endpoint is rendered/read through MCP.

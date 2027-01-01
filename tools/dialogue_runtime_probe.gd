@@ -35,6 +35,7 @@ func run() -> void:
 	root.size=Vector2i(1120,720)
 	var app=load("res://main.tscn").instantiate()
 	app.hud_preferences_override="user://dialogue-runtime-fixture.cfg"
+	app.local_ai_preset=preload("res://local_ai_preset.gd").parse("GENESIS_AI_DIALOGUE_MODE=false\n")
 	root.add_child(app)
 	for i in range(8):await process_frame
 	app.tutorial_panel.hide()

@@ -114,6 +114,29 @@ func external_enabled() -> bool:
 			return true
 	return false
 
+# A human opt-in to automatic learning is not permission for MCP to create
+# an eligible assignment. Recheck at dry validation and actual dispatch.
+func _would_enable_learning(id: String) -> bool:
+	if id not in ["AIAssign", "StartValley"]: return false
+	var status: Dictionary = app._read_ai_status()
+	var learning: Dictionary = status.get("learning", {})
+	if not learning.get("default_enabled", false): return false
+	var unlimited := {}
+	for profile: Dictionary in status.get("profiles", []):
+		if profile.get("unlimited", false): unlimited[str(profile.get("id", ""))] = true
+	if id == "StartValley":
+		for pick: OptionButton in app.valley_panel.picks:
+			if pick.selected >= 0 and pick.selected < app.valley_panel.aliases.size() and unlimited.has(app.valley_panel.aliases[pick.selected]): return true
+		return false
+	var panel = app.ai_panel
+	var actor: int = panel._actor_id()
+	if panel.actor_type.selected != 0 or actor not in [1,2] or not unlimited.has(panel._profile()): return false
+	var view: Variant = JSON.parse_string(app.world.view_json())
+	if view is Dictionary and not view.get("valley") is Dictionary: return false
+	for row: Dictionary in learning.get("agents", []):
+		if int(row.get("tribe", 0)) == actor and row.get("default_suppressed", false): return false
+	return true
+
 func risk(tool: String, args: Dictionary) -> bool:
 	if tool == "backup": return true
 	var id = args.get("id","")
@@ -258,6 +281,7 @@ func run(tool: String, args: Dictionary, dry := false) -> Dictionary:
 	if not before.enabled or not before.visible: return failure("Control hidden or disabled; navigate using inventory first")
 	if tool == "invoke":
 		if types[id] != "button": return failure("Use set for editable controls")
+		if _would_enable_learning(id): return failure("Automatic learning assignments require a human")
 		if id=="AIProfileSave" and (app.ai_panel.unlimited_local.button_pressed or app.has_remembered_unlimited(app.ai_panel.profile_id.text.strip_edges())):
 			return failure("Unlimited self-hosted authorization and save require a human")
 		if id=="AIProfileSave" and not _safe_endpoint(app.ai_panel.endpoint.text):

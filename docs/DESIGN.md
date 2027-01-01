@@ -449,3 +449,11 @@ Chunk 大小、Tick 速率、ECS/Godot 綁定版本、資料 schema、模型呼�
 - 豐富 profile 適度提高陸生及水生動物出現／碰到機會，原有最多 512（384 land/128 fish）、每區槽、HP、逃跑與擊殺一次產肉／魚保留。居民僅用既有在地探索所見、實際可達食物和動物；不給模型全地圖食物位置、不直接送食物。開局村莊附近應有合理可探索的自然食源，在多種種子/地形測試，而不是保證每個世界永久充足。季節、天氣、地形影響仍存在，食物採盡消失後隨機再生在合法位置。
 - 舊版模型學習證據與新版生態須避免混用；維持舊側錄資料，若需提升 mechanics 版本，清楚說明隔離方式及影響，不自動刪除或開始學習。不得修改使用者任何既有存檔/偏好，也不呼叫模型。
 - 驗收：RED→GREEN 多地圖種子／地形新世界無自動 Food deposits，實際居民發現與採食、陸水動物合法、狩獵只在擊殺一次給糧、自然果樹較多且木石及人工點不被覆蓋；採空遷移/隨機再生，天氣/季節、最大地圖有界、同種子確定；v1–20 載入、v21 roundtrip+strict invalid、SQLite 舊代與學習證據隔離；Godot 實際新遊戲入口、所有相關舊 fixture/MCP/Python、Rust fmt/test/clippy、獨立審查；本機 Commit，不推送、不打包。
+
+### P07-T49-R03｜.env 真人對話與學習預設（2027-01-01）
+
+- 使用者要求 `.env` 真人對話預設開啟、追加學習設定並直接實作。全域（非 per-profile）`GENESIS_AI_DIALOGUE_MODE=true`（缺省 true）、`GENESIS_AI_LEARNING_MODE=false`（缺省 false，避免額外推論）、`GENESIS_AI_LEARNING_LIMIT=12`（12/24/48）。接受明確 true/false 與合法額度；重複、未知/帶來源後綴或錯誤值沿用整份來源 invalid 規則且 dialogue/learning 關閉，額度預設12。允許僅有已知全域設定且沒有模型資料，不自動授權或建立模型；既有單/多來源解析和精確 grant 仍相容，全域旗標不得變更來源識別或使其他模型授權誤判。
+- 啟動時於原生真實 God world 設定 dialogue 與學習預設，未讀取 .env（包括 packaged 與隔離 probes）使用應用缺省；probe 不讀取使用者真實 .env。GUI 手動切換對話本工作階段有效，建立/讀取世界不重套用；重開依最新有效設定。native library 直接 fixture 缺省仍未授權（不預設設定 true），無實際連線、指派或推論以套用預設。原本額度、MCP、人員限定操作、重設取消權限、證據及原生離線模擬不變。
+- 學習 true 僅是 owner 本機明確 opt-in：之後在真實 Twin Valley 由人員明確指派原本已授權的 keyless unlimited llama.cpp 模型時，使用既有逐村 `set_learning`/路由/預算/策略版本驗證自動啟用符合資格者；不自動指派、授權、呼叫或重試模型，非 Twin Valley、普通有限／帶金鑰／不合資格連線都不啟用。Native 預設 false。每 session 學習額度保留原已使用/預留/物理 worker 計算，設定不重置；手動停用或 rollback 當世界不得因重新指派而重啟，明確手動開啟可重新啟用；新世界重置 per-actor suppression，預設不自動假造配對。學習已啟用角色保留既有學習／對話隔離，其他角色不受影響。新 native setter 只接受 God/session，MCP 無設定控制。
+- 更新 `.env.example`、README/AI-GUIDE、明確於 owner 現有本機 `.env` 增加三個非秘密鍵且不改動其它行/權限，真實 `.env` 不納入 Git、不印出其它內容。設定本身零 API 呼叫，不自動啟動正在使用的遊戲，重開生效。
+- 驗收：舊單/多來源、設定-only、缺省/true/false/invalid/duplicate/suffix、精確來源 identity、實際隔離 Godot 啟動/手動切換/重新世界；原生合格、有限、不合條件及手動關閉/rollback、預算保留、零呼叫／MCP 仍 protected；Rust/Godot/Python/MCP 回歸、獨立審查、繁中任務 Commit；不打包、不推送或呼叫真實模型。

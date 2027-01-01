@@ -1674,10 +1674,23 @@ mod tests {
         restored.set_learning(&world, 1, true).unwrap();
         let status: Value = serde_json::from_str(&restored.status()).unwrap();
         assert_eq!(status["learning"]["agents"][0]["version"], 2);
+        restored.set_learning_defaults(true, 24).unwrap();
         restored.rollback_learning(&world, 1).unwrap();
         let status: Value = serde_json::from_str(&restored.status()).unwrap();
         assert_eq!(status["learning"]["agents"][0]["version"], 1);
         assert_eq!(status["learning"]["agents"][0]["enabled"], false);
+        assert_eq!(status["learning"]["agents"][0]["default_suppressed"], true);
+        restored
+            .configure(&world, 0, 1, "fixture", 60, 8, false)
+            .unwrap();
+        let status: Value = serde_json::from_str(&restored.status()).unwrap();
+        assert_eq!(status["learning"]["agents"][0]["enabled"], false);
+        assert_eq!(status["learning"]["agents"][0]["default_suppressed"], true);
+        assert_eq!(status["learning"]["default_enabled"], true);
+        restored.set_learning(&world, 1, true).unwrap();
+        let status: Value = serde_json::from_str(&restored.status()).unwrap();
+        assert_eq!(status["learning"]["agents"][0]["enabled"], true);
+        assert_eq!(status["learning"]["agents"][0]["default_suppressed"], false);
         let mut wrong = Learning::default();
         assert!(wrong
             .stage_metadata("different snapshot", &payload)
@@ -1752,9 +1765,11 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(1));
         }
+        runtime.set_learning_defaults(true, 24).unwrap();
         runtime.set_learning(&world, 1, false).unwrap();
         let status: Value = serde_json::from_str(&runtime.status()).unwrap();
         assert_eq!(status["learning"]["reserved"], 5);
+        assert_eq!(status["learning"]["limit"], 24);
         assert_eq!(status["learning"]["agents"][0]["state"], "paused");
         let snapshot = world.snapshot();
         for _ in 0..1500 {
@@ -1776,6 +1791,11 @@ mod tests {
             .unwrap();
         assert_eq!(calls.len() - index, 1);
         assert_eq!(world.snapshot(), snapshot);
+        runtime.clear_world();
+        let state: Value = serde_json::from_str(&runtime.status()).unwrap();
+        assert_eq!(state["learning"]["spent"], 1);
+        assert_eq!(state["learning"]["limit"], 24);
+        assert_eq!(state["learning"]["default_enabled"], true);
     }
 
     fn adopted_archive(identity: &str, count: usize) -> Archive {

@@ -593,3 +593,9 @@ cat >> docs/TESTING.md <<'EOF'
 - RED→GREEN 4/4 richer 整合、3/3 slot/lottery/restore、1/1 實際 SQLite v20 原始 bytes 讀取未改與 v21 重播（保留 extra 餘量7）；64×64 合法草地增加 64 fruit、原 renewable/stone 完全相同。刻意半草半水四種 seed 50 Tick 舊陸70/水0→新版陸80/水46（為固定 fixture 實測，不代表全地圖比例）；已修正 richer-only 魚類低位 correlation。學習機制 v6 另側錄、舊 v5 bytes 保持不重用，15/15 targeted，無自動學習。
 - 最終實際 18 開局（三地形×三 seed×兩類 scenario），45 村莊，最近可達野果1–10步；所有收集161–295單位野外糧食，600 Tick Valley16→49–57、Civilization47→58–70，18世界全部人口成長；另 7 playable demos 600 Tick 均存活、普通原生尋食（手動預放 Food 0）；控制 legacy fixtures 保持。Godot 實際 wizard custom／兩 quick start 完整 map 無 finite food、18 responsive cases、零請求；自然地形 probe v21 通過。完整 Rust workspace 410/0/7 既有 ignored、fmt、Clippy all-targets、Python5、MCP E2E345/exit0；native build + client dylib SHA256 be575ee083605b3b5e1ff28b8f7d9e4fdfb8859919d4c1f749acdf269aaf9e70。最終獨立審查 GO。
 - 沒有真實模型、使用者存檔或側錄變更，未推送/打包。Mac 有使用者遊戲與系統高負載，完整標準 smoke 與先前 T48/T50/T53 一併安排空閒補驗，遠端 CI 尚未觸發，不計完整任務驗收。
+
+### P07-T49-R03 — .env 真人對話與學習預設（2027-01-01）
+
+- 使用者要求直接實作：`GENESIS_AI_DIALOGUE_MODE=true`、`GENESIS_AI_LEARNING_MODE=false`、`GENESIS_AI_LEARNING_LIMIT=12`（12/24/48）。全域嚴格解析、設定-only，缺省對話開/學習關；非法整份拒絕，安全停用。源清單/精確 grant identity 不含全域偏好。真實 `.env` 三鍵已新增，原 bytes 和權限保留、不進 Git；範例、README/AI Guide 更新，真實啟動設定待重開。
+- Native God/session setter 只設啟動預設及既有額度，無自動指派/網路。明確 `.env` 學習 true 僅對後續人員明確指派合格 Twin Valley unlimited keyless llama 模型依原驗證啟用；手動停用/rollback 同世界抑制、clear-world 不釋放物理 worker/已用預算。MCP 領域最終審查發現 AIAssign/StartValley 可能間接啟用已 opt-in 學習，已在 dry 與 actual 共同 guard 拒絕 eligible 自動啟用，保留有限/離線/手動抑制原批准流程。無自動宣告學習成功。
+- RED→GREEN parser 53/53、實際 Godot startup synthetic 狀態及手動切換、MCP guard/zero requests；現有 dialogue 22 原生發言、transcript loopback 2 個合成請求通過。完整 Rust workspace 411/0/7 既有 ignored、fmt、Clippy、Python5、MCP E2E345/exit0，native build/client dylib SHA256 88794d76e58c2c0f83742d65d25f06fe312c02a619208c8444c2c38a0fc906af；獨立複審 GO。未呼叫真實模型、未修改使用者存檔或關閉背景遊戲、未推送/打包。全套 Godot smoke 暫待整合補驗，Windows/Linux CI 尚未觸發。

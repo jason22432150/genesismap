@@ -290,3 +290,11 @@
 2. World/start：實際 UI 新遊戲和故事/示範的 richer 入口及取消自動食物箱；保留手動、教學與受控 regression/learning fixtures；多種地圖種子可達性/實際居民探索生存，既有木石與 scenario 規則不變。
 3. Learning：檢查新版生態/存檔影響舊證據，必要才版本隔離，保留現有 sidecar，不發真實請求。
 4. 整合：核對 actual game entry、視覺/原生/存檔/探索、Rust fmt/test/clippy、Godot/Python/MCP；獨立審查、記錄實際測試與風險後 `[P07-T35-R02]` 本機 Commit，不推送、不打包。
+
+#### P07-T49-R03 執行計畫（同 T49 修訂，不新增任務數）
+
+依核准需求直接在本機原專案，使用 Superpowers 測試先行。
+1. Parser：全域三鍵和嚴格值、設定-only、原源清單身份隔離，RED→GREEN。更新 .env.example。
+2. Native：學習預設、合法額度、之後已授權 Twin Valley 角色指派、自動 opt-in 安全 gate、手動停止／rollback suppression、原 budget 及 lease；RED→GREEN。
+3. App 啟動：用設定套用 dialogue/learning defaults、保持人員限定、重開/手動淨行為、隔離探針不讀真實配置。相關 UI 說明。
+4. 整合：合成模型零請求驗證、Rust/Godot／Python/MCP、獨立審查。驗證後只針對現有 .env 加三個非秘密設定、不得列印秘密，原權限保留；文件與繁中 Commit，不推送。

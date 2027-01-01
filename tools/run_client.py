@@ -320,6 +320,7 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "performance_ui_probe.gd")], "GENESIS_PERFORMANCE_UI_OK")
         exercise_performance_wire(engine, CLIENT)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "dialogue_runtime_probe.gd")], "GENESIS_DIALOGUE_RUNTIME_OK")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "ai_env_startup_probe.gd")], "GENESIS_AI_ENV_STARTUP_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "dialogue_ui_probe.gd")], "GENESIS_DIALOGUE_UI_OK")
         exercise_dialogue_wire(engine, CLIENT, tmp)
         assert_process(["--headless", "--script", str(ROOT / "tools" / "ai_learning_ui_probe.gd")], "LEARNING_UI_PASS")

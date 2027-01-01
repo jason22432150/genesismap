@@ -33,6 +33,8 @@ func _run() -> void:
 		quit(1)
 		return
 	app=load("res://main.tscn").instantiate()
+	# Preserve explicit coverage of the raw transcript filter controls.
+	app.local_ai_preset=preload("res://local_ai_preset.gd").parse("GENESIS_AI_DIALOGUE_MODE=false\n")
 	app.archive_override=ProjectSettings.globalize_path("user://font-range-isolated-%d.sqlite3" % OS.get_process_id())
 	app.hud_preferences_override="user://max-layout-profile.cfg"
 	app.display_preferences_override="user://max-layout-display.cfg"

@@ -24,6 +24,19 @@ func _row(suffix: String, alias: String, base: String = "http://127.0.0.1:8080",
 func _run() -> void:
 	var legacy := Preset.parse(_row("", "first"))
 	_check(legacy.status == "loaded" and legacy.profile == "first", "legacy top-level")
+	_check(legacy.get("settings", {}) == {"dialogue_enabled":true,"learning_enabled":false,"learning_limit":12}, "legacy global defaults")
+	var settings_text := "GENESIS_AI_DIALOGUE_MODE=false\nGENESIS_AI_LEARNING_MODE=true\nGENESIS_AI_LEARNING_LIMIT=48\n"
+	var settings_only := Preset.parse(settings_text)
+	_check(settings_only.status == "loaded" and settings_only.get("settings", {}) == {"dialogue_enabled":false,"learning_enabled":true,"learning_limit":48} and Preset.sources(settings_only).is_empty(), "valid settings-only file no model source")
+	var changed := Preset.parse(_row("", "first") + settings_text)
+	_check(Preset.sources(changed) == Preset.sources(legacy), "global setting changes preserve exact source identity")
+	_check(Preset.source_identity(changed) == Preset.source_identity(legacy), "global settings do not stale source removal fingerprint")
+	_check(Preset.source_identity(settings_only) == Preset.source_identity({"status":"missing"}), "settings-only and missing share empty source identity")
+	_check(Preset.source_identity(Preset.parse(_row("", "changed"))) != Preset.source_identity(legacy), "actual source change changes fingerprint")
+	_check(Preset.startup_settings({"status":"invalid"}) == {"dialogue_enabled":false,"learning_enabled":false,"learning_limit":12}, "invalid startup fail closed")
+	_check(changed.get("settings",{}).get("learning_limit") == 48, "explicit learning limit in model file")
+	for invalid_setting in ["GENESIS_AI_DIALOGUE_MODE=True\n", "GENESIS_AI_LEARNING_MODE=yes\n", "GENESIS_AI_LEARNING_LIMIT=048\n", "GENESIS_AI_LEARNING_LIMIT=13\n", "GENESIS_AI_LEARNING_LIMIT_2=12\n", "GENESIS_AI_DIALOGUE_MODE_1=true\n", "GENESIS_AI_LEARNING_MODE=true\nGENESIS_AI_LEARNING_MODE=false\n"]:
+		_check(Preset.parse(_row("", "first") + invalid_setting) == {"status":"invalid"}, "invalid global setting rejects whole source file")
 	var rows: Array = legacy.get("sources", [])
 	_check(rows.size() == 1, "legacy one source array")
 	var multi := Preset.parse(_row("_8", "eight") + _row("", "first") + _row("_3", "third", "http://localhost:9000/v1", "m3", "false"))

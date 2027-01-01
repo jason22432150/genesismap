@@ -18,7 +18,7 @@ use genesis_core::{DiplomaticEvent, EconomyEvent, Event, EventKind, RelationStat
 use godot::prelude::GString;
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver, Sender, TryRecvError},
@@ -171,6 +171,10 @@ pub struct AiRuntime {
     meeting_events: Vec<Event>,
     learning_next_priority_ms: u64,
     learning: Learning,
+    learning_default_enabled: bool,
+    // Successful manual disable/rollback overrides startup preference for
+    // this actor throughout the current world, including reassignment.
+    learning_default_suppressed: BTreeSet<AgentId>,
     catalog_worker: Option<Receiver<Result<Vec<String>, ProviderError>>>,
     catalog_alias: Option<String>,
     catalog_discarded: bool,
@@ -235,6 +239,8 @@ impl AiRuntime {
             meeting_events: Vec::new(),
             learning_next_priority_ms: 30_000,
             learning: Learning::default(),
+            learning_default_enabled: false,
+            learning_default_suppressed: BTreeSet::new(),
             catalog_worker: None,
             catalog_alias: None,
             catalog_discarded: false,
@@ -531,6 +537,7 @@ impl AiRuntime {
         self.meeting_events.clear();
         self.discard_capacity_probe();
         self.learning.clear_world();
+        self.learning_default_suppressed.clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1049,6 +1056,27 @@ impl AiRuntime {
         }
         self.learning.remove_agent(id);
         self.learning.in_valley = sim.valley().is_some();
+        // Owner opt-in is only a default for a later eligible assignment:
+        // no new POST, no inference dispatch, and no automatic retries.
+        // Configure success is independent of optional learning eligibility;
+        // reuse the full manual enable guard rather than relaxing any check.
+        if self.learning_default_enabled
+            && self.learning.in_valley
+            && unlimited
+            && matches!(id, AgentId::Tribe(1 | 2))
+            && !self.learning_default_suppressed.contains(&id)
+        {
+            let _ = self.set_learning(sim, id.subject() as i64, true);
+        }
+        Ok(())
+    }
+
+    pub fn set_learning_defaults(&mut self, enabled: bool, limit: i64) -> Result<(), String> {
+        // Validate/commit budget first. Invalid limit or a reduction below
+        // spent+reserved must not change the opt-in preference.
+        self.learning
+            .set_limit(u32::try_from(limit).map_err(|_| "invalid learning limit")?)?;
+        self.learning_default_enabled = enabled;
         Ok(())
     }
 
@@ -1084,7 +1112,13 @@ impl AiRuntime {
             identity,
             enabled,
             valley.history.last().map_or(0, |r| r.round),
-        )
+        )?;
+        if enabled {
+            self.learning_default_suppressed.remove(&id);
+        } else {
+            self.learning_default_suppressed.insert(id);
+        }
+        Ok(())
     }
 
     pub fn set_learning_limit(&mut self, sim: &Simulation, limit: i64) -> Result<(), String> {
@@ -1099,7 +1133,10 @@ impl AiRuntime {
         if sim.valley().is_none() {
             return Err("learning requires Two-Valley".into());
         }
-        self.learning.rollback(agent(0, tribe)?)
+        let id = agent(0, tribe)?;
+        self.learning.rollback(id)?;
+        self.learning_default_suppressed.insert(id);
+        Ok(())
     }
 
     pub fn trigger(&mut self, kind: i64, id: i64) -> Result<(), String> {
@@ -2205,16 +2242,19 @@ impl AiRuntime {
                 let id = AgentId::Tribe(tribe);
                 let alias = self.scheduler.assigned_profile(id).unwrap_or("local");
                 let profile = self.profiles.get(alias);
-                self.learning.agent_status(
+                let mut row = self.learning.agent_status(
                     id,
                     alias,
                     profile.map_or("", |c| c.public_model.as_str()),
                     self.learning.in_valley && profile.is_some_and(|c| c.unlimited),
                     &profile.map_or_else(String::new, |c| profile_identity(&c.profile)),
-                )
+                );
+                row["default_suppressed"] = json!(self.learning_default_suppressed.contains(&id));
+                row
             })
             .collect();
-        let learning = self.learning.status(learning_agents);
+        let mut learning = self.learning.status(learning_agents);
+        learning["default_enabled"] = json!(self.learning_default_enabled);
         let preset = self.performance_preset();
         let workers = self.scheduler.physical_workers()
             + self
@@ -2595,6 +2635,87 @@ mod tests {
         );
         assert!(runtime.profiles.contains_key("a"));
         assert_eq!(world.snapshot(), before);
+    }
+
+    #[test]
+    fn learning_defaults_require_explicit_opt_in_eligible_assignment_and_preserve_manual_off() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let mut runtime = AiRuntime::new();
+        let valley = Simulation::valley_demo().unwrap();
+        let civ = Simulation::civilization_demo().unwrap();
+        let state = |r: &AiRuntime| serde_json::from_str::<serde_json::Value>(&r.status()).unwrap();
+        let actor = AgentId::Tribe(1);
+        for (alias, llama, unlimited) in [
+            ("eligible", true, true),
+            ("finite", true, false),
+            ("standard", false, false),
+        ] {
+            runtime
+                .set_profile(alias, &endpoint, "fixture", false, false, llama, unlimited)
+                .unwrap();
+        }
+        assert_eq!(state(&runtime)["learning"]["default_enabled"], false);
+        assert_eq!(state(&runtime)["learning"]["limit"], 12);
+        runtime
+            .configure(&valley, 0, 1, "eligible", 60, 5, false)
+            .unwrap();
+        assert!(!runtime.learning.enabled_for(actor));
+        runtime.set_learning_defaults(true, 24).unwrap();
+        assert!(
+            !runtime.learning.enabled_for(actor),
+            "defaults never retroactively start an assignment"
+        );
+        assert!(runtime.set_learning_defaults(false, 13).is_err());
+        assert_eq!(state(&runtime)["learning"]["default_enabled"], true);
+        assert_eq!(state(&runtime)["learning"]["limit"], 24);
+        for alias in ["local", "finite", "standard"] {
+            runtime
+                .configure(&valley, 0, 1, alias, 60, 5, false)
+                .unwrap();
+            assert!(!runtime.learning.enabled_for(actor));
+        }
+        runtime
+            .configure(&civ, 0, 1, "eligible", 60, 5, false)
+            .unwrap();
+        assert!(!runtime.learning.enabled_for(actor));
+        runtime.clear_world();
+        runtime
+            .configure(&valley, 0, 1, "eligible", 60, 5, false)
+            .unwrap();
+        assert!(runtime.learning.enabled_for(actor));
+        runtime.set_learning(&valley, 1, false).unwrap();
+        runtime
+            .configure(&valley, 0, 1, "eligible", 60, 5, false)
+            .unwrap();
+        assert!(!runtime.learning.enabled_for(actor));
+        runtime.set_learning(&valley, 1, true).unwrap();
+        runtime
+            .configure(&valley, 0, 1, "eligible", 60, 5, false)
+            .unwrap();
+        assert!(runtime.learning.enabled_for(actor));
+        runtime.set_learning(&valley, 1, false).unwrap();
+        runtime.clear_world();
+        runtime
+            .configure(&valley, 0, 1, "eligible", 60, 5, false)
+            .unwrap();
+        assert!(runtime.learning.enabled_for(actor));
+        assert_eq!(state(&runtime)["learning"]["limit"], 24);
+        runtime.set_learning_defaults(false, 12).unwrap();
+        runtime
+            .configure(&valley, 0, 1, "eligible", 60, 5, false)
+            .unwrap();
+        assert!(!runtime.learning.enabled_for(actor));
+        runtime.set_learning(&valley, 1, true).unwrap();
+        assert!(runtime.learning.enabled_for(actor));
+        assert_eq!(runtime.scheduler.total_attempts(), 0);
+        assert!(runtime.external_reservations().is_empty());
+        assert!(matches!(listener.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
     }
 
     #[test]

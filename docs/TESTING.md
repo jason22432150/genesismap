@@ -171,3 +171,9 @@ Provider 48/0/1、Bridge meeting 22/22（ledger18/18）及合成 HTTP 10/9/1、q
 ### P07-T35-R02｜自然食源、野生動物與舊存檔（2027-01-01）
 
 4 richer integration +3 map/slot/lottery +1 actual SQLite legacy v20 unchanged and richer v21 replay；learning 15/15。18 map/seed scenarios 45 villages reachable fruit 1–10步、600 Tick 全部存活並採食，7 demo 600 Tick 存活及覓食，原預置測試 fixture 保持。`GENESIS_WORLD_SETUP_WIZARD_OK`、`WIZARD_FLOW_RESPONSIVE_CASES 18`／`GENESIS_WIZARD_FLOW_OK`、`GENESIS_NATURAL_TERRAIN_UI_OK` 全部 exit0；Rust workspace 410/0/7、fmt、Clippy、Python5/5、MCP345。日誌 `target/t35r02-final/{rust,clippy,python,mcp,natural}.log`、`target/t35r02-playable-ui/{native-world-setup,native-demos,world_setup_wizard_probe,wizard_flow_probe}.log`。完整標準 Godot smoke/Windows/Linux CI 待驗；無真實模型。
+
+### P07-T49-R03｜啟動對話與學習預設（2027-01-01）
+
+Provider source parser 53/53；實際 startup `GENESIS_AI_ENV_STARTUP_OK`（default、true/false、invalid、settings-only、manual override、MCP guard、0 model requests）；`GENESIS_DIALOGUE_RUNTIME_OK` 22 native turns；`GENESIS_AI_TRANSCRIPT_WINDOW_OK`/`GENESIS_AI_TRANSCRIPT_WIRE_OK requests=2`（合成）。Rust workspace 411/0/7、fmt、Clippy、Python5/5、MCP345/exit0。日誌 `target/t49r03-final/{rust,clippy,python,mcp,transcript-final}.log`、`target/t49r03-env-tests/{parser,ai_env_startup_probe,dialogue_runtime_probe}.log`。全套 Godot smoke/Windows/Linux CI 未驗證。
+
+最大字體實際佈局 `GENESIS_MAX_FONT_LAYOUT_OK`：3 尺寸 × 2 語言通過（target/t49r03-final/max_font_layout_probe.log）。

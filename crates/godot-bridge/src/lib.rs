@@ -1714,6 +1714,14 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn set_ai_learning_defaults(&mut self, enabled: bool, limit: i64) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return GString::from("AI learning settings require God mode in a real world");
+        }
+        ai_runtime::message(self.ai.set_learning_defaults(enabled, limit))
+    }
+
+    #[func]
     fn set_ai_learning_enabled(&mut self, tribe_id: i64, enabled: bool) -> GString {
         if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
             return GString::from("AI learning settings require God mode in a real world");

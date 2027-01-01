@@ -3,6 +3,9 @@ extends RefCounted
 const MAX_BYTES := 4096
 const UNLIMITED_KEY := "GENESIS_AI_UNLIMITED"
 const KEYS := ["GENESIS_AI_PROFILE", "GENESIS_AI_BASE_URL", "GENESIS_AI_MODEL", "GENESIS_AI_LLAMA_CPP"]
+const GLOBAL_KEYS := ["GENESIS_AI_DIALOGUE_MODE", "GENESIS_AI_LEARNING_MODE", "GENESIS_AI_LEARNING_LIMIT"]
+const DEFAULT_SETTINGS := {"dialogue_enabled": true, "learning_enabled": false, "learning_limit": 12}
+const INVALID_SETTINGS := {"dialogue_enabled": false, "learning_enabled": false, "learning_limit": 12}
 
 static func _matches(pattern: String, value: String) -> bool:
 	var regex := RegEx.new()
@@ -14,6 +17,7 @@ static func parse(raw: String, allow_mac_tailnet: bool = false) -> Dictionary:
 	var invalid := {"status": "invalid"}
 	if raw.to_utf8_buffer().size() > MAX_BYTES: return invalid
 	var groups := {}
+	var globals := {}
 	var legacy := false
 	var explicit_first := false
 	for line in raw.split("\n"):
@@ -22,6 +26,14 @@ static func parse(raw: String, allow_mac_tailnet: bool = false) -> Dictionary:
 		var parts := text.split("=", true, 1)
 		if parts.size() != 2: return invalid
 		var key := parts[0].strip_edges()
+		if key in GLOBAL_KEYS:
+			if globals.has(key): return invalid
+			var value := parts[1].strip_edges()
+			if key == GLOBAL_KEYS[2]:
+				if value not in ["12", "24", "48"]: return invalid
+			elif value not in ["true", "false"]: return invalid
+			globals[key] = value
+			continue
 		var field := ""
 		var number := 0
 		for candidate: String in KEYS + [UNLIMITED_KEY]:
@@ -54,10 +66,30 @@ static func parse(raw: String, allow_mac_tailnet: bool = false) -> Dictionary:
 		if row.is_empty() or aliases.has(row.profile.to_lower()): return invalid
 		aliases[row.profile.to_lower()] = true
 		rows.append(row)
-	if rows.is_empty(): return invalid
-	var result: Dictionary = rows[0].duplicate()
+	if rows.is_empty() and globals.is_empty(): return invalid
+	var result: Dictionary = {"status":"loaded"} if rows.is_empty() else rows[0].duplicate()
 	result["sources"] = rows
+	result["settings"] = {
+		"dialogue_enabled": globals.get(GLOBAL_KEYS[0], "true") == "true",
+		"learning_enabled": globals.get(GLOBAL_KEYS[1], "false") == "true",
+		"learning_limit": int(globals.get(GLOBAL_KEYS[2], "12")),
+	}
 	return result
+
+# No remembered profile, provider capability, or model assignment is represented
+# by these global preferences. Invalid input disables both features safely.
+static func startup_settings(preset: Dictionary) -> Dictionary:
+	if preset.get("status") not in ["loaded", "missing"]: return INVALID_SETTINGS.duplicate()
+	if not preset.has("settings"): return DEFAULT_SETTINGS.duplicate()
+	var settings: Variant = preset.settings
+	if not settings is Dictionary or settings.size() != 3 or not settings.get("dialogue_enabled") is bool or not settings.get("learning_enabled") is bool or not settings.get("learning_limit") is int or settings.get("learning_limit") not in [12,24,48]:
+		return INVALID_SETTINGS.duplicate()
+	return settings.duplicate()
+
+# Source management tracks only the exact normalized source drafts. Changing a
+# dialogue or learning preference cannot revoke, unlock or invalidate a grant.
+static func source_identity(preset: Dictionary) -> Dictionary:
+	return {"invalid": preset.get("status") == "invalid", "sources": sources(preset)}
 
 static func _validate_fields(fields: Dictionary, allow_mac_tailnet: bool) -> Dictionary:
 	var alias: String = fields.GENESIS_AI_PROFILE
@@ -93,6 +125,7 @@ static func sources(preset: Dictionary) -> Array[Dictionary]:
 	if preset.get("status") != "loaded": return empty
 	var top := preset.duplicate()
 	top.erase("sources")
+	top.erase("settings")
 	var candidates: Variant = preset.get("sources", [top])
 	if not candidates is Array or candidates.is_empty() or candidates.size() > MAX_SOURCES: return empty
 	var rows: Array[Dictionary] = []
@@ -156,6 +189,8 @@ static func hint(app: Control, preset: Dictionary) -> String:
 	match preset.get("status", "missing"):
 		"loaded":
 			var rows := sources(preset)
+			if rows.is_empty():
+				return app._tr("專案根 .env 提供對話與學習預設，沒有模型來源草稿。", "Project .env provides dialogue and learning defaults, with no model source drafts.")
 			if rows.size() > 1:
 				return app._tr("專案根 .env 提供 %d 組來源草稿；請逐一確認並儲存。已記住且相符的不限次數設定會還原；新來源仍須確認，不會自動推論。", "Project .env provides %d source drafts; review and save each one. Matching remembered unlimited preferences restore; new sources require confirmation. No automatic inference.") % rows.size()
 			return app._tr("初始草稿來自專案根 .env；請確認並儲存。已記住且相符的不限次數設定會還原；新來源仍須確認，不會自動推論。", "Initial draft from project .env; review and save. Matching remembered unlimited preferences restore; new sources require confirmation. No automatic inference.")

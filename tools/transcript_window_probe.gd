@@ -81,6 +81,8 @@ func select_record(id: String) -> bool:
 
 func _run() -> void:
 	app = load("res://main.tscn").instantiate()
+	# This fixture exercises the raw monitor rather than the default dialogue tab.
+	app.local_ai_preset = preload("res://local_ai_preset.gd").parse("GENESIS_AI_DIALOGUE_MODE=false\n")
 	root.add_child(app)
 	await settle()
 	app.tutorial_panel.hide()
