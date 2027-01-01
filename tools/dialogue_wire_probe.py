@@ -51,6 +51,8 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
                     if model == "dialogue-west" and seen[model] == 1:
                         assert any(t["speaker_id"] == 2 and t["intent"] == "accept" for t in ctx["previous_turns"]), ctx
                     assert "public spoken sentence" in data["messages"][0]["content"]
+                    assert "reply to the latest peer intent" in data["messages"][0]["content"], "missing contextual reply instruction"
+                    assert "avoid repeated greetings" in data["messages"][0]["content"], "missing conversational variety instruction"
                 with lock:
                     seen[model] += 1
                     reply = replies[model]
@@ -85,6 +87,7 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
             if shot: args.append(str(shot))
             result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
             print(result.stdout, end="")
+            assert not errors, (seen, errors)
             result.check_returncode()
             assert "GENESIS_DIALOGUE_WIRE_OK" in result.stdout and "SCRIPT ERROR:" not in result.stdout
             assert not errors and seen == Counter({key: (2 if key == "dialogue-west" else 1) for key in replies}), (seen, errors)

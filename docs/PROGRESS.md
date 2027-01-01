@@ -564,3 +564,8 @@ cat >> docs/TESTING.md <<'EOF'
 - Native RED→GREEN：實際在途普通／長策略／綁定會議、混合優先級、1/5/15/30 秒的牆鐘邊界、101 Tick 過期、精確對象全部失效、死亡／撤銷／完成、人工能力測試與 lease 排除；1,000 居民／4 個普通工作，Debug 100 次分類平均 4.96 ms（非跨硬體效能門檻）。Rust workspace 373/0/7 原有 ignored、fmt、Clippy -D warnings、build；Python 5/5。
 - Godot RED（舊版缺 native／clock）→GREEN：`GENESIS_PACING_CLOCK_OK`；`GENESIS_PACING_UI_OK` 寫入與重新啟動讀取；同種子 8 Tick 原生快照七個倍率一致；手動模式、2 秒緩衝、同選項不跳速、真實 Timer、暫停／編輯／教學、12／22／32px × 720／1120／1920 寬度繁中/英文、居民與水陸動物、天氣節奏。`GENESIS_PACING_WIRE_OK` 真實 native 建國、隔離 loopback 一次 POST：重要 0.25×、手動 0.5×、切回 Auto、自動回升 1×、世界實際走 Tick 與暫停；無額外請求。原居民 activity fixture 3 次 POST 並驗證普通分類、完成與錯誤不降速。
 - 完整標準 Godot smoke 單次 exit 0／128 成功標記，0 SCRIPT ERROR；MCP E2E 344，實際降速→Auto 仍須確認且拒絕保持 0.25×。獨立原生／UI review GO，採納目標 Tick/s 文案修正（後段 UI fresh 程序已驗證）；無真實模型。Native dylib SHA-256 02bfd9f9ad7eb1ad11e78207b9ed29696300a53790a3a2710379f73b079111a5，未觸發必要 Windows/Linux CI，未打包或發布。
+
+
+### P07-T48-R03 — 多輪居民日常對話、分類（2027-01-01）
+- 依使用者核准：原生有界日常對話（缺糧、休息、閒聊、工作）跨 Tick 互相回應，3–8 句為目標、自然中止；持續驗證兩位居民當前狀態，原生不能淘汰模型組，等結算資料保護。真實模型既有公開語意上下文及單次 action JSON 保留，口語 prompt 改善；不增加模型請求、不改遊戲規則/存檔格式/正式會議。分類依 resident/meeting typed group 與既有搜尋來源交集。
+- 實作完成、局部實機及 Rust 驗證完成：382/0/7、271/271、22 native turns、合成 6 HTTP/3 turns、344 MCP、Python 5/5，獨立複審 GO。完整標準 Godot smoke 因動畫 cadence 或程序逾時仍未完成，180s 診斷已通過相機等前 26 標記；詳 TESTING。當前功能可本機試用，全部必要驗收及 Windows/Linux CI 未完成；不推送/打包，不將修訂重複計入任務進度。

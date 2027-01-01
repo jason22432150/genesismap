@@ -9,6 +9,8 @@ var _group_id:=""
 var _turn_id:=""
 var _world_id:=0
 var _enabled:=false
+var _category:=0
+var _category_buttons:Array[Button]=[]
 var _bars: HFlowContainer
 var _search: LineEdit
 var _source: OptionButton
@@ -46,6 +48,19 @@ func setup(owner: Control) -> void:
 	size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	size_flags_vertical=Control.SIZE_EXPAND_FILL
 	add_theme_constant_override("separation",8)
+	# Independent group classification, not speech source or guessed topic.
+	var category_bar:=HBoxContainer.new()
+	category_bar.add_theme_constant_override("separation",6)
+	add_child(category_bar)
+	for i in range(3):
+		var id:String=["DialogueCategoryAll","DialogueCategoryResident","DialogueCategoryMeeting"][i]
+		var category:Button=app._button("",_select_category.bind(i),id)
+		category.toggle_mode=true
+		category.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+		category.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		category.custom_minimum_size=Vector2(90,40)
+		category_bar.add_child(category)
+		_category_buttons.append(category)
 	_bars=HFlowContainer.new()
 	_bars.add_theme_constant_override("h_separation",8)
 	_bars.add_theme_constant_override("v_separation",6)
@@ -304,7 +319,32 @@ func _show_facts(value: Variant) -> void:
 	_fact_card.visible=not lines.is_empty()
 	_facts.text=_tr("真實遊戲數據，非推理","Game data, not reasoning")+"\n"+"\n".join(lines) if not lines.is_empty() else ""
 
+func _sync_category() -> void:
+	for i in _category_buttons.size():
+		var active:=i==_category
+		_category_buttons[i].set_pressed_no_signal(active)
+		Shell.dock_tab_style(_category_buttons[i],active)
+
+func _select_category(index:int) -> void:
+	if index<0 or index>=_category_buttons.size():return
+	_category=index
+	_sync_category()
+	_rebuild()
+
+func _matches_category(group:Dictionary)->bool:
+	var kind:=str(group.get("kind",""))
+	match _category:
+		1:return kind=="resident"
+		2:return kind=="meeting"
+		_:return true
+
 func localize() -> void:
+	var category_captions=[_tr("全部","All"),_tr("居民","Residents"),_tr("外交會議","Diplomatic meetings")]
+	var category_help=[_tr("全部對話，包括一般部落談話。","All conversations, including ordinary tribe talk."),_tr("只顯示居民對話。","Resident conversations only."),_tr("只顯示正式外交會議。","Formal diplomatic meetings only.")]
+	for i in _category_buttons.size():
+		_category_buttons[i].text=category_captions[i]
+		_category_buttons[i].tooltip_text=category_help[i]
+	_sync_category()
 	var keep:=maxi(0,_source.selected)
 	_source.clear()
 	for caption in [_tr("全部來源","All sources"),_tr("模型","Model"),_tr("原生","Native")]:_source.add_item(caption)
@@ -352,6 +392,8 @@ func set_data(data: Dictionary,world_id: int) -> void:
 	_rebuild()
 
 func clear_data() -> void:
+	_category=0
+	_sync_category()
 	_search.clear()
 	_source.select(0)
 	_pause.set_pressed_no_signal(false)
@@ -423,7 +465,7 @@ func _rebuild(force := false) -> void:
 	var query:=_search.text.strip_edges().to_lower()
 	var selected:=-1
 	for value in _groups:
-		if not value is Dictionary:continue
+		if not value is Dictionary or not _matches_category(value):continue
 		var id:=str(value.get("id",""))
 		var turns:=_filtered_turns(value)
 		var meeting:=str(value.get("kind",""))=="meeting"
@@ -431,9 +473,7 @@ func _rebuild(force := false) -> void:
 		var pos:=_visible_groups.size()
 		_visible_groups.append(value)
 		var caption:=_localized(value,"title")
-		var residents_only:=not meeting
-		for turn: Dictionary in turns:
-			if turn.get("speaker_kind")=="tribe":residents_only=false
+		var residents_only:=str(value.get("kind",""))=="resident"
 		_list.add_item(caption+("  ·  "+_meeting_caption(value) if meeting else "")+"  ·  "+str(turns.size()),Shell.icon_texture("residents" if residents_only else "tribes",id==_group_id))
 		var participants:PackedStringArray=[]
 		for participant in value.get("participants",[]):
@@ -625,7 +665,7 @@ func _show_evidence(group: Dictionary) -> void:
 
 func layout_is_usable() -> bool:
 	if not visible:return false
-	for part in [_search,_source,_pause,_panes]:
+	for part in [_search,_source,_pause,_panes]+_category_buttons:
 		if not part.is_visible_in_tree() or part.size.x<64 or part.size.y<22:return false
 	for card in _cards:
 		if card.visible and (card.size.x<90 or card.size.y<80):return false

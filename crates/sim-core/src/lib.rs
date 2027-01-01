@@ -1274,6 +1274,27 @@ impl Simulation {
         }));
     }
 
+    /// Bounded live read of two exact residents in one ECS pass. Only the
+    /// requested records are cloned, without sorting or copying the world.
+    pub fn resident_pair(&self, first: u64, second: u64) -> Option<(Resident, Resident)> {
+        if first == second {
+            return None;
+        }
+        let mut a = None;
+        let mut b = None;
+        for (_, resident) in self.world.query::<&Resident>().iter() {
+            if resident.id == first {
+                a = Some(resident.clone());
+            } else if resident.id == second {
+                b = Some(resident.clone());
+            }
+            if a.is_some() && b.is_some() {
+                break;
+            }
+        }
+        a.zip(b)
+    }
+
     pub fn residents(&self) -> Vec<Resident> {
         let mut entities: Vec<_> = self
             .world

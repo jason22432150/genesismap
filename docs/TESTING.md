@@ -147,3 +147,9 @@ python3 tools/run_client.py --fetch-engine --smoke
 ### P07-T52-R01 — 行動可用性與思考強度
 - 全 workspace 367/0/7 既有 ignored、fmt／嚴格 Clippy；Python 5/5；MCP E2E 344（新增設定為 human-only）。原生遮罩、只 Wait 零 POST、精確目標、不可用提案拒絕、票據期限與強度、輸出用量超限、固定 lease、學習 v5/live replay、正確認知能力及隱私均有回歸；雙語 3 種寬度 × 3 字級設定頁、獨立兩程序原生強度持久與恰一合成 POST 通過。
 - Godot 4.4.1 標準 smoke 第二次至居民 activity 之前 119 OK 標記，當次 exit 1（舊 fixture 的 Rest 時機不符合實際派發遮罩）；修正 fixture 的合法資源與派發/執行時機，不改產品或降低原驗收。獨立 review GO；實際 resident activity 3 次合成 POST、GENESIS_RESIDENT_AI_ACTIVITY_RUNTIME_OK；尾端 GENESIS_PLAYABLE_NATIVE_OK、GENESIS_TUTORIAL_ISOLATION_OK、GENESIS_WELCOME_FIT_OK、GENESIS_OVERVIEW_RESET_OK 均成功、無 SCRIPT ERROR。完整測試範圍分段通過，無單次完整 exit 0 宣稱。證據位於 target/t52-root-validation。Native SHA-256 303469e582f8b47df1278367892a066be644e0376da333d95a3f5bc318ae4290。未呼叫真實模型；Windows/Linux CI 尚未觸發。
+
+
+### P07-T48-R03 多輪日常對話與分類（2027-01-01，本機）
+- Rust workspace 最終 382 passed／0 failed／7 原有 ignored；`cargo fmt --all -- --check`、嚴格 workspace Clippy exit 0。新增 17 項對話相關測試：呈現真實近距離 3–8 句（2–4 Tick 間隔）、工作狀態、危急／短暫離開中止、清空、同種子與 100／500／1000 人規模固定 720 Tick 世界快照不變、模型隊列容量保護。精確雙居民查詢直接掃描 ECS，不複製全部居民；1,000 人 debug 500 次查詢約 49ms，非整體 FPS 量測。獨立原生與 UI/提示詞複審 GO。
+- Godot 4.4.1 真實隔離 `dialogue_runtime_probe.gd` 22 筆原生發言／正常離線 Tick；另從真實橋接器取得居民 1/2 在 Tick 12、14、17、21、23、26、30、32 的八句實際對話；`dialogue_ui_probe.gd` 271/271、`dialogue_wire_probe.py` 六個合成 loopback 請求（3 模型回合、既有白名單/回執維持），MCP 344 controls、Python 5/5。無真實模型推論、無使用者存檔與設定變更。
+- 完整標準 `run_client.py --smoke` 第一次既有動畫尺度檢查只有 1 中間幀（anchor error 0.002 px），第二次在 90s 程序期限未結束；診斷保留所有斷言、僅程序期限 180s 仍逾時，但截至 `GENESIS_ARTICULATED_RESIDENTS_UI_OK` 已看到前面 26 個成功標記（包含原相機動態）。Mac 同時有使用者圖形程序在執行，負載可能是因素，根因未完全確認；沒有修改或放寬相機驗收。完整標準 smoke 必須另重跑，**尚未通過**，不可把局部通過或先前 SHA 證據算成全部完成。Windows/Linux CI 尚未觸發。

@@ -82,6 +82,470 @@ mod tests {
     }
 
     #[test]
+    fn resident_conversation_unfolds_across_ticks_and_uses_current_facts() {
+        let mut snapshot = fixture(100).snapshot();
+        for resident in &mut snapshot.entities {
+            resident.hunger = 10;
+            resident.energy = 85;
+            resident.activity = genesis_core::Activity::Idle;
+        }
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        snapshot.tick = DIALOGUE_INTERVAL;
+        let sim = Simulation::restore(snapshot.clone()).unwrap();
+        ledger.observe_native(&sim, &[]);
+        let pair = ledger
+            .groups
+            .iter()
+            .find(|g| matches!(g.pair.first, AgentId::Resident(_)))
+            .unwrap()
+            .pair;
+        // The opening is not an entire conversation emitted in one tick.
+        assert_eq!(
+            ledger
+                .groups
+                .iter()
+                .find(|g| g.pair == pair)
+                .unwrap()
+                .turns
+                .len(),
+            1
+        );
+        for tick in DIALOGUE_INTERVAL + 1..DIALOGUE_INTERVAL + 48 {
+            snapshot.tick = tick;
+            for resident in &mut snapshot.entities {
+                resident.energy = 80 + (tick % 5) as u16;
+            }
+            let sim = Simulation::restore(snapshot.clone()).unwrap();
+            ledger.observe_native(&sim, &[]);
+            let group = ledger.groups.iter().find(|g| g.pair == pair).unwrap();
+            if let Some(turn) = group.turns.back().filter(|t| t.tick == tick) {
+                let actual = sim
+                    .residents()
+                    .into_iter()
+                    .find(|r| r.id == turn.speaker.subject())
+                    .unwrap();
+                assert_eq!(
+                    turn.facts.as_ref().unwrap()["actor"]["energy"],
+                    actual.energy
+                );
+            }
+            assert_eq!(sim.snapshot(), snapshot);
+        }
+        let turns = &ledger.groups.iter().find(|g| g.pair == pair).unwrap().turns;
+        assert!((3..=8).contains(&turns.len()), "turn count {}", turns.len());
+        for (left, right) in turns.iter().zip(turns.iter().skip(1)) {
+            assert_ne!(left.speaker, right.speaker);
+            assert!((2..=4).contains(&(right.tick - left.tick)));
+        }
+        assert_eq!(
+            turns
+                .iter()
+                .map(|t| &t.text_zh)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            turns.len()
+        );
+        assert_eq!(
+            turns
+                .iter()
+                .map(|t| &t.text_en)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            turns.len()
+        );
+    }
+
+    #[test]
+    fn resident_conversation_stops_on_departure_and_urgent_change() {
+        for urgent in [false, true] {
+            let mut snapshot = fixture(100).snapshot();
+            for resident in &mut snapshot.entities {
+                resident.hunger = 10;
+                resident.energy = 85;
+            }
+            snapshot.tick = DIALOGUE_INTERVAL;
+            let mut ledger = DialogueLedger::default();
+            ledger.set_enabled(true);
+            ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+            let pair = ledger
+                .groups
+                .iter()
+                .find(|g| matches!(g.pair.first, AgentId::Resident(_)))
+                .unwrap()
+                .pair;
+            let peer = snapshot
+                .entities
+                .iter_mut()
+                .find(|r| r.id == pair.second.subject())
+                .unwrap();
+            if urgent {
+                peer.food = 0;
+                peer.hunger = 90;
+            } else {
+                peer.x = 120;
+                peer.y = 60;
+                peer.nav = Default::default();
+            }
+            for tick in DIALOGUE_INTERVAL + 1..DIALOGUE_INTERVAL + 12 {
+                snapshot.tick = tick;
+                ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+            }
+            assert_eq!(
+                ledger
+                    .groups
+                    .iter()
+                    .find(|g| g.pair == pair)
+                    .unwrap()
+                    .turns
+                    .len(),
+                1
+            );
+            ledger.clear_world();
+            assert!(ledger.groups.is_empty());
+            for tick in DIALOGUE_INTERVAL + 1..DIALOGUE_INTERVAL + 12 {
+                snapshot.tick = tick;
+                ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+            }
+            assert!(
+                ledger.groups.is_empty(),
+                "old conversation resumed after reset"
+            );
+        }
+    }
+
+    #[test]
+    fn transient_interruption_before_due_tick_never_resumes_old_conversation() {
+        for urgent in [false, true] {
+            let mut snapshot = fixture(100).snapshot();
+            for resident in &mut snapshot.entities {
+                resident.hunger = 10;
+                resident.energy = 85;
+                resident.activity = genesis_core::Activity::Idle;
+            }
+            snapshot.tick = DIALOGUE_INTERVAL;
+            let mut ledger = DialogueLedger::default();
+            ledger.set_enabled(true);
+            ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+            let active = ledger.resident_conversation.unwrap();
+            let mut changed = snapshot.clone();
+            changed.tick += 1;
+            assert!(changed.tick < active.due);
+            let peer = changed
+                .entities
+                .iter_mut()
+                .find(|r| r.id == active.pair.second.subject())
+                .unwrap();
+            if urgent {
+                peer.food = 0;
+                peer.hunger = 95;
+            } else {
+                peer.x = 120;
+                peer.y = 60;
+                peer.nav = Default::default();
+            }
+            ledger.observe_native(&Simulation::restore(changed).unwrap(), &[]);
+            assert!(
+                ledger.resident_conversation.is_none(),
+                "unsafe non-due Tick must cancel immediately"
+            );
+            for tick in DIALOGUE_INTERVAL + 2..DIALOGUE_INTERVAL + 12 {
+                snapshot.tick = tick;
+                ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+            }
+            assert_eq!(
+                ledger
+                    .groups
+                    .iter()
+                    .find(|g| g.pair == active.pair)
+                    .unwrap()
+                    .turns
+                    .len(),
+                1,
+                "old turn resumed after peer recovered"
+            );
+        }
+    }
+
+    #[test]
+    fn native_group_pressure_never_evicts_an_exact_queued_model_receipt() {
+        let sim = fixture(100);
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        let actor = AgentId::Resident(sim.residents()[0].id);
+        let context = ledger.context(&sim, actor, 4).unwrap();
+        let pair = Pair::parse(&context.key).unwrap();
+        ledger.record_model(
+            &sim,
+            &context.key,
+            Ticket {
+                serial: 77,
+                revision: 1,
+                agent: actor,
+            },
+            "discuss",
+            "Queued actual reply.",
+            "wait",
+            "queued",
+            None,
+            Some(&context.input),
+        );
+        assert_eq!(ledger.groups[0].turns[0].serial, Some(77));
+        // More than the full group cap of independent ambient observations.
+        for n in 0..MAX_GROUPS + 8 {
+            let first = AgentId::Resident(1001 + n as u64 * 2);
+            let next = Pair::new(first, AgentId::Resident(first.subject() + 1)).unwrap();
+            ledger.native_turn(
+                next,
+                first,
+                sim.tick(),
+                "greet",
+                ("你好".into(), "Hello".into()),
+                None,
+            );
+        }
+        assert_eq!(ledger.groups.len(), MAX_GROUPS);
+        let preserved = ledger
+            .groups
+            .iter()
+            .find(|g| g.pair == pair)
+            .expect("queued model group was evicted");
+        assert!(preserved
+            .turns
+            .iter()
+            .any(|turn| turn.serial == Some(77) && turn.status == "queued"));
+        ledger.cancel_profile_work(&[77]);
+        let preserved = ledger.groups.iter().find(|g| g.pair == pair).unwrap();
+        assert!(preserved
+            .turns
+            .iter()
+            .any(|turn| turn.serial == Some(77) && turn.status == "cancelled"));
+    }
+
+    #[test]
+    fn full_queued_ledger_rejects_new_admission_until_receipt_is_terminal() {
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        for n in 0..MAX_GROUPS {
+            let first = AgentId::Resident(1 + n as u64 * 2);
+            let pair = Pair::new(first, AgentId::Resident(first.subject() + 1)).unwrap();
+            assert!(ledger.group(pair, true).unwrap().push(Turn {
+                speaker: first,
+                tick: 1,
+                intent: "discuss".into(),
+                text_zh: "實際測試".into(),
+                text_en: "Actual fixture".into(),
+                proposal: String::new(),
+                status: "queued".into(),
+                error: None,
+                id: format!("model:{n}"),
+                serial: Some(n as u64 + 1),
+                facts: None,
+            }));
+        }
+        let first = AgentId::Resident(1001);
+        let pair = Pair::new(first, AgentId::Resident(1002)).unwrap();
+        assert!(ledger.group(pair, false).is_none());
+        assert!(ledger.group(pair, true).is_none());
+        ledger.cancel_profile_work(&[1]);
+        assert!(
+            ledger.group(pair, false).is_none(),
+            "native should not evict actual completed model group"
+        );
+        assert!(
+            ledger.group(pair, true).is_some(),
+            "actual model may replace oldest completed group"
+        );
+        assert_eq!(ledger.groups.len(), MAX_GROUPS);
+        for serial in 2..=MAX_GROUPS as u64 {
+            assert!(ledger
+                .groups
+                .iter()
+                .flat_map(|g| &g.turns)
+                .any(|turn| turn.serial == Some(serial) && turn.status == "queued"));
+        }
+    }
+
+    #[test]
+    fn exact_resident_read_scales_without_sorting_or_mutation() {
+        for population in [100, 500, 1000] {
+            let sim = fixture(population);
+            let snapshot = sim.snapshot();
+            let first = snapshot.entities[0].id;
+            let last = snapshot.entities.last().unwrap().id;
+            let start = std::time::Instant::now();
+            for _ in 0..500 {
+                let pair = std::hint::black_box(sim.resident_pair(last, first)).unwrap();
+                assert_eq!((pair.0.id, pair.1.id), (last, first));
+            }
+            println!(
+                "GENESIS_DIALOGUE_PAIR_METRIC residents={population} reads=500 ms={:.3}",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            assert!(sim.resident_pair(first, first).is_none());
+            assert!(sim.resident_pair(first, u64::MAX).is_none());
+            assert_eq!(sim.snapshot(), snapshot);
+        }
+    }
+
+    #[test]
+    fn resident_native_lengths_and_wording_vary_without_invented_aid() {
+        let mut snapshot = fixture(100).snapshot();
+        for resident in &mut snapshot.entities {
+            resident.hunger = 10;
+            resident.energy = 85;
+            resident.activity = genesis_core::Activity::Idle;
+            resident.food = 4;
+        }
+        let mut counts = BTreeSet::new();
+        let mut opening_words = BTreeSet::new();
+        for initial in (12..=144).step_by(12) {
+            // Same fixture, different actual sampled resident and phase seed.
+            snapshot.tick = initial;
+            let mut ledger = DialogueLedger::default();
+            ledger.set_enabled(true);
+            ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+            let pair = ledger
+                .groups
+                .iter()
+                .find(|g| matches!(g.pair.first, AgentId::Resident(_)))
+                .unwrap()
+                .pair;
+            for tick in initial + 1..initial + 36 {
+                snapshot.tick = tick;
+                ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+            }
+            let turns = &ledger.groups.iter().find(|g| g.pair == pair).unwrap().turns;
+            assert!((3..=8).contains(&turns.len()));
+            counts.insert(turns.len());
+            opening_words.insert(turns[0].text_zh.clone());
+        }
+        assert!(counts.len() > 1, "same length for every session");
+        assert!(opening_words.len() > 1, "same greeting for every session");
+
+        snapshot.tick = DIALOGUE_INTERVAL;
+        let actor = snapshot.entities[1].id;
+        snapshot.entities[1].food = 0;
+        snapshot.entities[1].hunger = 80;
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        for tick in DIALOGUE_INTERVAL..DIALOGUE_INTERVAL + 36 {
+            snapshot.tick = tick;
+            let sim = Simulation::restore(snapshot.clone()).unwrap();
+            ledger.observe_native(&sim, &[]);
+            assert_eq!(sim.snapshot(), snapshot);
+        }
+        let group = ledger
+            .groups
+            .iter()
+            .find(|g| g.pair.peer(AgentId::Resident(actor)).is_some())
+            .unwrap();
+        assert_eq!(group.turns[0].intent, "ask_aid");
+        assert_eq!(
+            group.turns[0].facts.as_ref().unwrap()["actor"]["carried_food"],
+            0
+        );
+        assert!(group.turns[1].text_zh.contains("吃的") || group.turns[1].text_zh.contains("食物"));
+        assert!(
+            group.turns[1].facts.as_ref().unwrap()["actor"]["carried_food"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!((3..=8).contains(&group.turns.len()));
+        assert!(group.turns.iter().all(|turn| turn.serial.is_none()
+            && turn.proposal.is_empty()
+            && turn.status == "native_observation"));
+    }
+
+    #[test]
+    fn work_topic_requires_actual_work_activity_and_records_current_fact() {
+        let mut snapshot = fixture(100).snapshot();
+        snapshot.tick = DIALOGUE_INTERVAL;
+        for resident in &mut snapshot.entities {
+            resident.hunger = 10;
+            resident.energy = 85;
+            resident.activity = genesis_core::Activity::Idle;
+        }
+        let actor = snapshot.entities[1].id;
+        snapshot.entities[1].activity = genesis_core::Activity::Working;
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        let sim = Simulation::restore(snapshot.clone()).unwrap();
+        ledger.observe_native(&sim, &[]);
+        let group = ledger
+            .groups
+            .iter()
+            .find(|g| matches!(g.pair.first, AgentId::Resident(_)))
+            .unwrap();
+        let turn = &group.turns[0];
+        assert_eq!(turn.speaker.subject(), actor);
+        assert_eq!(turn.intent, "share_news");
+        assert_eq!(turn.facts.as_ref().unwrap()["actor"]["activity"], "working");
+        assert!(turn.text_zh.contains("忙") || turn.text_zh.contains("活"));
+        assert_eq!(sim.snapshot(), snapshot);
+        snapshot.entities[1].activity = genesis_core::Activity::Idle;
+        let mut other = DialogueLedger::default();
+        other.set_enabled(true);
+        other.observe_native(&Simulation::restore(snapshot).unwrap(), &[]);
+        let turn = &other
+            .groups
+            .iter()
+            .find(|g| matches!(g.pair.first, AgentId::Resident(_)))
+            .unwrap()
+            .turns[0];
+        assert_eq!(turn.intent, "greet");
+        assert_eq!(turn.facts.as_ref().unwrap()["actor"]["activity"], "idle");
+    }
+
+    #[test]
+    fn actual_model_turn_interrupts_native_without_fabricating_a_reply() {
+        let mut snapshot = fixture(100).snapshot();
+        for resident in &mut snapshot.entities {
+            resident.hunger = 10;
+            resident.energy = 85;
+            resident.activity = genesis_core::Activity::Idle;
+        }
+        snapshot.tick = DIALOGUE_INTERVAL;
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+        let pair = ledger
+            .groups
+            .iter()
+            .find(|g| matches!(g.pair.first, AgentId::Resident(_)))
+            .unwrap()
+            .pair;
+        snapshot.tick += 1;
+        let sim = Simulation::restore(snapshot.clone()).unwrap();
+        ledger.record_model(
+            &sim,
+            &pair.key(),
+            Ticket {
+                serial: 23,
+                revision: 1,
+                agent: pair.second,
+            },
+            "discuss",
+            "A real fixture reply.",
+            "wait",
+            "accepted",
+            None,
+            None,
+        );
+        for tick in DIALOGUE_INTERVAL + 2..DIALOGUE_INTERVAL + 12 {
+            snapshot.tick = tick;
+            ledger.observe_native(&Simulation::restore(snapshot.clone()).unwrap(), &[]);
+        }
+        let turns = &ledger.groups.iter().find(|g| g.pair == pair).unwrap().turns;
+        assert_eq!(turns.len(), 2);
+        assert!(turns[0].serial.is_none());
+        assert_eq!(turns[1].serial, Some(23));
+        assert_eq!(turns[1].text_en, "A real fixture reply.");
+        assert!(ledger.resident_conversation.is_none());
+    }
+
+    #[test]
     fn well_fed_neighbours_greet_and_context_changes_do_not_replay_recent_sentences() {
         let mut snapshot = fixture(100).snapshot();
         let mut ledger = DialogueLedger::default();
@@ -662,6 +1126,72 @@ enum NativeState {
         relation: RelationStatus,
     },
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResidentTopic {
+    Hunger,
+    Rest,
+    Greeting,
+    Work,
+}
+#[derive(Clone, Copy)]
+struct ResidentConversation {
+    pair: Pair,
+    opening: AgentId,
+    topic: ResidentTopic,
+    state: NativeState,
+    variant_seed: u64,
+    turns: u8,
+    limit: u8,
+    last_tick: u64,
+    due: u64,
+}
+impl ResidentConversation {
+    fn speaker(self) -> AgentId {
+        if self.turns.is_multiple_of(2) {
+            self.opening
+        } else {
+            self.pair.peer(self.opening).expect("conversation peer")
+        }
+    }
+    fn advance(&mut self, tick: u64) {
+        self.turns += 1;
+        self.last_tick = tick;
+        self.due =
+            tick.saturating_add(2 + (self.variant_seed.wrapping_add(u64::from(self.turns)) % 3));
+    }
+}
+fn resident_state(pair: Pair, a: &Resident, b: &Resident) -> NativeState {
+    let mut needs = [ResidentNeed::from(a), ResidentNeed::from(b)];
+    if !needs.iter().any(|need| need.hungry) {
+        for need in &mut needs {
+            need.carries_food = false;
+        }
+    }
+    NativeState::Resident(if pair.first.subject() == a.id {
+        needs
+    } else {
+        [needs[1], needs[0]]
+    })
+}
+fn working(resident: &Resident) -> bool {
+    matches!(
+        resident.activity,
+        genesis_core::Activity::Working | genesis_core::Activity::Gathering
+    )
+}
+fn can_converse(a: &Resident, b: &Resident) -> bool {
+    let safe = |r: &Resident| {
+        r.health > 35
+            && r.energy > 0
+            && !(r.hunger >= 95 && r.food == 0)
+            && !matches!(
+                r.activity,
+                genesis_core::Activity::Fighting | genesis_core::Activity::Withdrawing
+            )
+    };
+    safe(a) && safe(b) && distance((a.x, a.y), (b.x, b.y)) <= RESIDENT_RANGE
+}
+
 #[derive(Clone, Copy)]
 enum NativeEventTopic {
     Trade,
@@ -672,6 +1202,7 @@ struct Group {
     turns: VecDeque<Turn>,
     events: VecDeque<Value>,
     last_native_state: Option<NativeState>,
+    last_resident_topic: Option<ResidentTopic>,
     // Coalesce repeated observations until the next bounded native sample;
     // the actual event list remains separate evidence.
     pending_native_event: Option<(u64, NativeEventTopic)>,
@@ -693,11 +1224,33 @@ impl Group {
         })?;
         (last.speaker == peer && tick.saturating_sub(last.tick) <= 360).then_some((index, last))
     }
-    fn push(&mut self, turn: Turn) {
-        self.turns.push_back(turn);
-        if self.turns.len() > MAX_TURNS {
-            self.turns.pop_front();
+    fn native_only(&self) -> bool {
+        self.turns.iter().all(|turn| turn.serial.is_none())
+    }
+    fn has_queued_model(&self) -> bool {
+        self.turns
+            .iter()
+            .any(|turn| turn.serial.is_some() && turn.status == "queued")
+    }
+    fn push(&mut self, turn: Turn) -> bool {
+        if self.turns.len() == MAX_TURNS {
+            let evict = self
+                .turns
+                .iter()
+                .position(|t| t.serial.is_none())
+                .or_else(|| {
+                    turn.serial
+                        .is_some()
+                        .then(|| self.turns.iter().position(|t| t.status != "queued"))
+                        .flatten()
+                });
+            let Some(index) = evict else {
+                return false;
+            };
+            self.turns.remove(index);
         }
+        self.turns.push_back(turn);
+        true
     }
     fn view(&self) -> Value {
         let label = if kind(self.pair.first) == "tribe" {
@@ -721,6 +1274,7 @@ pub(crate) struct DialogueLedger {
     groups: VecDeque<Group>,
     seen: VecDeque<u64>,
     last_native_tick: Option<u64>,
+    resident_conversation: Option<ResidentConversation>,
 }
 impl DialogueLedger {
     pub(crate) fn enabled(&self) -> bool {
@@ -736,6 +1290,7 @@ impl DialogueLedger {
         self.groups.clear();
         self.seen.clear();
         self.last_native_tick = None;
+        self.resident_conversation = None;
         self.touch();
     }
     pub(crate) fn reset_assignments(&mut self) {
@@ -779,21 +1334,34 @@ impl DialogueLedger {
     pub(crate) fn view(&self) -> String {
         json!({"enabled":self.enabled,"revision":self.revision.to_string(),"groups":self.groups.iter().map(Group::view).collect::<Vec<_>>()}).to_string()
     }
-    fn group(&mut self, pair: Pair) -> &mut Group {
+    fn group(&mut self, pair: Pair, model: bool) -> Option<&mut Group> {
         if let Some(index) = self.groups.iter().position(|g| g.pair == pair) {
-            return &mut self.groups[index];
+            return self.groups.get_mut(index);
         }
         if self.groups.len() == MAX_GROUPS {
-            self.groups.pop_front();
+            // Ambient chatter and native event evidence may only replace
+            // native-only groups. Actual model records can additionally evict
+            // a completed model group, never a queued exact receipt.
+            let evict = self
+                .groups
+                .iter()
+                .position(Group::native_only)
+                .or_else(|| {
+                    model
+                        .then(|| self.groups.iter().position(|g| !g.has_queued_model()))
+                        .flatten()
+                })?;
+            self.groups.remove(evict);
         }
         self.groups.push_back(Group {
             pair,
             turns: VecDeque::new(),
             events: VecDeque::new(),
             last_native_state: None,
+            last_resident_topic: None,
             pending_native_event: None,
         });
-        self.groups.back_mut().expect("inserted group")
+        self.groups.back_mut()
     }
     pub(crate) fn context(
         &self,
@@ -955,11 +1523,13 @@ impl DialogueLedger {
             serial: Some(ticket.serial),
             facts: context.and_then(|c| sanitized_dispatch_facts(c, pair, ticket.agent)),
         };
+        if !self.group(pair, true).is_some_and(|group| group.push(turn)) {
+            return;
+        }
         self.seen.push_back(ticket.serial);
         if self.seen.len() > MAX_SEEN {
             self.seen.pop_front();
         }
-        self.group(pair).push(turn);
         self.touch();
     }
     pub(crate) fn reports(&mut self, reports: &[PublicReport]) {
@@ -1014,9 +1584,12 @@ impl DialogueLedger {
         intent: &str,
         (zh, en): (String, String),
         facts: Option<Value>,
-    ) {
+    ) -> bool {
         let id = format!("native:{}:{}:{}", pair.key(), tick, speaker.subject());
-        self.group(pair).push(Turn {
+        let Some(group) = self.group(pair, false) else {
+            return false;
+        };
+        if !group.push(Turn {
             speaker,
             tick,
             intent: intent.into(),
@@ -1028,8 +1601,11 @@ impl DialogueLedger {
             id,
             serial: None,
             facts,
-        });
+        }) {
+            return false;
+        }
         self.touch();
+        true
     }
     /// Both turns must be new for their respective speaker. Never append just
     /// one half of a synthetic conversation, and do not drop real model turns.
@@ -1046,7 +1622,19 @@ impl DialogueLedger {
         facts: (Value, Value),
     ) {
         let peer = pair.peer(speaker).expect("pair participant");
-        let group = self.group(pair);
+        let Some(group) = self.group(pair, false) else {
+            return;
+        };
+        // Two remaining ambient slots are necessary to preserve both halves.
+        if group
+            .turns
+            .iter()
+            .filter(|turn| turn.serial.is_some())
+            .count()
+            > MAX_TURNS - 2
+        {
+            return;
+        }
         let pending_event = group
             .pending_native_event
             .take()
@@ -1090,6 +1678,157 @@ impl DialogueLedger {
         );
     }
 
+    fn emit_resident_turn(
+        &mut self,
+        conversation: ResidentConversation,
+        actor: &Resident,
+        peer: &Resident,
+        tick: u64,
+    ) -> bool {
+        let Some(group) = self.group(conversation.pair, false) else {
+            return false;
+        };
+        if group.turns.len() == MAX_TURNS && group.turns.iter().all(|turn| turn.serial.is_some()) {
+            return false;
+        }
+        // The next line is selected from a phase-specific response family,
+        // with the current speaker and peer facts. Keep both localizations new.
+        let (intent, lines) = resident_line(
+            conversation.topic,
+            conversation.turns,
+            conversation.limit,
+            actor,
+            peer,
+        );
+        let speaker = conversation.speaker();
+        let start = (conversation
+            .variant_seed
+            .wrapping_add(u64::from(conversation.turns) * 7)
+            .wrapping_add(speaker.subject())
+            % 3) as usize;
+        let Some((zh, en)) = (0..3)
+            .map(|offset| lines[(start + offset) % 3])
+            .find(|(zh, en)| {
+                !group.turns.iter().any(|turn| {
+                    turn.speaker == speaker && (turn.text_zh == *zh || turn.text_en == *en)
+                })
+            })
+        else {
+            return false;
+        };
+        self.native_turn(
+            conversation.pair,
+            speaker,
+            tick,
+            intent,
+            (zh.to_owned(), en.to_owned()),
+            Some(json!({"actor":resident_facts(actor,peer),"peer":resident_facts(peer,actor)})),
+        )
+    }
+
+    fn start_resident_conversation(
+        &mut self,
+        sim: &Simulation,
+        a: &Resident,
+        b: &Resident,
+        tick: u64,
+    ) {
+        if !can_converse(a, b) {
+            return;
+        }
+        let pair = Pair::new(AgentId::Resident(a.id), AgentId::Resident(b.id))
+            .expect("distinct residents");
+        let state = resident_state(pair, a, b);
+        let (actor, peer, topic) = if ResidentNeed::from(a).hungry {
+            (a, b, ResidentTopic::Hunger)
+        } else if ResidentNeed::from(b).hungry {
+            (b, a, ResidentTopic::Hunger)
+        } else if ResidentNeed::from(a).tired {
+            (a, b, ResidentTopic::Rest)
+        } else if ResidentNeed::from(b).tired {
+            (b, a, ResidentTopic::Rest)
+        } else if working(a) {
+            (a, b, ResidentTopic::Work)
+        } else if working(b) {
+            (b, a, ResidentTopic::Work)
+        } else {
+            (a, b, ResidentTopic::Greeting)
+        };
+        if self
+            .groups
+            .iter()
+            .find(|g| g.pair == pair)
+            .is_some_and(|g| {
+                g.last_native_state == Some(state)
+                    && (topic != ResidentTopic::Work
+                        || g.last_resident_topic == Some(ResidentTopic::Work))
+            })
+        {
+            return;
+        }
+        let seed = sim
+            .seed()
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(actor.id.wrapping_mul(31))
+            .wrapping_add(peer.id.wrapping_mul(17))
+            .wrapping_add(tick);
+        let mut conversation = ResidentConversation {
+            pair,
+            opening: AgentId::Resident(actor.id),
+            topic,
+            state,
+            variant_seed: seed,
+            turns: 0,
+            limit: 3 + (seed % 6) as u8,
+            last_tick: tick,
+            due: tick,
+        };
+        if self.emit_resident_turn(conversation, actor, peer, tick) {
+            let group = self.group(pair, false).expect("emitted resident group");
+            group.last_native_state = Some(state);
+            group.last_resident_topic = Some(topic);
+            conversation.advance(tick);
+            self.resident_conversation = Some(conversation);
+        }
+    }
+    fn advance_resident_conversation(&mut self, sim: &Simulation, tick: u64) {
+        let Some(mut conversation) = self.resident_conversation.take() else {
+            return;
+        };
+        // Eviction, an actual model turn or a changed world invalidates the
+        // pending native reply. Never resume a dead or departed conversation.
+        if !self
+            .groups
+            .iter()
+            .find(|g| g.pair == conversation.pair)
+            .and_then(|g| g.turns.back())
+            .is_some_and(|t| t.serial.is_none() && t.tick == conversation.last_tick)
+        {
+            return;
+        }
+        let speaker = conversation.speaker();
+        let peer = conversation.pair.peer(speaker).expect("conversation peer");
+        let Some((a, b)) = sim.resident_pair(speaker.subject(), peer.subject()) else {
+            return;
+        };
+        if !can_converse(&a, &b) || resident_state(conversation.pair, &a, &b) != conversation.state
+        {
+            return;
+        }
+        // Validate every observed Tick before retaining a pending reply: a
+        // transient emergency or departure must never revive old dialogue.
+        if tick < conversation.due {
+            self.resident_conversation = Some(conversation);
+            return;
+        }
+        if self.emit_resident_turn(conversation, &a, &b, tick) {
+            conversation.advance(tick);
+            if conversation.turns < conversation.limit {
+                self.resident_conversation = Some(conversation);
+            }
+        }
+    }
+
     pub(crate) fn observe_native(&mut self, sim: &Simulation, events: &[Event]) {
         if !self.enabled {
             return;
@@ -1103,7 +1842,9 @@ impl DialogueLedger {
             };
             if let Some((a, b, topic, zh, en)) = info {
                 if let Some(pair) = Pair::new(AgentId::Tribe(a), AgentId::Tribe(b)) {
-                    let group = self.group(pair);
+                    let Some(group) = self.group(pair, false) else {
+                        continue;
+                    };
                     let evidence = json!({"tick":event.tick,"text_zh":zh,"text_en":en});
                     if group.events.contains(&evidence) {
                         continue;
@@ -1124,169 +1865,29 @@ impl DialogueLedger {
             self.touch();
         }
         let tick = sim.tick();
-        if !tick.is_multiple_of(DIALOGUE_INTERVAL) || self.last_native_tick == Some(tick) {
+        let sample_due =
+            tick.is_multiple_of(DIALOGUE_INTERVAL) && self.last_native_tick != Some(tick);
+        let previously_active = self.resident_conversation.is_some();
+        if previously_active {
+            self.advance_resident_conversation(sim, tick);
+        }
+        if !sample_due {
             return;
         }
-        self.last_native_tick = Some(tick);
-        // Sample at most one actor per category. A nearest-peer linear scan,
-        // never all pairs, even in a 1000-resident simulation.
+        // Only regular round-robin samples need the sorted resident list.
+        // Active conversations validate the exact pair in an O(N) ECS pass
+        // cloning only two records, even between scheduled replies.
         let residents = sim.residents();
+        self.last_native_tick = Some(tick);
         let sample = (tick / DIALOGUE_INTERVAL) as usize;
-        if let Some(a) = residents
-            .get(sample % residents.len().max(1))
-            .filter(|r| r.health > 0)
-        {
-            if let Some(b) = resident_peer(&residents, a) {
-                let (sa, sb) = (AgentId::Resident(a.id), AgentId::Resident(b.id));
-                let pair = Pair::new(sa, sb).expect("distinct residents");
-                let (intent, lines) = if a.hunger >= 70 && a.food == 0 {
-                    (
-                        "ask_aid",
-                        [
-                            (
-                                "肚子好餓，你知道哪裡有吃的嗎？",
-                                "I'm so hungry. Do you know where to find food?",
-                            ),
-                            (
-                                "我手邊沒吃的了，能問問你嗎？",
-                                "I've got nothing to eat. Can I ask you about food?",
-                            ),
-                            (
-                                "有點撐不住了，附近有什麼能吃的嗎？",
-                                "I'm really struggling with hunger. Anything to eat nearby?",
-                            ),
-                        ],
-                    )
-                } else if a.energy < 30 {
-                    (
-                        "rest",
-                        [
-                            (
-                                "我有點走不動了，想歇一會。",
-                                "I'm worn out. I need a moment to rest.",
-                            ),
-                            (
-                                "先喘口氣吧，我實在累了。",
-                                "I need to catch my breath. I'm exhausted.",
-                            ),
-                            (
-                                "我的腿好沉，得休息一下。",
-                                "My legs feel heavy. I need a rest.",
-                            ),
-                        ],
-                    )
-                } else {
-                    (
-                        "greet",
-                        [
-                            ("嘿，你還好嗎？", "Hey, how are you holding up?"),
-                            ("你好，今天過得還順利嗎？", "Hello. How's your day going?"),
-                            ("嗨，見到你了。最近還好嗎？", "Hi there. How are you doing?"),
-                        ],
-                    )
-                };
-                let reply = if intent == "ask_aid" && b.food == 0 {
-                    [
-                        (
-                            "我身上也沒吃的，真讓人著急。",
-                            "I've got nothing to eat either. It's worrying.",
-                        ),
-                        (
-                            "我也找不到手邊能吃的東西。",
-                            "I don't have anything to eat on me either.",
-                        ),
-                        (
-                            "唉，我手上也空著，得想想辦法。",
-                            "Ah, I'm empty-handed too. We need to think.",
-                        ),
-                    ]
-                } else if intent == "ask_aid" {
-                    [
-                        (
-                            "我身上有點吃的，不過也得顧著自己。",
-                            "I do have some food, though I have to look after myself too.",
-                        ),
-                        (
-                            "我手邊還有吃的，咱們先說說情況吧。",
-                            "I've got some food. Let's talk about the situation first.",
-                        ),
-                        (
-                            "我還有吃的，你是餓得很難受嗎？",
-                            "I have some food. Is the hunger getting bad?",
-                        ),
-                    ]
-                } else if b.energy < 30 {
-                    [
-                        ("我累壞了，真想歇一會。", "I'm worn out. I'd love a rest."),
-                        ("我沒多少力氣了。", "I'm running low on energy myself."),
-                        (
-                            "老實說，我現在想休息。",
-                            "Honestly, I could use a rest too.",
-                        ),
-                    ]
-                } else if b.hunger >= 70 && b.food == 0 {
-                    [
-                        (
-                            "還撐得住，就是肚子餓得慌。",
-                            "I'm holding up, but I'm terribly hungry.",
-                        ),
-                        (
-                            "我現在最擔心的是沒吃的。",
-                            "What worries me most right now is having no food.",
-                        ),
-                        (
-                            "我得想想怎麼填飽肚子。",
-                            "I need to think about getting something to eat too.",
-                        ),
-                    ]
-                } else if intent == "rest" {
-                    [
-                        ("嗯，你先喘口氣吧。", "Sure, catch your breath."),
-                        (
-                            "別勉強自己，歇會兒也好。",
-                            "Don't push yourself. A rest sounds good.",
-                        ),
-                        (
-                            "知道了，你看起來很需要休息。",
-                            "I understand. You need some rest.",
-                        ),
-                    ]
-                } else {
-                    [
-                        ("我還撐得住，你呢？", "I'm managing. How about you?"),
-                        (
-                            "還不錯，能跟你說說話真好。",
-                            "Not too bad. It's nice to talk to you.",
-                        ),
-                        (
-                            "目前還好，希望你也沒事。",
-                            "I'm doing all right for now. I hope you are too.",
-                        ),
-                    ]
-                };
-                let mut needs = [ResidentNeed::from(a), ResidentNeed::from(b)];
-                // Carried food changes are relevant to dialogue only while one
-                // participant is hungry; routine pickups should not reopen greetings.
-                if !needs.iter().any(|need| need.hungry) {
-                    for need in &mut needs {
-                        need.carries_food = false;
-                    }
+        if !previously_active && self.resident_conversation.is_none() {
+            if let Some(a) = residents
+                .get(sample % residents.len().max(1))
+                .filter(|r| r.health > 0)
+            {
+                if let Some(b) = resident_peer(&residents, a) {
+                    self.start_resident_conversation(sim, a, b, tick);
                 }
-                let state = NativeState::Resident(if pair.first == sa {
-                    needs
-                } else {
-                    [needs[1], needs[0]]
-                });
-                self.native_exchange(
-                    pair,
-                    sa,
-                    tick,
-                    state,
-                    intent,
-                    lines,
-                    reply,
-                    (resident_facts(a, b), resident_facts(b, a)),
-                );
             }
         }
         let tribes = living_tribes(sim, &residents);
@@ -1352,6 +1953,508 @@ impl DialogueLedger {
 }
 
 type Lines = [(&'static str, &'static str); 3];
+
+// Native lines are public dramatization of the current observation, not
+// a promise of a game action, an inventory transfer, or a model inference.
+fn resident_line(
+    topic: ResidentTopic,
+    turn: u8,
+    limit: u8,
+    actor: &Resident,
+    peer: &Resident,
+) -> (&'static str, Lines) {
+    let final_line = turn + 1 == limit;
+    match (topic, turn) {
+        (ResidentTopic::Hunger, 0) => (
+            "ask_aid",
+            [
+                (
+                    "肚子好餓，你知道哪裡能找吃的嗎？",
+                    "I'm so hungry. Do you know where to look for food?",
+                ),
+                (
+                    "我手邊沒吃的了，能跟你商量一下嗎？",
+                    "I've got nothing to eat. Can we talk about it?",
+                ),
+                (
+                    "我現在只想填飽肚子，你有什麼主意嗎？",
+                    "All I can think about is food. Any ideas?",
+                ),
+            ],
+        ),
+        (ResidentTopic::Hunger, 1) if actor.food > 0 => (
+            "share_news",
+            [
+                (
+                    "我身上還有點吃的，不過也得顧著自己。",
+                    "I do have some food, but I need to look after myself too.",
+                ),
+                (
+                    "我有些食物，還得想想夠不夠用。",
+                    "I've got some food. I need to think about how long it'll last.",
+                ),
+                (
+                    "手邊有吃的，但我也不能隨便答應你。",
+                    "I have food on me, but I can't make you a promise just yet.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Hunger, 1) => (
+            "share_news",
+            [
+                (
+                    "唉，我身上也沒有，真讓人著急。",
+                    "Ah, I don't have any either. That's worrying.",
+                ),
+                (
+                    "我手邊也空著，暫時幫不上忙。",
+                    "I'm empty-handed too. I can't help right now.",
+                ),
+                (
+                    "可惜我也沒帶吃的，我們得另想辦法。",
+                    "Sorry, I haven't got anything to eat either. We'll need another idea.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Hunger, 2) if peer.food > 0 => (
+            "discuss",
+            [
+                (
+                    "我懂，你也需要留些糧；我再想想別的辦法。",
+                    "I understand. You need your food too; I'll think of something else.",
+                ),
+                (
+                    "不用勉強，我還是得想辦法找吃的。",
+                    "Don't feel obliged. I still need to find food.",
+                ),
+                (
+                    "明白了。至少我知道不能只靠你。",
+                    "Fair enough. At least I know I can't rely on you alone.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Hunger, 2) => (
+            "discuss",
+            [
+                (
+                    "原來你也沒有，那我得找別的辦法。",
+                    "So you're out too. I'll need another way.",
+                ),
+                (
+                    "那就不能等別人分了，得想想哪裡能找。",
+                    "Then I can't wait for someone to share. I need somewhere to search.",
+                ),
+                (
+                    "聽你這麼說，我更想先把食物的事解決。",
+                    "Hearing that, I really want to sort the food situation out first.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Hunger, 3) => (
+            "discuss",
+            [
+                (
+                    "先看看附近吧，別把僅剩的力氣耗光。",
+                    "Look nearby first. Don't spend what energy you have left.",
+                ),
+                (
+                    "嗯，找得到吃的才有力氣做別的事。",
+                    "Right, finding food comes before everything else.",
+                ),
+                (
+                    "別急著走太遠，先想想眼前能做什麼。",
+                    "Don't rush too far. Think about what you can do right here.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Hunger, 4) => (
+            "discuss",
+            [
+                (
+                    "說得對，我不想餓得更難受。",
+                    "You're right. I don't want to get any hungrier.",
+                ),
+                (
+                    "我會記著這話，糧食現在比什麼都要緊。",
+                    "I'll keep that in mind. Food matters most to me right now.",
+                ),
+                (
+                    "嗯，光著急也沒用，至少該先想清楚。",
+                    "True. Worrying won't help; I should think it through first.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Hunger, 5) => (
+            "share_news",
+            [
+                (
+                    "也別太勉強；有力氣才有機會找到食物。",
+                    "Don't overdo it; you need some energy to find food.",
+                ),
+                (
+                    "希望你能找到能吃的東西。",
+                    "I hope you find something edible.",
+                ),
+                (
+                    "要是累了，就留些力氣照顧自己。",
+                    "If you get tired, save some strength for yourself.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Hunger, 6) => (
+            "discuss",
+            [
+                ("好，多謝你肯聽我說。", "Okay. Thanks for hearing me out."),
+                (
+                    "跟你聊過，我知道眼下最該顧什麼了。",
+                    "Talking it over helps me focus on what matters right now.",
+                ),
+                (
+                    "明白，先把眼前的困難放在心上。",
+                    "Understood. I'll keep the immediate problem in mind.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Rest, 0) => (
+            "rest",
+            [
+                (
+                    "我有點走不動了，想歇一會。",
+                    "I'm worn out. I need a moment to rest.",
+                ),
+                (
+                    "先喘口氣吧，我實在累了。",
+                    "I need to catch my breath. I'm exhausted.",
+                ),
+                (
+                    "我的腿好沉，真想休息一下。",
+                    "My legs feel heavy. I'd love a rest.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Rest, 1) if actor.energy < 30 => (
+            "rest",
+            [
+                (
+                    "我也快沒力氣了，聽了很有同感。",
+                    "I'm running low on energy too. I know the feeling.",
+                ),
+                (
+                    "說得也是，我自己現在也想歇一下。",
+                    "I know what you mean. I could use a break myself.",
+                ),
+                (
+                    "真巧，我這會兒也累得不想動。",
+                    "Same here. I'm too tired to feel like moving.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Rest, 1) => (
+            "share_news",
+            [
+                (
+                    "別硬撐，你可以先喘口氣。",
+                    "Don't push yourself; catch your breath first.",
+                ),
+                (
+                    "聽起來你確實需要休息一下。",
+                    "Sounds like you really could use a rest.",
+                ),
+                (
+                    "那就留點力氣吧，別急著做別的。",
+                    "Save some strength. There's no need to rush into something else.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Rest, 2) => (
+            "discuss",
+            [
+                (
+                    "嗯，沒力氣時做什麼都不容易。",
+                    "Yeah. Everything is harder when you're worn out.",
+                ),
+                (
+                    "說得對，現在只想稍微緩一緩。",
+                    "You're right. For now I'd just like to slow down a bit.",
+                ),
+                (
+                    "我也這麼想，不能一直勉強自己。",
+                    "I feel the same. I can't push myself all the time.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Rest, 3) => (
+            "discuss",
+            [
+                (
+                    "等精神好一些，再想下一件事也不遲。",
+                    "There's time to think about the next thing when you feel better.",
+                ),
+                (
+                    "先把自己照顧好，其他事可以慢慢來。",
+                    "Look after yourself first. Other things can wait a little.",
+                ),
+                (
+                    "有時候慢一點，比急著做完更好。",
+                    "Sometimes slowing down is better than hurrying through everything.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Rest, 4) => (
+            "discuss",
+            [
+                (
+                    "這樣想確實輕鬆些，我先顧著自己的力氣。",
+                    "That makes things feel easier. I'll pay attention to my energy.",
+                ),
+                (
+                    "好，我現在需要的就是別再累過頭。",
+                    "Right. What I need is not to push myself into exhaustion.",
+                ),
+                (
+                    "嗯，等有精神再打算也好。",
+                    "Yeah, planning can wait until I have more energy.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Rest, 5) => (
+            "share_news",
+            [
+                (
+                    "希望你待會兒能舒服些。",
+                    "I hope you feel a little better soon.",
+                ),
+                (
+                    "別忘了也要照顧肚子。",
+                    "Don't forget to keep an eye on your hunger as well.",
+                ),
+                (
+                    "知道自己累了，本來就不是壞事。",
+                    "Recognizing when you're tired isn't a bad thing.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Rest, 6) => (
+            "discuss",
+            [
+                (
+                    "謝謝，你這麼說我就放心一點。",
+                    "Thanks. That's a little reassuring.",
+                ),
+                (
+                    "好，這提醒我會放在心上。",
+                    "Okay, I'll keep that reminder in mind.",
+                ),
+                ("很高興跟你說了幾句。", "I'm glad we got to talk for a bit."),
+            ],
+        ),
+        (ResidentTopic::Work,0) => ("share_news",[
+            ("我手上還有事在忙，想跟你打聲招呼。","I'm busy with something right now, but wanted to say hello."),
+            ("正忙著呢，遇見你倒是想說幾句。","I'm working on something, but it's nice running into you."),
+            ("我現在手邊有活兒，你這會兒還好嗎？","I've got work in hand at the moment. How are you doing?"),
+        ]),
+        (ResidentTopic::Work,1) if working(actor) => ("share_news",[
+            ("我也正忙著手上的事，能懂你的心情。","I'm busy with something myself. I know how you feel."),
+            ("我這會兒也有活兒，有空再慢慢聊。","I've got work going on too. We can talk when there's time."),
+            ("真巧，我手邊的事也還在忙呢。","Same here. I've got something in progress too."),
+        ]),
+        (ResidentTopic::Work,1) => ("discuss",[
+            ("明白，有事在忙就先顧著它吧。","I understand. If you've got work to do, look after that first."),
+            ("你好呀，不想耽擱你的事。","Hello. I don't want to keep you from what you're doing."),
+            ("沒關係，忙著時能說幾句也好。","No problem. It's nice to talk even when you're busy."),
+        ]),
+        (ResidentTopic::Work,2) => ("discuss",[
+            ("多謝體諒。有活兒時也得留點力氣。","Thanks for understanding. Even with work to do, it's worth saving some energy."),
+            ("說得對，不能只顧著忙，把自己給忘了。","You're right. It's easy to lose sight of yourself when you're busy."),
+            ("嗯，手邊的事慢慢來，不必急過頭。","Yeah. There's no need to rush too hard through things."),
+        ]),
+        (ResidentTopic::Work,3) => ("discuss",[
+            ("忙的時候也記得吃點東西，別讓自己太累。","When you're busy, remember to eat and not wear yourself out."),
+            ("我同意，留著力氣比硬撐來得好。","I agree. Keeping some strength in reserve is better than pushing too hard."),
+            ("嗯，有精神時做事才比較舒服。","Right. Things are easier when you have some energy."),
+        ]),
+        (ResidentTopic::Work,4) => ("discuss",[
+            ("好，這樣至少不會光顧著手邊的事。","Good point. That way, work won't be the only thing on my mind."),
+            ("我會留意自己的狀況，不能一味使力。","I'll keep an eye on how I'm doing instead of just pushing."),
+            ("這話有道理，照顧自己也是件重要的事。","That makes sense. Looking after yourself matters too."),
+        ]),
+        (ResidentTopic::Work,5) => ("share_news",[
+            ("彼此都多注意些，別把力氣耗盡。","Let's both be mindful not to run ourselves down."),
+            ("希望你做事順利，也能顧好自己。","I hope things go well for you, and that you look after yourself."),
+            ("知道怎麼分配自己的力氣，挺有幫助。","Knowing how to pace yourself can really help."),
+        ]),
+        (ResidentTopic::Work,6) => ("discuss",[
+            ("謝謝提醒，有空再說說話吧。","Thanks for the reminder. Let's chat again when there's time."),
+            ("好，那先不耽擱彼此了。","All right. Let's not keep each other any longer."),
+            ("跟你聊了幾句，就不多打擾了。","Glad we got a chance to talk. I'll let you go."),
+        ]),
+        (ResidentTopic::Greeting, 0) => (
+            "greet",
+            [
+                ("嘿，你現在還好嗎？", "Hey, how are you holding up?"),
+                ("你好，近來還順利嗎？", "Hello. How are things going?"),
+                (
+                    "嗨，難得就在附近，想打個招呼。",
+                    "Hi there. We're close by, so I thought I'd say hello.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Greeting, 1) => (
+            "share_news",
+            [
+                (
+                    "目前還有些力氣，挺好的。",
+                    "I've still got some energy at the moment. Not bad.",
+                ),
+                (
+                    "還撐得住，能說幾句真不錯。",
+                    "I'm managing. It's nice to have a moment to talk.",
+                ),
+                (
+                    "眼下沒什麼急事要說，你呢？",
+                    "Nothing urgent to tell you right now. How about you?",
+                ),
+            ],
+        ),
+        (ResidentTopic::Greeting, 2) if final_line => (
+            "share_news",
+            [
+                (
+                    "我也還好。跟你聊兩句挺開心，保重。",
+                    "I'm doing all right too. Nice talking to you. Take care.",
+                ),
+                (
+                    "嗯，知道你還好就放心了。",
+                    "Good to hear you're doing okay.",
+                ),
+                (
+                    "我這會兒也還有精神，回頭再說吧。",
+                    "I've got some energy too. Let's talk again another time.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Greeting, 2) => (
+            "discuss",
+            [
+                (
+                    "我也還有精神，不想把力氣一下耗光。",
+                    "I've got some energy too. I don't want to use it all up at once.",
+                ),
+                (
+                    "還過得去。偶爾說說話，也能提醒自己慢一點。",
+                    "I'm doing okay. A little conversation reminds me to slow down.",
+                ),
+                (
+                    "嗯，我也沒什麼急事，只是想跟你說說話。",
+                    "Yeah, nothing urgent here either. I just wanted to talk.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Greeting, 3) => (
+            "discuss",
+            [
+                (
+                    "我懂，能顧著自己的狀況就好。",
+                    "I get it. It's good to keep track of how you're feeling.",
+                ),
+                (
+                    "說得也是，別等太累才想到休息。",
+                    "True, it's better not to wait until you're exhausted to rest.",
+                ),
+                (
+                    "嗯，身邊有人能聊兩句總是好的。",
+                    "Yeah, having someone nearby to talk to is nice.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Greeting, 4)
+            if actor.tribe_id.is_some() && actor.tribe_id == peer.tribe_id =>
+        {
+            (
+                "discuss",
+                [
+                    (
+                        "同個部落的人，互相提醒也挺好。",
+                        "It's nice when people in the same tribe look out for each other.",
+                    ),
+                    (
+                        "至少我們有同一個部落，能互相了解一下。",
+                        "At least we share a tribe and can get to know each other a little.",
+                    ),
+                    (
+                        "是啊，同個部落也該多留意彼此。",
+                        "Right. People from the same tribe should pay attention to each other.",
+                    ),
+                ],
+            )
+        }
+        (ResidentTopic::Greeting, 4) => (
+            "discuss",
+            [
+                (
+                    "即使只是碰巧遇見，也能相互問個好。",
+                    "Even a chance encounter is a good reason to say hello.",
+                ),
+                (
+                    "不必有什麼大事，普通地聊聊就很好。",
+                    "It doesn't have to be a big occasion. A simple chat is nice.",
+                ),
+                (
+                    "我覺得能交換幾句想法，不需要什麼理由。",
+                    "I don't think we need a special reason to exchange a few thoughts.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Greeting, 5) => (
+            "share_news",
+            [
+                (
+                    "我也是這麼想，希望彼此都能過得平安。",
+                    "I feel the same. I hope we both stay safe.",
+                ),
+                (
+                    "對，有空能說上兩句就夠了。",
+                    "Exactly. A few words when there's time are enough.",
+                ),
+                (
+                    "嗯，今天至少知道了你怎麼想。",
+                    "Yeah, at least I've learned how you feel about it.",
+                ),
+            ],
+        ),
+        (ResidentTopic::Greeting, 6) => (
+            "discuss",
+            [
+                (
+                    "很高興碰見你，下次有機會再聊吧。",
+                    "I'm glad we crossed paths. Let's talk again sometime.",
+                ),
+                (
+                    "那先顧好自己吧，能聊這些就很好。",
+                    "Let's look after ourselves now. I'm glad we talked.",
+                ),
+                (
+                    "好，不耽擱你了，保重。",
+                    "Okay, I won't keep you. Take care.",
+                ),
+            ],
+        ),
+        _ => (
+            "share_news",
+            [
+                ("好，你也多保重。", "All right. You take care too."),
+                (
+                    "嗯，願你接下來順利。",
+                    "Yeah. I hope things go well for you.",
+                ),
+                (
+                    "知道了，我也會留意自己的狀況。",
+                    "Understood. I'll keep an eye on how I'm doing too.",
+                ),
+            ],
+        ),
+    }
+}
 
 fn tribe_dialogue(
     low: [bool; 2],
@@ -1557,7 +2660,7 @@ fn tribe_dialogue(
 }
 
 fn resident_facts(a: &Resident, b: &Resident) -> Value {
-    json!({"kind":"resident","id":a.id,"distance":distance((a.x,a.y),(b.x,b.y)),"hunger":a.hunger,"energy":a.energy,"health":a.health,"carried_food":a.food,"tribe_id":a.tribe_id})
+    json!({"kind":"resident","id":a.id,"distance":distance((a.x,a.y),(b.x,b.y)),"hunger":a.hunger,"energy":a.energy,"health":a.health,"carried_food":a.food,"tribe_id":a.tribe_id,"activity":a.activity})
 }
 fn tribe_facts(sim: &Simulation, a: &Tribe, b: &Tribe) -> Value {
     json!({"kind":"tribe","id":a.id,"distance":distance((a.x,a.y),(b.x,b.y)),"food_stock":a.economy.stock.food,"relation":sim.relation_status(a.id,b.id),"valley_pair":sim.valley().is_some()&&matches!((a.id,b.id),(1,2)|(2,1))})

@@ -251,3 +251,10 @@
 1. Native：先 RED 測試確切仍在途、期限內且未撤銷的有效 ticket，普通與重要兩級；未派發、純容量排隊、過期／撤銷／完成、學習或手動測試不影響速度。將唯讀 `ai_pacing_level()` 加至 GenesisWorld GDExtension：0 無、1 普通、2 重要（包含有效策略或會議），不改派發或授權；不註冊 MCP 寫入口。再 GREEN Rust workspace、Clippy。
 2. Godot：先 RED 時鐘與偏好測試，使用純自適應節奏控制器（可注入毫秒）；預設 Auto，手動 0.25/0.5/1/2/4/8，原生每 tick 規則不改。低倍率改 timer 時間、整數批次至少一 Tick，原有 2/4/8× 軟預算保留；2 秒回升遲滯、立即降速／手動覆寫，暫停及模式切換不積欠 Tick。main.gd 透過 `world.ai_pacing_level()`，獨立於 AI 偏好、動畫顯示實際速率；全域偏好、教學隔離、雙語選單和 readout，MCP 原既有控制不擴張。GREEN 純時鐘、既有 UI、實際 headless。
 3. 整合：真實合成 loopback 推論 1/5/15/30s（可加速虛擬時間測試）、有效普通／重要／逾時／取消／錯誤、兩模型、手動與無模型；比對同 seed/Tick 快照、無多發 HTTP、世界仍前進；驗證重啟偏好及 UI、教學、暫停、存檔、播放速率。跑 Rust fmt/test/Clippy、Python、Godot 標準 smoke、MCP，獨立複審；記錄真實結果，統一繁中 Commit，不推送／打包。
+
+
+#### P07-T48-R03 執行計畫（同 T48 修訂，不增加總任務數）
+> Superpowers 測試先行；依 DESIGN P07-T48-R03。沿用實際本機專案路徑，不開 worktree；各項修改互不重疊，最後統一 Commit。
+1. Native（`crates/godot-bridge/src/ai_dialogue.rs`）：RED 增加真實世界多輪日常對話、跨 Tick 延續、移動/死亡/危急中止、重置、來源及 ID 唯一、有界/確定性/快照不變測試。保持 `DialogueLedger.observe_native` 及 `view` 介面、group kind、現有模型上下文/會議流程。實作有界居民交談狀態與雙語上下文回覆，保留部落一般議題。GREEN 原生整套測試及 Clippy。
+2. UI（`client/ai_dialogue_panel.gd`、`tools/dialogue_ui_probe.gd`）：RED 真實 UI 具 resident/tribe/meeting groups，全部/居民/外交會議分別精確篩選、與來源及搜尋交叉、空結果/舊選取、語言與窄窗。GREEN 安全唯讀分類控制、MCP 不新增控制模型權限；保持原始記錄與會議詳情可用。
+3. 整合：核對獨立修改及原有測試、MCP inventory（如果新按鈕列入，只供 UI 分類而不暴露內容或操作 AI）。Rust workspace fmt/test/clippy、完整 Godot smoke、Python/MCP；獨立複審；實際證據記錄 PROGRESS/TESTING/PLAYER-GUIDE/AI-GUIDE 後統一 `[P07-T48-R03]` Commit。未推送、未正式 CI／打包。

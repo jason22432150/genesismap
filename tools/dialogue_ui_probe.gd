@@ -79,10 +79,87 @@ func _run() -> void:
 	panel.set_data(newer,123)
 	await settle()
 	check(panel.selected_group()=="beta" and panel.selected_turn()=="b1" and chat.find_child("DialogueTurn_b2",true,false)!=null,"pause should keep selection while displaying newer data")
+	var categories:Array[Button]=[]
+	for id in ["DialogueCategoryAll","DialogueCategoryResident","DialogueCategoryMeeting"]:
+		var button:=node(panel,id) as Button
+		check(button!=null,"missing dialogue category "+id)
+		if button!=null:categories.append(button)
+	if categories.size()==3:
+		var combined:=fixture()
+		combined.groups[1].turns.append({"id":"bmodel","source":"model","speaker_kind":"resident","speaker_id":3,"tick":16,"text_zh":"模型居民回覆","text_en":"Resident model answer","intent":"rest","status":"recorded","facts":{"private_fixture":8}})
+		combined.groups.append({"id":"pending-category","title_zh":"待開會議","title_en":"Pending conference","kind":"meeting","meeting_state":"awaiting_reply","participants":[{"kind":"tribe","id":1},{"kind":"tribe","id":2}],"turns":[],"events":[]})
+		combined.groups.append({"id":"spoken-meeting","title_zh":"正在商議","title_en":"Active conference","kind":"meeting","meeting_state":"discussing","participants":[{"kind":"tribe","id":1},{"kind":"tribe","id":2}],"turns":[{"id":"m1","source":"model","speaker_kind":"tribe","speaker_id":1,"tick":17,"text_zh":"會議提案","text_en":"Meeting proposal","intent":"propose","status":"recorded"}],"events":[]})
+		panel.set_data(combined,123)
+		await settle()
+		check(list.item_count==4 and panel.selected_group()=="beta","all category must retain all groups and selected resident")
+		categories[1].pressed.emit()
+		await settle()
+		check(list.item_count==1 and panel.selected_group()=="beta","resident category misclassified tribe or meeting")
+		filter.select(1)
+		filter.item_selected.emit(1)
+		await settle()
+		check(list.item_count==1 and panel.selected_turn()=="bmodel" and chat.find_child("DialogueTurn_b1",true,false)==null,"resident category must intersect model source")
+		search.text="Time to rest" if not app.chinese else "該休息了"
+		search.text_changed.emit(search.text)
+		await settle()
+		check(list.item_count==0 and panel.selected_group().is_empty() and panel.selected_turn().is_empty() and not panel.evidence_text().contains("Tick 16"),"empty combined filters left stale selection/evidence")
+		search.clear()
+		search.text_changed.emit("")
+		filter.select(0)
+		filter.item_selected.emit(0)
+		categories[2].grab_focus()
+		await settle()
+		check(categories[2].has_focus(),"meeting category not keyboard focusable")
+		var event:=InputEventAction.new()
+		event.action="ui_accept"
+		event.pressed=true
+		win.push_input(event,true)
+		await process_frame
+		event=event.duplicate() as InputEventAction
+		event.pressed=false
+		win.push_input(event,true)
+		await settle()
+		check(list.item_count==2 and panel.selected_group()=="pending-category" and panel.selected_turn().is_empty(),"keyboard meeting category excludes ordinary tribe or fabricates pending turn")
+		check(panel.evidence_text().contains("Awaiting reply" if not app.chinese else "等待回覆"),"meeting pending state lost under category")
+		filter.select(2)
+		filter.item_selected.emit(2)
+		await settle()
+		check(list.item_count==0 and panel.selected_group().is_empty() and panel.selected_turn().is_empty() and not panel.evidence_text().contains("Awaiting reply" if not app.chinese else "等待回覆"),"native source must exclude empty/model-only meetings and clear evidence")
+		filter.select(1)
+		filter.item_selected.emit(1)
+		search.text="spoken-meeting"
+		search.text_changed.emit(search.text)
+		await settle()
+		check(list.item_count==1 and panel.selected_group()=="spoken-meeting" and panel.selected_turn()=="m1","meeting + model + search intersection")
+		var original_language:bool=app.chinese
+		app._toggle_language()
+		await settle()
+		check(categories[2].button_pressed and list.item_count==1 and panel.selected_group()=="spoken-meeting","language change lost meeting category/selection")
+		if app.chinese!=original_language:app._toggle_language()
+		await settle()
+		search.clear()
+		search.text_changed.emit("")
+		filter.select(0)
+		filter.item_selected.emit(0)
+		categories[0].pressed.emit()
+		panel.set_data(newer,123)
+		search.text="Camp" if not app.chinese else "營地"
+		search.text_changed.emit(search.text)
+		await settle()
+		search.clear()
+		search.text_changed.emit("")
+		await settle()
+		var registry=app.debug_mcp.reg
+		registry.lookup()
+		for id in ["DialogueCategoryAll","DialogueCategoryResident","DialogueCategoryMeeting"]:
+			check(not registry.types.has(id) and not registry.run("invoke",{"id":id}).ok and not registry.run("get",{"id":id}).ok,"private transcript category unexpectedly exposed through MCP")
+
 	for zh in [true,false]:
 		if app.chinese!=zh:app._toggle_language()
 		await settle()
 		panel.set_data(newer,123)
+		if categories.size()==3:
+			check(categories[0].text==("全部" if zh else "All") and categories[1].text==("居民" if zh else "Residents") and categories[2].text==("外交會議" if zh else "Diplomatic meetings"),"category bilingual captions")
 		for dims in [Vector2i(720,720),Vector2i(1120,720),Vector2i(1920,1080)]:
 			win.size=dims
 			for px in [12,22,32]:
@@ -91,7 +168,7 @@ func _run() -> void:
 				await settle()
 				check(panel.layout_is_usable(),"layout failed "+str([zh,dims,px]))
 				var visible:=Rect2(Vector2.ZERO,win.size).grow(2)
-				for widget in [win._close,win._raw_button,win._dialogue_button,search,filter,pause]:
+				for widget in [win._close,win._raw_button,win._dialogue_button,search,filter,pause]+categories:
 					check(widget.is_visible_in_tree() and visible.encloses(widget.get_global_rect()),"header/filter clipped "+str([widget.name,zh,dims,px,widget.get_global_rect()]))
 				if panel._compact:
 					panel._select_page(1)
