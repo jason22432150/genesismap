@@ -20,6 +20,9 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
         "dialogue-east": {"action": "civilization", "choice": "faith", "speech_intent": "accept", "speech": "我明白了，讓我們維持友好。"},
         "dialogue-invalid": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "https://forbidden.example"},
         "dialogue-revoked": {"action": "civilization", "choice": "pact", "speech_intent": "reassure", "speech": "這是已取消的對話。"},
+        "resident-native": {"action": "wait", "speech_intent": "request_help", "speech": "今天你有空幫忙嗎？"},
+        "resident-first": {"action": "wait", "speech_intent": "greet", "speech": "你今天還好嗎？"},
+        "resident-peer": {"action": "wait", "speech_intent": "argue", "speech": "我不同意，我有自己的安排。"},
     }
 
     class Fixture(BaseHTTPRequestHandler):
@@ -35,7 +38,22 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
                 observation = json.loads(data["messages"][1]["content"])
                 schema = data["response_format"]["json_schema"]["schema"]
                 schema_text = json.dumps(schema)
-                if model == "dialogue-off":
+                if model.startswith("resident-"):
+                    with lock:
+                        ordinal = seen[model]
+                    if model == "resident-first" and ordinal == 1:
+                        assert "dialogue_context" not in observation and "speech_intent" not in schema_text, "same speaker must not speak before the peer"
+                    else:
+                        assert "speech_intent" in schema_text and "speech" in schema_text
+                        ctx = observation["dialogue_context"]
+                        assert ctx["group_id"].startswith("resident:") and ctx["actor"]["id"] == observation["id"]
+                        assert ctx["actor"]["id"] != ctx["peer"]["id"]
+                        for turn in ctx["previous_turns"]:
+                            assert set(turn) == {"speaker_kind", "speaker_id", "tick", "intent"}, turn
+                        if model == "resident-peer":
+                            assert any(t["speaker_id"] == ctx["peer"]["id"] and t["intent"] == "greet" for t in ctx["previous_turns"]), ctx
+                            assert "argue" in schema_text
+                elif model == "dialogue-off":
                     assert "dialogue_context" not in observation and "speech_intent" not in schema_text
                 else:
                     assert "speech_intent" in schema_text and "speech" in schema_text
@@ -56,6 +74,8 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
                 with lock:
                     seen[model] += 1
                     reply = replies[model]
+                    if model == "resident-first" and seen[model] == 2:
+                        reply = {"action": "wait"}
                     if model == "dialogue-west" and seen[model] == 2:
                         reply = {"action":"civilization","choice":"faith","speech_intent":"accept","speech":"好，我們繼續照顧居民。"}
                 chosen = {key: value for key, value in reply.items() if key not in ("speech", "speech_intent")}
@@ -90,8 +110,8 @@ def exercise_dialogue_wire(engine, client, scratch, shot=None):
             assert not errors, (seen, errors)
             result.check_returncode()
             assert "GENESIS_DIALOGUE_WIRE_OK" in result.stdout and "SCRIPT ERROR:" not in result.stdout
-            assert not errors and seen == Counter({key: (2 if key == "dialogue-west" else 1) for key in replies}), (seen, errors)
-            print("GENESIS_DIALOGUE_WIRE_HTTP_OK requests=6 three_model_turns=verified")
+            assert not errors and seen == Counter({key: (2 if key in ("dialogue-west", "resident-first") else 1) for key in replies}), (seen, errors)
+            print("GENESIS_DIALOGUE_WIRE_HTTP_OK requests=10 three_tribe_model_turns_and_resident_reciprocity=verified")
         finally:
             server.shutdown()
             worker.join(timeout=5)

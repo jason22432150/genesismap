@@ -41,6 +41,7 @@ var _chat_empty: Label
 var _meeting_header: BoxContainer
 var _meeting_agenda: Label
 var _meeting_result: Label
+var _ordinary_status: Label
 var _compact:=false
 var _agenda_condensed:=false
 var _chat_dirty:=true
@@ -147,6 +148,9 @@ func setup(owner: Control) -> void:
 	_meeting_result.size_flags_stretch_ratio=0.66
 	_meeting_result.name="DialogueMeetingResult"
 	_meeting_result.hide()
+	_ordinary_status=_label(middle,"",14,Shell.GOLD)
+	_ordinary_status.name="DialogueOrdinaryStatus"
+	_ordinary_status.hide()
 	_chat=_scroll(middle,"DialogueViewChat")
 	_chat_stack=app._column(_chat)
 	_chat_stack.size_flags_horizontal=Control.SIZE_EXPAND_FILL
@@ -398,6 +402,7 @@ func resize_view(available: Vector2,text_scale: float) -> void:
 		for group:Dictionary in _visible_groups:
 			if str(group.get("id",""))==_group_id:
 				_show_meeting_header(group)
+				_show_ordinary_header(group)
 				break
 
 func _select_page(i: int) -> void:
@@ -637,9 +642,81 @@ func _show_meeting_header(group:Dictionary)->void:
 			if agreement.tick!=null:_meeting_result.tooltip_text+=" · Tick "+str(agreement.tick)
 
 
+# Group outcomes are supplied by the native dialogue ledger. Public intent
+# is not evidence of a fulfilled trade/help request, let alone actual combat.
+func _ordinary_tick(group:Dictionary)->String:
+	var tick:Variant=group.get("outcome_tick")
+	if not (tick is int or tick is float) or not is_finite(float(tick)) or float(tick)<0 or float(tick)!=floor(float(tick)):return ""
+	return "Tick "+str(int(tick))
+
+func _ordinary_outcome(group:Dictionary)->String:
+	if str(group.get("kind","")) not in ["resident","tribe"]:return ""
+	match str(group.get("outcome_kind","")):
+		"conversation":return _tr("交談","Conversation")
+		"argument":return _tr("爭執","Argument")
+		"decline":return _tr("拒絕／分歧","Decline / disagreement")
+		"help":return _tr("求助","Request for help")
+		"trade":return _tr("交易意圖","Trade intent")
+		"fight":return _tr("戰鬥（已觀察）","Fight (observed)") if not _ordinary_tick(group).is_empty() else _tr("結果未確認","Outcome unconfirmed")
+	return ""
+
+func _ordinary_lifecycle(group:Dictionary)->String:
+	if str(group.get("kind","")) not in ["resident","tribe"]:return ""
+	match str(group.get("conversation_state","")):
+		"awaiting_model":return _tr("等待模型回覆","Awaiting model reply")
+		"awaiting_native":return _tr("等待原生回覆","Awaiting native reply")
+		"awaiting_receipt":return _tr("等待原生結算","Awaiting native receipt")
+		"closed":
+			match str(group.get("conversation_end_reason","")):
+				"completed":return _tr("已結束","Completed")
+				"departed":return _tr("已離開","Departed")
+				"expired":return _tr("已逾期","Expired")
+				"urgent":return _tr("緊急狀態","Urgent situation")
+				"revoked":return _tr("授權撤銷","Authorization revoked")
+				"model_failed":return _tr("模型未完成回覆","Model reply incomplete")
+				"no_speech":return _tr("未提供公開發言","No public speech")
+				"no_new_speech":return _tr("沒有新的公開發言","No new public speech")
+				"model_unavailable":return _tr("模型無法回覆","Model unavailable")
+				"not_dispatched":return _tr("未派發模型請求","Model request not dispatched")
+				"combat":return _tr("戰鬥中止交談","Conversation interrupted by combat")
+				_:return _tr("已結束（原因未確認）","Ended (reason unconfirmed)")
+	return ""
+
+func _ordinary_summary(group:Dictionary)->String:
+	var outcome:=_ordinary_outcome(group)
+	var lifecycle:=_ordinary_lifecycle(group)
+	if outcome.is_empty() and lifecycle.is_empty():return ""
+	var tick:=_ordinary_tick(group) if str(group.get("outcome_kind","")) in ["argument","decline","help","trade","fight"] else ""
+	if group.get("outcome_kind")=="conversation" and group.get("conversation_state")=="closed" and group.get("conversation_end_reason")!="completed":
+		outcome=_tr("未完成","Incomplete")
+	var parts:PackedStringArray=[]
+	for line in [outcome,tick,lifecycle]:
+		if not line.is_empty():parts.append(line)
+	return " · ".join(parts)
+
+func _group_caption(group:Dictionary)->String:
+	var title:=_localized(group,"title")
+	if group.get("kind")=="meeting":return title+" · "+_meeting_caption(group)
+	var summary:=_ordinary_summary(group)
+	return title if summary.is_empty() else summary+" · "+title
+
+func _show_ordinary_header(group:Dictionary)->void:
+	var summary:=_ordinary_summary(group)
+	_ordinary_status.visible=not summary.is_empty()
+	_ordinary_status.text=summary
+	_ordinary_status.tooltip_text=summary
+	if group.get("kind")!="meeting" and _ordinary_status.visible and _agenda_condensed:
+		_headings[1].hide()
+
+func _ordinary_empty_visible(group:Dictionary)->bool:
+	# Status-only groups have no source yet. Never imply a model/native
+	# utterance merely because a request awaits its receipt.
+	return _source.selected==0 and str(group.get("kind","")) in ["resident","tribe"] and group.get("turns",[]) is Array and group.get("turns",[]).is_empty() and not _ordinary_lifecycle(group).is_empty()
+
+
 func _matches(group: Dictionary,turns: Array,query: String) -> bool:
 	if query.is_empty():return true
-	if (_localized(group,"title")+" "+str(group.get("id",""))+" "+_meeting_caption(group)).to_lower().contains(query):return true
+	if (_group_caption(group)+" "+str(group.get("id",""))).to_lower().contains(query):return true
 	for row: Dictionary in turns:
 		if (_localized(row,"text")+" "+_actor(str(row.get("speaker_kind","")),row.get("speaker_id"))+" "+str(row.get("intent",""))+" "+_intent_name(str(row.get("intent","")))+" "+str(row.get("proposal",""))).to_lower().contains(query):return true
 	return false
@@ -656,17 +733,17 @@ func _rebuild(force := false) -> void:
 		var id:=str(value.get("id",""))
 		var turns:=_filtered_turns(value)
 		var meeting:=str(value.get("kind",""))=="meeting"
-		if id.is_empty() or (turns.is_empty() and (not meeting or _source.selected==2)) or not _matches(value,turns,query):continue
+		if id.is_empty() or (turns.is_empty() and (not meeting or _source.selected==2) and not _ordinary_empty_visible(value)) or not _matches(value,turns,query):continue
 		var pos:=_visible_groups.size()
 		_visible_groups.append(value)
-		var caption:=_localized(value,"title")
+		var caption:=_group_caption(value)
 		var residents_only:=str(value.get("kind",""))=="resident"
-		_list.add_item(caption+("  ·  "+_meeting_caption(value) if meeting else "")+"  ·  "+str(turns.size()),Shell.icon_texture("residents" if residents_only else "tribes",id==_group_id))
+		_list.add_item(caption+"  ·  "+str(turns.size()),Shell.icon_texture("residents" if residents_only else "tribes",id==_group_id))
 		var participants:PackedStringArray=[]
 		for participant in value.get("participants",[]):
 			if participant is Dictionary:
 				participants.append(_actor(str(participant.get("kind","")),participant.get("id")))
-		_list.set_item_tooltip(pos,caption+(" · "+_meeting_caption(value) if meeting else "")+"\n"+", ".join(participants))
+		_list.set_item_tooltip(pos,caption+"\n"+", ".join(participants))
 		if id==_group_id:selected=pos
 	if selected<0 and not _visible_groups.is_empty():selected=0
 	_list_summary.text=_tr("%d 組對話 · 點選查看發言","%d conversations · select to read")%_visible_groups.size()
@@ -679,6 +756,7 @@ func _rebuild(force := false) -> void:
 		_turns.clear()
 		_show_chat(true)
 		_show_meeting_header({})
+		_show_ordinary_header({})
 		_show_evidence({})
 		return
 	_list.select(selected)
@@ -705,6 +783,7 @@ func _show_group(index: int,force: bool) -> void:
 	if force or changed or prior_turns!=_turns or _chat_dirty:
 		_show_chat(changed,follow_latest)
 	_show_meeting_header(group)
+	_show_ordinary_header(group)
 	_show_evidence(group)
 
 func _show_chat(group_changed: bool,follow_latest := true) -> void:
@@ -719,10 +798,12 @@ func _show_chat(group_changed: bool,follow_latest := true) -> void:
 	_chat_empty.text=_tr("選擇左側對話，閱讀角色的公開發言。","Choose a conversation to read public in-character speech.")
 	var meeting_group:=false
 	for group:Dictionary in _visible_groups:
-		if str(group.get("id",""))==_group_id and str(group.get("kind",""))=="meeting":
-			meeting_group=true
-			if _turns.is_empty():_chat_empty.text=_tr("此會議尚無公開發言。請查看決策與證據。","No public speech yet in this meeting. See decision and evidence.")
-			break
+		if str(group.get("id",""))!=_group_id:continue
+		meeting_group=str(group.get("kind",""))=="meeting"
+		if _turns.is_empty():
+			if meeting_group:_chat_empty.text=_tr("此會議尚無公開發言。請查看決策與證據。","No public speech yet in this meeting. See decision and evidence.")
+			elif not _ordinary_lifecycle(group).is_empty():_chat_empty.text=_tr("尚無公開發言；上方顯示實際狀態。","No public speech yet; actual status is shown above.")
+		break
 	var first_actor: String=""
 	for row: Dictionary in _turns:
 		var id:=str(row.get("id",""))
@@ -830,6 +911,13 @@ func _show_evidence(group: Dictionary) -> void:
 		if status in ["applied","executed"]:_processing.add_theme_color_override("font_color",Shell.LIME)
 		elif status in ["pending","waiting","dispatched","queued","accepted","dispute_recorded","crisis_recorded","pledge_recorded","recorded"]:_processing.add_theme_color_override("font_color",Shell.GOLD)
 		if error!=null and not str(error).is_empty():_processing.text+="\n"+_tr("錯誤：","Error: ")+str(error)
+	var ordinary:=_ordinary_summary(group)
+	if not ordinary.is_empty():
+		_decision.text=_tr("對話結果：","Conversation outcome: ")+ordinary+"\n"+_decision.text
+		if str(group.get("outcome_kind","")) in ["argument","decline","help","trade"]:
+			_processing.text+="\n"+_tr("公開意圖，未證明行動完成。","Public intent; not proof of completed action.")
+		elif group.get("outcome_kind")=="fight" and not _ordinary_tick(group).is_empty():
+			_processing.text+="\n"+_tr("原生實際觀察。","Native observation.")
 	if str(group.get("kind",""))=="meeting":
 		_decision.text=_tr("會議狀態：","Meeting status: ")+_meeting_caption(group)+"\n"+_decision.text
 		if group.get("expected_speaker")!=null:

@@ -12,6 +12,7 @@ pub const SPEECH_INTENTS: &[&str] = &[
     "reassure",
     "caution",
     "discuss",
+    "argue",
     "request_help",
     "greet",
     "share_news",
@@ -216,6 +217,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn argue_is_optional_public_speech_not_an_action() {
+        let raw = r#"{"action":"wait","speech_intent":"argue","speech":"我們不接受你們的條件。"}"#;
+        let turn = parse_turn(raw).unwrap();
+        assert_eq!(turn.proposal_json, r#"{"action":"wait"}"#);
+        assert_eq!(turn.speech.unwrap().intent, "argue");
+        for invalid in [
+            r#"{"action":"argue"}"#,
+            r#"{"action":"wait","speech_intent":"argue"}"#,
+            r#"{"action":"wait","speech_intent":"argue","speech":"   "}"#,
+            r#"{"action":"craft","batches":9,"speech_intent":"argue","speech":"不同意。"}"#,
+            r#"{"action":"wait","speech_intent":"argue","speech":"https://example.com"}"#,
+        ] {
+            assert!(parse_turn(invalid).is_err());
+        }
+    }
     #[test]
     fn speech_rejects_delimiter_and_secret_variants() {
         for speech in [

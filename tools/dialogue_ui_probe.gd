@@ -389,6 +389,114 @@ func _run() -> void:
 			panel.set_data(fixture(),123)
 			await settle()
 			check(not agenda.is_visible_in_tree() and not result_header.is_visible_in_tree(),"resident/general conversation retained meeting header")
+	# Ordinary group captions derive only from typed native outcome and lifecycle.
+	var ordinary_header=node(panel,"DialogueOrdinaryStatus") as Label
+	check(ordinary_header!=null,"missing ordinary conversation status in chat")
+	for zh in [true,false]:
+		if app.chinese!=zh:app._toggle_language()
+		await settle()
+		categories[1].pressed.emit()
+		filter.select(0)
+		filter.item_selected.emit(0)
+		panel._select_page(1)
+		var ordinary:Dictionary=fixture().groups[1].duplicate(true)
+		ordinary.id="ordinary-outcome"
+		ordinary.title_zh="居民 3 ↔ 居民 4"
+		ordinary.title_en="Resident 3 ↔ Resident 4"
+		ordinary.participants=[{"kind":"resident","id":3},{"kind":"resident","id":4}]
+		# A word in speech/proposal alone is never proof of an outcome.
+		ordinary.turns[0].text_zh="戰鬥、交易、拒絕"
+		ordinary.turns[0].text_en="Fight, trade, decline"
+		ordinary.turns[0].proposal=JSON.stringify({"action":"civilization","choice":"trade"})
+		ordinary.conversation_state="ambient"
+		for item in [
+			["conversation","交談","Conversation"],["argument","爭執","Argument"],
+			["decline","拒絕／分歧","Decline / disagreement"],["help","求助","Request for help"],
+			["trade","交易意圖","Trade intent"],["fight","戰鬥（已觀察）","Fight (observed)"]
+		]:
+			ordinary.outcome_kind=item[0]
+			ordinary.outcome_tick=91 if item[0]!="conversation" else null
+			panel.set_data({"enabled":true,"groups":[ordinary.duplicate(true)]},123)
+			await settle()
+			var expected_outcome:String=item[1] if zh else item[2]
+			check(list.item_count==1 and list.get_item_text(0).begins_with(expected_outcome),"typed ordinary outcome missing from title "+str([zh,item[0]]))
+			check(panel.evidence_text().contains(expected_outcome),"typed ordinary outcome missing in evidence "+str([zh,item[0]]))
+			if ordinary_header!=null:
+				check(ordinary_header.is_visible_in_tree() and ordinary_header.text.contains(expected_outcome),"ordinary outcome omitted from chat")
+			if item[0]!="fight":
+				check(not list.get_item_text(0).contains("戰鬥（已觀察）" if zh else "Fight (observed)"),"speech or intent falsely labeled combat")
+			if item[0] in ["argument","decline","help","trade"]:
+				check(panel.evidence_text().contains("公開意圖" if zh else "Public intent"),"ordinary public intent mislabeled actual action")
+			if item[0]=="fight":
+				check(list.get_item_text(0).contains("91") and panel.evidence_text().contains("91"),"actual combat tick omitted")
+		ordinary.outcome_kind="fight"
+		ordinary.outcome_tick=null
+		panel.set_data({"enabled":true,"groups":[ordinary.duplicate(true)]},123)
+		await settle()
+		check(not list.get_item_text(0).contains("戰鬥（已觀察）" if zh else "Fight (observed)"),"missing combat tick fabricated observed fight")
+		ordinary.outcome_kind="conversation"
+		ordinary.outcome_tick=null
+		ordinary.turns=[]
+		ordinary.conversation_state="awaiting_model"
+		panel.set_data({"enabled":true,"groups":[ordinary.duplicate(true)]},123)
+		await settle()
+		check(list.item_count==1 and panel.selected_turn().is_empty(),"empty real waiting conversation omitted or synthesized speech")
+		if list.item_count==1:
+			check(list.get_item_text(0).contains("等待模型回覆" if zh else "Awaiting model reply"),"waiting model title omitted")
+		check(panel.evidence_text().contains("等待模型回覆" if zh else "Awaiting model reply"),"waiting model evidence omitted")
+		filter.select(1)
+		filter.item_selected.emit(1)
+		await settle()
+		check(list.item_count==0,"empty ordinary group fabricated Model source")
+		filter.select(2)
+		filter.item_selected.emit(2)
+		await settle()
+		check(list.item_count==0 and (ordinary_header==null or not ordinary_header.is_visible_in_tree()),"empty ordinary group fabricated Native source or retained status")
+		filter.select(0)
+		filter.item_selected.emit(0)
+		await settle()
+		for lifecycle in [["awaiting_native",null,"等待原生回覆","Awaiting native reply"],["awaiting_receipt",null,"等待原生結算","Awaiting native receipt"],["closed","departed","已離開","Departed"],["closed","expired","已逾期","Expired"],["closed","urgent","緊急狀態","Urgent situation"],["closed","revoked","授權撤銷","Authorization revoked"],["closed","model_failed","模型未完成回覆","Model reply incomplete"],["closed","no_speech","未提供公開發言","No public speech"],["closed","no_new_speech","沒有新的公開發言","No new public speech"],["closed","model_unavailable","模型無法回覆","Model unavailable"],["closed","not_dispatched","未派發模型請求","Model request not dispatched"],["closed","combat","戰鬥中止交談","Conversation interrupted by combat"],["closed","completed","已結束","Completed"]]:
+			ordinary.conversation_state=lifecycle[0]
+			ordinary.conversation_end_reason=lifecycle[1]
+			panel.set_data({"enabled":true,"groups":[ordinary.duplicate(true)]},123)
+			await settle()
+			var expected_state:String=lifecycle[2] if zh else lifecycle[3]
+			check(list.item_count==1 and list.get_item_text(0).contains(expected_state) and panel.evidence_text().contains(expected_state),"ordinary state not visible "+str([zh,lifecycle[0],lifecycle[1]]))
+			check(panel.selected_turn().is_empty(),"ordinary lifecycle manufactured speech")
+		ordinary.turns=fixture().groups[1].turns.duplicate(true)
+		ordinary.outcome_kind="argument"
+		ordinary.outcome_tick=91
+		ordinary.conversation_state="closed"
+		ordinary.conversation_end_reason="completed"
+		panel.set_data({"enabled":true,"groups":[ordinary.duplicate(true)]},123)
+		search.text="爭執" if zh else "Argument"
+		search.text_changed.emit(search.text)
+		await settle()
+		check(list.item_count==1 and panel.selected_group()=="ordinary-outcome","outcome title not searchable within category")
+		filter.select(1)
+		filter.item_selected.emit(1)
+		await settle()
+		check(list.item_count==0,"outcome search escaped source filter")
+		filter.select(2)
+		filter.item_selected.emit(2)
+		await settle()
+		check(list.item_count==1,"outcome search lost native source match")
+		if ordinary_header!=null:
+			for dims in [Vector2i(720,720),Vector2i(1120,720),Vector2i(1920,1080)]:
+				win.size=dims
+				for px in [12,22,32]:
+					app._set_hud_font_size(px)
+					win._resize()
+					panel._select_page(1)
+					await settle()
+					var visible:=Rect2(Vector2.ZERO,win.size).grow(2)
+					check(ordinary_header.is_visible_in_tree() and visible.encloses(ordinary_header.get_global_rect()),"ordinary status clipped "+str([zh,dims,px]))
+					check(chat.size.y>=44 and visible.encloses(chat.get_global_rect()),"ordinary status leaves no chat area "+str([zh,dims,px]))
+		search.clear()
+		search.text_changed.emit("")
+		filter.select(0)
+		filter.item_selected.emit(0)
+		categories[0].pressed.emit()
 	var raw_fixture={"id":"stale-fixture","actor_kind":"tribe","actor_id":1,"tick":100,"evaluated_tick":251,"observation_age_ticks":151,"response_received":true,"status":"stale","source":"model","model":"fixture","profile":"a","latency_ms":11551,"error_kind":"stale","thinking_strength":"deep","max_output_tokens":512,"timeout_ms":45000,"reasoning_support":"unverified","thinking_enabled":false,"reasoning_budget_applied":null,"available_action_count":3}
 	win._set_dialogue_view(false)
 	win._filtered=[raw_fixture]

@@ -306,3 +306,10 @@
 2. Provider：所有 Meeting intent 必需 speech，精確 closed schema，其他 scope 不變，RED→GREEN。
 3. UI：原生等待及拒絕明細、會議列表結果標籤，真實事件與模型文字分隔，多語尺寸測試。
 4. 整合：獨立審查、Rust/Godot/Python/MCP、適當整合回歸、文件與本機 `[P07-T50-R04]` Commit；不推送。T48-R04 雙向回覆及居民清單標籤另修。
+
+### P07-T48-R04｜居民雙向回覆、對話結果標題
+> 依 DESIGN.md 核准規格；使用 superpowers:test-driven-development、subagent-driven-development、requesting-code-review、verification-before-completion。
+- [x] 封閉公開意圖加入 argue；provider schema 與 parser 先 RED 後 GREEN，既有外交必填發言不變。
+- [x] 原生 ledger 與 runtime 綁定確切雙人、世代、ticket、期待發言者；自然 worker/歷史/授權/取消與 Tick、牆鐘上限；原生回覆、實際事件 outcome；測試交替、同人重派、併行、撤銷、失效、離開、期限與零額外呼叫。
+- [x] UI 識別已觀察戰鬥與公開爭執／拒絕／求助／交易意圖、等待及結束，保留篩選、既有會議結果、雙語窄畫面，先 RED 後 GREEN。
+- [x] 合成 HTTP 回歸及實際原生橋接、Rust 全套 fmt/Clippy、Godot scope、Python、MCP、獨立審查；更新紀錄，本機 Commit；完整標準 smoke 與跨平台 CI 未跑不得聲稱通過。

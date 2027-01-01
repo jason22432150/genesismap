@@ -37,6 +37,134 @@ func drain(w:Object,expected:int)->void:
 		check(w.advance_ticks(1)==1,"world did not advance while waiting")
 		await create_timer(0.025).timeout
 	check(false,"request not completed")
+# Find two real residents whose coordinates are stable at each bounded
+# request/receipt and remain within speaking range during the sequence.
+# Production freshness rejects moving actors; arbitrary pairs are unsuitable.
+func stable_pair(w:Object,ep:String)->Array:
+	var scout=world(ep,false)
+	var frames:Array=[]
+	for i in range(181):
+		var frame:Dictionary={}
+		for r:Dictionary in JSON.parse_string(scout.snapshot_json()).entities:frame[int(r.id)]=r
+		frames.append(frame)
+		scout.advance_ticks(1)
+	for offset in range(160):
+		var frame:Dictionary=frames[offset+1]
+		for id:int in frame:
+			var a:Dictionary=frame[id]
+			if int(a.health)<=35 or int(a.energy)<=10:continue
+			var peer:=-1
+			var best:=5
+			for other:int in frame:
+				var b:Dictionary=frame[other]
+				if id==other or int(b.health)<=0:continue
+				var d:=absi(int(a.x)-int(b.x))+absi(int(a.y)-int(b.y))
+				if d<best or (d==best and other<peer):
+					best=d
+					peer=other
+			if peer<0 or best>4:continue
+			var fixed:=true
+			var slots:=[ [id,1], [id,3], [peer,5] ]
+			for slot:Array in slots:
+				var before:Dictionary=frames[offset+slot[1]].get(slot[0],{})
+				var after:Dictionary=frames[offset+slot[1]+1].get(slot[0],{})
+				if before.is_empty() or after.is_empty() or before.x!=after.x or before.y!=after.y:
+					fixed=false
+			for sample in range(offset+1,offset+8):
+				var left:Dictionary=frames[sample].get(id,{})
+				var right:Dictionary=frames[sample].get(peer,{})
+				if left.is_empty() or right.is_empty():
+					fixed=false
+					break
+				if absi(int(left.x)-int(right.x))+absi(int(left.y)-int(right.y))>4 or int(left.health)<=35 or int(right.health)<=35 or int(left.energy)<=0 or int(right.energy)<=0:
+					fixed=false
+			if fixed:
+				if offset>0:w.advance_ticks(offset)
+				return [id,peer]
+	check(false,"no stationary nearby resident pair")
+	return [1,2]
+func resident_profile(w:Object,ep:String,id:String,actor:int,budget:int)->void:
+	check(w.set_ai_profile_with_options(id,ep,id,false,false,true).is_empty(),"resident localhost profile")
+	check(w.configure_ai_agent(1,actor,id,3600,budget).is_empty(),"resident explicit assignment")
+func first_resident_group(w:Object,actor:int,intent:String)->Dictionary:
+	for g:Dictionary in dialogue(w).groups:
+		if g.kind!="resident":continue
+		for t:Dictionary in g.turns:
+			if t.source=="model" and int(t.speaker_id)==actor and t.intent==intent:return g
+	return {}
+func exact_peer(g:Dictionary,actor:int)->int:
+	for p:Dictionary in g.get("participants",[]):
+		if int(p.id)!=actor:return int(p.id)
+	return -1
+func drain_resident(w:Object,expected:int)->void:
+	# Synthetic transport replies immediately. Wait wall-clock time before
+	# each next Tick so queue timing cannot invalidate otherwise sound facts.
+	var end:=Time.get_ticks_msec()+6000
+	while Time.get_ticks_msec()<end:
+		var st:=status(w)
+		var requests:=0
+		for p:Dictionary in st.profiles:requests+=int(p.requests)
+		if requests==expected and int(st.performance.physical_workers)==0:return
+		check(w.advance_ticks(1)==1,"resident world stalled")
+		await create_timer(0.18).timeout
+	check(false,"resident request not completed")
+func reciprocal_residents(ep:String)->void:
+	var local=world(ep,true)
+	check(local.set_ai_performance_preset(0).is_empty(),"manual-only native fixture")
+	var p:=stable_pair(local,ep)
+	resident_profile(local,ep,"resident-native",p[0],1)
+	check(local.trigger_ai_agent(1,p[0]).is_empty(),"resident native-peer request")
+	await drain_resident(local,1)
+	for i in range(5):local.advance_ticks(1)
+	var g:=first_resident_group(local,p[0],"request_help")
+	p[1]=exact_peer(g,p[0])
+	var turns:Array=g.get("turns",[])
+	var start:=-1
+	for i in range(turns.size()):
+		if turns[i].source=="model" and int(turns[i].speaker_id)==p[0] and turns[i].intent=="request_help":start=i;break
+	check(start>=0 and start+1<turns.size(),"native peer did not answer real model speech")
+	if start>=0 and start+1<turns.size():
+		check(turns[start+1].source=="native" and int(turns[start+1].speaker_id)==p[1],"wrong resident or false model attribution")
+		var interval:=int(turns[start+1].tick)-int(turns[start].tick)
+		check(interval>=2 and interval<=4,"native response timing did not use real Tick")
+	var both=world(ep,true)
+	check(both.set_ai_performance_preset(0).is_empty(),"manual-only model fixture")
+	p=stable_pair(both,ep)
+	resident_profile(both,ep,"resident-first",p[0],2)
+	resident_profile(both,ep,"resident-peer",p[1],1)
+	check(both.trigger_ai_agent(1,p[0]).is_empty(),"first resident request")
+	await drain_resident(both,1)
+	g=first_resident_group(both,p[0],"greet")
+	var actual_peer:=exact_peer(g,p[0])
+	check(actual_peer==p[1],"model dispatch selected a different resident than the deterministic fixture")
+	p[1]=actual_peer
+	check(p[1]>=0,"first speaker has no real counterpart")
+	check(both.trigger_ai_agent(1,p[0]).is_empty(),"ordinary action while waiting")
+	await drain_resident(both,2)
+	var ordinary:Array=[]
+	for row:Dictionary in JSON.parse_string(both.ai_transcript_json()).rows:
+		if row.get("profile")=="resident-first" and row.get("source")=="model":ordinary.append(row)
+	# Native movement may invalidate the second ordinary action before its
+	# worker returns. The important invariant is that dialogue does not
+	# cancel or bypass ordinary native validation: exact response and receipt
+	# still exist, either accepted or correctly rejected as stale.
+	check(ordinary.size()==2,"ordinary action receipt missing")
+	if ordinary.size()==2:
+		var row:Dictionary=ordinary[1]
+		check(row.get("response_received")==true and row.get("evaluated_tick")!=null and JSON.parse_string(str(row.get("response")))=={"action":"wait"} and ((row.get("status")=="accepted" and row.get("error_kind")==null) or (row.get("status")=="stale" and row.get("error_kind")=="stale")),"ordinary action bypassed native validation")
+		print("RESIDENT_ORDINARY_ACTION_RECEIPT ",row.get("status"))
+
+	check(both.trigger_ai_agent(1,p[1]).is_empty(),"expected peer request")
+	await drain_resident(both,3)
+	g=first_resident_group(both,p[0],"greet")
+	turns=g.get("turns",[])
+	var spoken:Array=[]
+	for t:Dictionary in turns:
+		if t.source=="model" and not str(t.intent).is_empty():spoken.append(t)
+	check(spoken.size()==2,"expected exactly two public model turns")
+	if spoken.size()==2:
+		check(int(spoken[0].speaker_id)==p[0] and int(spoken[1].speaker_id)==p[1] and spoken[1].intent=="argue","peer did not genuinely reply")
+		check(g.get("outcome_kind")=="argument" and int(g.get("outcome_tick",-1))==int(spoken[1].tick),"typed argument result not produced by actual speech")
 func run():
 	var args:=OS.get_cmdline_user_args()
 	if args.size() not in [1,2]:push_error("missing fixture port");quit(1);return
@@ -80,7 +208,8 @@ func run():
 	check(revoked.set_ai_dialogue_mode(false).is_empty() and revoked.set_ai_dialogue_mode(true).is_empty(),"mode reset")
 	await drain(revoked,1)
 	check(model_turns(revoked).is_empty(),"old in-flight dialogue reappeared after disable/re-enable")
-	# Optional native capture of the actual six-request fixture (not real LLM inference).
+	await reciprocal_residents(ep)
+	# Optional native capture of the actual tribe fixture (not real LLM inference).
 	if args.size()==2 and DisplayServer.get_name()!="headless" and failures.is_empty():
 		root.size=Vector2i(1120,720)
 		var app=load("res://main.tscn").instantiate()

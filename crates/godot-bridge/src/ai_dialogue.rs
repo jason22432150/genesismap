@@ -776,6 +776,457 @@ mod tests {
         assert!(!ledger.view().contains("disabled-marker"));
     }
     #[test]
+    fn resident_model_turn_claim_blocks_duplicate_speaker_and_native_peer_replies() {
+        let mut snap = fixture(100).snapshot();
+        for r in &mut snap.entities {
+            r.x = 4;
+            r.y = 6;
+            r.hunger = 10;
+            r.energy = 90;
+        }
+        let sim = Simulation::restore(snap.clone()).unwrap();
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        let actor = AgentId::Resident(1);
+        let peer = AgentId::Resident(2);
+        let ticket = Ticket {
+            agent: actor,
+            serial: 10,
+            revision: 1,
+        };
+        let auth = std::collections::BTreeMap::from([(
+            actor,
+            ResidentAuthorization {
+                assignment: 1,
+                external: true,
+                eligible: true,
+            },
+        )]);
+        let ctx = ledger
+            .claim_resident_context(&sim, ticket, 1, 0, &auth)
+            .unwrap();
+        assert_eq!(ctx.input["peer"]["id"], 2);
+        assert!(ledger
+            .claim_resident_context(
+                &sim,
+                Ticket {
+                    serial: 11,
+                    ..ticket
+                },
+                1,
+                0,
+                &auth
+            )
+            .is_none());
+        ledger.record_bound_resident(
+            &sim,
+            &ctx.key,
+            ticket,
+            "greet",
+            "Hi there.",
+            "wait",
+            "accepted",
+            None,
+            Some(&ctx.input),
+            0,
+        );
+        assert!(ledger
+            .claim_resident_context(
+                &sim,
+                Ticket {
+                    serial: 12,
+                    ..ticket
+                },
+                1,
+                0,
+                &auth
+            )
+            .is_none());
+        for offset in 1..=4 {
+            snap.tick = sim.tick() + offset;
+            ledger.advance_model_residents(
+                &Simulation::restore(snap.clone()).unwrap(),
+                offset,
+                &auth,
+            );
+        }
+        let group = ledger
+            .groups
+            .iter()
+            .find(|g| g.pair == Pair::new(actor, peer).unwrap())
+            .unwrap();
+        assert_eq!(group.turns.len(), 2);
+        assert_eq!(group.turns[1].speaker, peer);
+        assert!(group.turns[1].serial.is_none());
+        assert_eq!(group.turns[1].facts.as_ref().unwrap()["actor"]["id"], 2);
+    }
+
+    fn colocated_residents() -> genesis_core::Snapshot {
+        let mut snap = fixture(100).snapshot();
+        for r in &mut snap.entities {
+            r.x = 4;
+            r.y = 6;
+            r.hunger = 10;
+            r.energy = 90;
+            r.activity = genesis_core::Activity::Idle;
+        }
+        snap
+    }
+
+    #[test]
+    fn model_residents_alternate_exact_ticket_and_typed_combat_outcome() {
+        let snap = colocated_residents();
+        let sim = Simulation::restore(snap).unwrap();
+        let a = AgentId::Resident(1);
+        let b = AgentId::Resident(2);
+        let auth = BTreeMap::from([
+            (
+                a,
+                ResidentAuthorization {
+                    assignment: 1,
+                    external: true,
+                    eligible: true,
+                },
+            ),
+            (
+                b,
+                ResidentAuthorization {
+                    assignment: 2,
+                    external: true,
+                    eligible: true,
+                },
+            ),
+        ]);
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        let ticket = Ticket {
+            agent: a,
+            serial: 1,
+            revision: 1,
+        };
+        ledger.native_turn(
+            Pair::new(a, b).unwrap(),
+            a,
+            sim.tick().saturating_sub(1),
+            "argue",
+            ("較早的爭論".into(), "Earlier disagreement".into()),
+            None,
+        );
+        let ctx = ledger
+            .claim_resident_context(&sim, ticket, 1, 0, &auth)
+            .unwrap();
+        let reply = Ticket {
+            agent: b,
+            serial: 2,
+            revision: 2,
+        };
+        assert!(ledger
+            .claim_resident_context(&sim, reply, 1, 0, &auth)
+            .is_none());
+        ledger.record_bound_resident(
+            &sim,
+            &ctx.key,
+            ticket,
+            "argue",
+            "I disagree.",
+            "wait",
+            "queued",
+            None,
+            Some(&ctx.input),
+            0,
+        );
+        let group = ledger.groups.front_mut().unwrap();
+        assert_eq!(group.outcome_kind, "argument");
+        // The action can fail independently of the already accepted public
+        // speech. Preserve its exact semantic speaker and tick at history=1.
+        group.turns.back_mut().unwrap().status = "rejected".into();
+        let response = ledger
+            .claim_resident_context(&sim, reply, 1, 1, &auth)
+            .unwrap();
+        assert_eq!(
+            response.input["previous_turns"],
+            json!([{"speaker_kind":"resident","speaker_id":1,"tick":sim.tick(),"intent":"argue"}])
+        );
+        assert!(!response.input.to_string().contains("I disagree"));
+        ledger.record_bound_resident(
+            &sim,
+            &response.key,
+            reply,
+            "decline",
+            "No, thank you.",
+            "wait",
+            "accepted",
+            None,
+            Some(&response.input),
+            1,
+        );
+        let event = |target, damage| Event {
+            tick: sim.tick(),
+            kind: EventKind::Combat {
+                event: genesis_core::CombatEvent::Engaged {
+                    attacker_id: 1,
+                    defender_id: target,
+                    damage,
+                },
+            },
+        };
+        ledger.observe_resident_combat(&[event(3, 1), event(2, 0)]);
+        assert_ne!(ledger.groups[0].outcome_kind, "fight");
+        ledger.observe_resident_combat(&[event(2, 5)]);
+        let g = &ledger.groups[0];
+        assert_eq!(g.outcome_kind, "fight");
+        assert_eq!(g.outcome_tick, Some(sim.tick()));
+        assert_eq!(g.conversation_end_reason, Some("combat"));
+        assert_eq!(
+            g.turns.iter().map(|t| t.speaker).collect::<Vec<_>>(),
+            vec![a, a, b]
+        );
+    }
+
+    #[test]
+    fn resident_claims_expire_on_host_receipt_and_do_not_resume_after_departure_or_reassignment() {
+        for reason in ["expired", "departed", "revoked"] {
+            let mut snap = colocated_residents();
+            let sim = Simulation::restore(snap.clone()).unwrap();
+            let actor = AgentId::Resident(1);
+            let ticket = Ticket {
+                agent: actor,
+                serial: 4,
+                revision: 1,
+            };
+            let mut auth = BTreeMap::from([(
+                actor,
+                ResidentAuthorization {
+                    assignment: 1,
+                    external: true,
+                    eligible: true,
+                },
+            )]);
+            let mut ledger = DialogueLedger::default();
+            ledger.set_enabled(true);
+            assert!(ledger
+                .claim_resident_context(&sim, ticket, 0, 0, &auth)
+                .is_none());
+            let ctx = ledger
+                .claim_resident_context(&sim, ticket, 1, 0, &auth)
+                .unwrap();
+            if reason == "departed" {
+                snap.entities.iter_mut().find(|r| r.id == 2).unwrap().x = 120;
+                ledger.advance_model_residents(&Simulation::restore(snap).unwrap(), 1, &auth);
+            } else if reason == "revoked" {
+                auth.get_mut(&actor).unwrap().assignment = 2;
+                ledger.advance_model_residents(&sim, 1, &auth);
+            }
+            ledger.record_bound_resident(
+                &sim,
+                &ctx.key,
+                ticket,
+                "greet",
+                "late-marker",
+                "wait",
+                "accepted",
+                None,
+                Some(&ctx.input),
+                if reason == "expired" {
+                    MODEL_RESIDENT_MS
+                } else {
+                    2
+                },
+            );
+            assert!(!ledger.view().contains("late-marker"));
+            assert_eq!(ledger.groups[0].conversation_end_reason, Some(reason));
+            assert!(ledger.groups[0].model_resident.is_none());
+        }
+    }
+
+    #[test]
+    fn same_pair_new_generation_gets_a_native_reply_again() {
+        let mut snap = colocated_residents();
+        let actor = AgentId::Resident(1);
+        let auth = BTreeMap::from([(
+            actor,
+            ResidentAuthorization {
+                assignment: 1,
+                external: true,
+                eligible: true,
+            },
+        )]);
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        for generation in 0..2u64 {
+            let sim = Simulation::restore(snap.clone()).unwrap();
+            let now = generation * MODEL_RESIDENT_MS;
+            let ticket = Ticket {
+                agent: actor,
+                serial: generation + 1,
+                revision: 1,
+            };
+            let ctx = ledger
+                .claim_resident_context(&sim, ticket, 1, now, &auth)
+                .unwrap();
+            ledger.record_bound_resident(
+                &sim,
+                &ctx.key,
+                ticket,
+                "greet",
+                "Hello.",
+                "wait",
+                "accepted",
+                None,
+                Some(&ctx.input),
+                now,
+            );
+            for _ in 0..4 {
+                snap.tick += 1;
+                ledger.advance_model_residents(
+                    &Simulation::restore(snap.clone()).unwrap(),
+                    now + 1,
+                    &auth,
+                );
+            }
+            ledger.advance_model_residents(
+                &Simulation::restore(snap.clone()).unwrap(),
+                now + MODEL_RESIDENT_MS,
+                &auth,
+            );
+        }
+        let g = &ledger.groups[0];
+        assert_eq!(g.turns.len(), 4);
+        assert_eq!(g.turns[1].text_zh, g.turns[3].text_zh);
+        assert!(g.turns[1].serial.is_none() && g.turns[3].serial.is_none());
+    }
+
+    #[test]
+    fn resident_session_caps_urgency_and_external_unavailability_are_bounded() {
+        let mut snap = colocated_residents();
+        let sim = Simulation::restore(snap.clone()).unwrap();
+        let mut auth: BTreeMap<_, _> = (1..=10)
+            .map(|id| {
+                (
+                    AgentId::Resident(id),
+                    ResidentAuthorization {
+                        assignment: id,
+                        external: true,
+                        eligible: true,
+                    },
+                )
+            })
+            .collect();
+        let mut ledger = DialogueLedger::default();
+        ledger.set_enabled(true);
+        for id in [1, 3, 5, 7] {
+            let t = Ticket {
+                agent: AgentId::Resident(id),
+                serial: id,
+                revision: id,
+            };
+            assert!(ledger
+                .claim_resident_context(&sim, t, 1, 0, &auth)
+                .is_some());
+        }
+        assert!(ledger
+            .claim_resident_context(
+                &sim,
+                Ticket {
+                    agent: AgentId::Resident(9),
+                    serial: 9,
+                    revision: 9
+                },
+                1,
+                0,
+                &auth
+            )
+            .is_none());
+        assert_eq!(
+            ledger
+                .groups
+                .iter()
+                .filter(|g| g.model_resident.is_some())
+                .count(),
+            4
+        );
+        ledger.clear_world();
+        let a = AgentId::Resident(1);
+        let b = AgentId::Resident(2);
+        let t = Ticket {
+            agent: a,
+            serial: 11,
+            revision: 1,
+        };
+        let ctx = ledger.claim_resident_context(&sim, t, 1, 0, &auth).unwrap();
+        ledger.record_bound_resident(
+            &sim,
+            &ctx.key,
+            t,
+            "greet",
+            "Hello.",
+            "wait",
+            "accepted",
+            None,
+            Some(&ctx.input),
+            0,
+        );
+        auth.get_mut(&b).unwrap().eligible = false;
+        ledger.advance_model_residents(&sim, 1, &auth);
+        assert_eq!(
+            ledger.groups[0].conversation_end_reason,
+            Some("model_unavailable")
+        );
+        assert_eq!(
+            ledger.groups[0].turns.len(),
+            1,
+            "unavailable model must never be impersonated by native reply"
+        );
+        ledger.clear_world();
+        auth.get_mut(&b).unwrap().eligible = true;
+        for serial in 20..28 {
+            let actor = if serial % 2 == 0 { a } else { b };
+            let t = Ticket {
+                agent: actor,
+                serial,
+                revision: actor.subject(),
+            };
+            let ctx = ledger.claim_resident_context(&sim, t, 1, 0, &auth).unwrap();
+            ledger.record_bound_resident(
+                &sim,
+                &ctx.key,
+                t,
+                "discuss",
+                "Our plans differ.",
+                "wait",
+                "accepted",
+                None,
+                Some(&ctx.input),
+                0,
+            );
+        }
+        assert_eq!(ledger.groups[0].turns.len(), 8);
+        assert_eq!(ledger.groups[0].conversation_end_reason, Some("completed"));
+        let t = Ticket {
+            agent: a,
+            serial: 30,
+            revision: 1,
+        };
+        let ctx = ledger.claim_resident_context(&sim, t, 1, 2, &auth).unwrap();
+        snap.entities.iter_mut().find(|r| r.id == 2).unwrap().hunger = 100;
+        snap.entities.iter_mut().find(|r| r.id == 2).unwrap().food = 0;
+        ledger.advance_model_residents(&Simulation::restore(snap).unwrap(), 3, &auth);
+        ledger.record_bound_resident(
+            &sim,
+            &ctx.key,
+            t,
+            "greet",
+            "urgent-late",
+            "wait",
+            "accepted",
+            None,
+            Some(&ctx.input),
+            4,
+        );
+        assert_eq!(ledger.groups[0].conversation_end_reason, Some("urgent"));
+        assert!(!ledger.view().contains("urgent-late"));
+    }
+    #[test]
     fn recent_counterpart_takes_priority_over_nearest_tie() {
         let sim = fixture(150);
         let mut ledger = DialogueLedger::default();
@@ -915,7 +1366,7 @@ use genesis_core::{
     DiplomaticEvent, EconomyEvent, Event, EventKind, RelationStatus, Resident, Simulation, Tribe,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_GROUPS: usize = 24;
 const MAX_TURNS: usize = 16;
@@ -924,6 +1375,10 @@ const MAX_SEEN: usize = MAX_GROUPS * MAX_TURNS * 2;
 const DIALOGUE_INTERVAL: u64 = 12;
 const RESIDENT_RANGE: u64 = 4;
 const TRIBE_RANGE: u64 = 24;
+const MODEL_RESIDENT_SESSIONS: usize = 4;
+const MODEL_RESIDENT_TURNS: u8 = 8;
+const MODEL_RESIDENT_TICKS: u64 = 360;
+const MODEL_RESIDENT_MS: u64 = 90_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Pair {
@@ -1197,6 +1652,37 @@ enum NativeEventTopic {
     Trade,
     Relation(RelationStatus),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentAuthorization {
+    pub assignment: u64,
+    pub external: bool,
+    pub eligible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentPhase {
+    AwaitModel,
+    Reserved(Ticket),
+    AwaitNative(u64),
+}
+
+#[derive(Clone, Debug)]
+struct ModelResidentSession {
+    generation: u64,
+    expected: AgentId,
+    phase: ResidentPhase,
+    auth: [Option<ResidentAuthorization>; 2],
+    deadline_tick: u64,
+    deadline_ms: u64,
+    turns: u8,
+    last_intent: String,
+    /// A verified speech can be answered while its independent native action
+    /// remains queued. The public action status is never changed here.
+    last_speaker: Option<AgentId>,
+    last_tick: u64,
+    native_lines: Vec<&'static str>,
+}
 struct Group {
     pair: Pair,
     turns: VecDeque<Turn>,
@@ -1206,8 +1692,34 @@ struct Group {
     // Coalesce repeated observations until the next bounded native sample;
     // the actual event list remains separate evidence.
     pending_native_event: Option<(u64, NativeEventTopic)>,
+    model_resident: Option<ModelResidentSession>,
+    conversation_end_reason: Option<&'static str>,
+    outcome_kind: &'static str,
+    outcome_tick: Option<u64>,
 }
 impl Group {
+    fn close_model_resident(&mut self, reason: &'static str) -> bool {
+        if self.model_resident.take().is_none() {
+            return false;
+        }
+        self.conversation_end_reason = Some(reason);
+        true
+    }
+    fn record_intent(&mut self, intent: &str, tick: u64) {
+        let outcome = match intent {
+            "argue" => "argument",
+            "decline" => "decline",
+            "ask_aid" | "request_help" => "help",
+            "offer_trade" => "trade",
+            _ => return,
+        };
+        if self.outcome_kind != "fight"
+            && (self.outcome_kind != "argument" || outcome == "argument")
+        {
+            self.outcome_kind = outcome;
+            self.outcome_tick = Some(tick);
+        }
+    }
     fn pending_peer_model(&self, actor: AgentId, tick: u64) -> Option<(usize, &Turn)> {
         let peer = self.pair.peer(actor)?;
         let (index, last) = self.turns.iter().enumerate().rev().find(|(_, t)| {
@@ -1225,7 +1737,7 @@ impl Group {
         (last.speaker == peer && tick.saturating_sub(last.tick) <= 360).then_some((index, last))
     }
     fn native_only(&self) -> bool {
-        self.turns.iter().all(|turn| turn.serial.is_none())
+        self.model_resident.is_none() && self.turns.iter().all(|turn| turn.serial.is_none())
     }
     fn has_queued_model(&self) -> bool {
         self.turns
@@ -1264,7 +1776,13 @@ impl Group {
             "Resident"
         };
         let (a, b) = (self.pair.first.subject(), self.pair.second.subject());
-        json!({"id":self.pair.key(),"title_zh":format!("{label} {a} ↔ {label} {b}"),"title_en":format!("{english} {a} ↔ {english} {b}"),"kind":kind(self.pair.first),"participants":[{"kind":kind(self.pair.first),"id":a},{"kind":kind(self.pair.second),"id":b}],"turns":self.turns.iter().map(Turn::view).collect::<Vec<_>>(),"events":self.events})
+        let conversation_state = match self.model_resident.as_ref().map(|s| s.phase) {
+            Some(ResidentPhase::AwaitModel | ResidentPhase::Reserved(_)) => "awaiting_model",
+            Some(ResidentPhase::AwaitNative(_)) => "awaiting_native",
+            None if self.conversation_end_reason.is_some() => "closed",
+            None => "ambient",
+        };
+        json!({"id":self.pair.key(),"title_zh":format!("{label} {a} ↔ {label} {b}"),"title_en":format!("{english} {a} ↔ {english} {b}"),"kind":kind(self.pair.first),"participants":[{"kind":kind(self.pair.first),"id":a},{"kind":kind(self.pair.second),"id":b}],"turns":self.turns.iter().map(Turn::view).collect::<Vec<_>>(),"events":self.events,"outcome_kind":self.outcome_kind,"outcome_tick":self.outcome_tick,"conversation_state":conversation_state,"conversation_end_reason":self.conversation_end_reason})
     }
 }
 #[derive(Default)]
@@ -1275,6 +1793,7 @@ pub(crate) struct DialogueLedger {
     seen: VecDeque<u64>,
     last_native_tick: Option<u64>,
     resident_conversation: Option<ResidentConversation>,
+    next_generation: u64,
 }
 impl DialogueLedger {
     pub(crate) fn enabled(&self) -> bool {
@@ -1295,10 +1814,25 @@ impl DialogueLedger {
     }
     pub(crate) fn reset_assignments(&mut self) {
         let mut changed = false;
+        for group in &mut self.groups {
+            changed |= group.close_model_resident("revoked");
+        }
         for turn in self.groups.iter_mut().flat_map(|g| g.turns.iter_mut()) {
             if turn.serial.is_some() && turn.status == "queued" {
                 turn.status = "outcome_untracked".to_owned();
                 changed = true;
+            }
+        }
+        if changed {
+            self.touch();
+        }
+    }
+
+    pub(crate) fn revoke_resident_actor(&mut self, actor: AgentId) {
+        let mut changed = false;
+        for group in &mut self.groups {
+            if group.pair.peer(actor).is_some() {
+                changed |= group.close_model_resident("revoked");
             }
         }
         if changed {
@@ -1348,7 +1882,11 @@ impl DialogueLedger {
                 .position(Group::native_only)
                 .or_else(|| {
                     model
-                        .then(|| self.groups.iter().position(|g| !g.has_queued_model()))
+                        .then(|| {
+                            self.groups
+                                .iter()
+                                .position(|g| g.model_resident.is_none() && !g.has_queued_model())
+                        })
                         .flatten()
                 })?;
             self.groups.remove(evict);
@@ -1360,6 +1898,10 @@ impl DialogueLedger {
             last_native_state: None,
             last_resident_topic: None,
             pending_native_event: None,
+            model_resident: None,
+            conversation_end_reason: None,
+            outcome_kind: "conversation",
+            outcome_tick: None,
         });
         self.groups.back_mut()
     }
@@ -1369,7 +1911,7 @@ impl DialogueLedger {
         actor: AgentId,
         max_turns: usize,
     ) -> Option<DialogueContext> {
-        if !self.enabled {
+        if !self.enabled || max_turns == 0 {
             return None;
         }
         // Respond to a recent physically relevant counterpart rather than
@@ -1442,6 +1984,369 @@ impl DialogueLedger {
             input: json!({"group_id":key,"actor":own,"peer":peer,"previous_turns":previous}),
             key,
         })
+    }
+
+    fn resident_busy(&self, actor: AgentId) -> bool {
+        self.groups
+            .iter()
+            .any(|g| g.model_resident.is_some() && g.pair.peer(actor).is_some())
+    }
+
+    fn resident_auth(
+        pair: Pair,
+        auth: &BTreeMap<AgentId, ResidentAuthorization>,
+    ) -> [Option<ResidentAuthorization>; 2] {
+        [
+            auth.get(&pair.first).copied(),
+            auth.get(&pair.second).copied(),
+        ]
+    }
+
+    fn same_resident_auth(
+        a: [Option<ResidentAuthorization>; 2],
+        b: [Option<ResidentAuthorization>; 2],
+    ) -> bool {
+        a.map(|v| v.map(|v| (v.assignment, v.external)))
+            == b.map(|v| v.map(|v| (v.assignment, v.external)))
+    }
+
+    fn pair_problem(sim: &Simulation, pair: Pair) -> Option<&'static str> {
+        let Some((a, b)) = sim.resident_pair(pair.first.subject(), pair.second.subject()) else {
+            return Some("departed");
+        };
+        if a.health == 0 || b.health == 0 || distance((a.x, a.y), (b.x, b.y)) > RESIDENT_RANGE {
+            return Some("departed");
+        }
+        if !can_converse(&a, &b) {
+            return Some("urgent");
+        }
+        None
+    }
+
+    /// Bound only an existing ordinary dispatch; there is no call or charge here.
+    /// A participant can own just one resident session at once, even when two
+    /// worker dispatches are constructed in the same host Tick.
+    pub(crate) fn claim_resident_context(
+        &mut self,
+        sim: &Simulation,
+        ticket: Ticket,
+        max_turns: usize,
+        now: u64,
+        auth: &BTreeMap<AgentId, ResidentAuthorization>,
+    ) -> Option<DialogueContext> {
+        if !self.enabled
+            || max_turns == 0
+            || !matches!(ticket.agent, AgentId::Resident(_))
+            || !auth.get(&ticket.agent).is_some_and(|a| a.external)
+        {
+            return None;
+        }
+        let actor = ticket.agent;
+        let existing = self
+            .groups
+            .iter()
+            .find(|g| g.model_resident.is_some() && g.pair.peer(actor).is_some())
+            .map(|g| g.pair);
+        let pair = if let Some(pair) = existing {
+            let group = self.groups.iter().find(|g| g.pair == pair)?;
+            let session = group.model_resident.as_ref()?;
+            if session.expected != actor
+                || session.phase != ResidentPhase::AwaitModel
+                || now >= session.deadline_ms
+                || sim.tick() >= session.deadline_tick
+                || !Self::same_resident_auth(session.auth, Self::resident_auth(pair, auth))
+                || Self::pair_problem(sim, pair).is_some()
+            {
+                return None;
+            }
+            pair
+        } else {
+            if self
+                .groups
+                .iter()
+                .filter(|g| g.model_resident.is_some())
+                .count()
+                >= MODEL_RESIDENT_SESSIONS
+            {
+                return None;
+            }
+            let residents = sim.residents();
+            let a = residents.iter().find(|r| r.id == actor.subject())?;
+            let b = residents
+                .iter()
+                .filter(|r| r.id != a.id && can_converse(a, r))
+                .filter(|r| !self.resident_busy(AgentId::Resident(r.id)))
+                .filter(|r| {
+                    !auth
+                        .get(&AgentId::Resident(r.id))
+                        .is_some_and(|p| p.external && !p.eligible)
+                })
+                .min_by_key(|r| (distance((a.x, a.y), (r.x, r.y)), r.id))?;
+            Pair::new(actor, AgentId::Resident(b.id))?
+        };
+        let peer = pair.peer(actor)?;
+        let (a, b) = sim.resident_pair(actor.subject(), peer.subject())?;
+        if !can_converse(&a, &b) {
+            return None;
+        }
+        let key = pair.key();
+        let cap = max_turns.min(MAX_TURNS);
+        let generation = if let Some(group) = self
+            .groups
+            .iter()
+            .find(|g| g.pair == pair)
+            .and_then(|g| g.model_resident.as_ref())
+        {
+            group.generation
+        } else {
+            self.next_generation = self.next_generation.checked_add(1)?;
+            self.next_generation
+        };
+        let group = self.group(pair, true)?;
+        if group.model_resident.is_none() {
+            group.model_resident = Some(ModelResidentSession {
+                generation,
+                expected: actor,
+                phase: ResidentPhase::AwaitModel,
+                auth: Self::resident_auth(pair, auth),
+                deadline_tick: sim.tick().saturating_add(MODEL_RESIDENT_TICKS),
+                deadline_ms: now.saturating_add(MODEL_RESIDENT_MS),
+                turns: 0,
+                last_intent: String::new(),
+                last_speaker: None,
+                last_tick: sim.tick(),
+                native_lines: Vec::new(),
+            });
+            group.conversation_end_reason = None;
+            group.outcome_kind = "conversation";
+            group.outcome_tick = None;
+        }
+        let session = group.model_resident.as_mut()?;
+        let mut previous: Vec<_> = group
+            .turns
+            .iter()
+            .rev()
+            .filter_map(Turn::context)
+            .take(cap)
+            .collect();
+        previous.reverse();
+        // Latest accepted public speech remains the exact semantic reply target,
+        // even if the independent queued native action is later rejected.
+        if let Some(last) = session.last_speaker {
+            let last_value = json!({"speaker_kind":"resident","speaker_id":last.subject(),"tick":session.last_tick,"intent":session.last_intent});
+            if !previous.last().is_some_and(|v| {
+                v["speaker_id"].as_u64() == Some(last.subject())
+                    && v["tick"].as_u64() == Some(session.last_tick)
+                    && v["intent"] == session.last_intent
+            }) {
+                if previous.len() == cap {
+                    previous.remove(0);
+                }
+                previous.push(last_value);
+            }
+        }
+        session.phase = ResidentPhase::Reserved(ticket);
+        if self
+            .resident_conversation
+            .is_some_and(|c| c.pair.peer(actor).is_some() || c.pair.peer(peer).is_some())
+        {
+            self.resident_conversation = None;
+        }
+        self.touch();
+        Some(DialogueContext {
+            key: key.clone(),
+            input: json!({"group_id":key,"generation":generation.to_string(),"actor":resident_facts(&a,&b),"peer":resident_facts(&b,&a),"previous_turns":previous}),
+        })
+    }
+
+    pub(crate) fn close_resident_ticket(&mut self, ticket: Ticket, reason: &'static str) {
+        let mut changed = false;
+        for group in &mut self.groups {
+            if group
+                .model_resident
+                .as_ref()
+                .is_some_and(|s| s.phase == ResidentPhase::Reserved(ticket))
+            {
+                changed |= group.close_model_resident(reason);
+            }
+        }
+        if changed {
+            self.touch();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_bound_resident(
+        &mut self,
+        sim: &Simulation,
+        key: &str,
+        ticket: Ticket,
+        intent: &str,
+        text: &str,
+        proposal: &str,
+        status: &str,
+        reason: Option<&str>,
+        context: Option<&Value>,
+        now: u64,
+    ) {
+        let Some(pair) = Pair::parse(key) else {
+            return;
+        };
+        let Some(index) = self.groups.iter().position(|g| {
+            g.pair == pair
+                && g.model_resident.as_ref().is_some_and(|s| {
+                    s.phase == ResidentPhase::Reserved(ticket)
+                        && context
+                            .and_then(|c| c.get("generation"))
+                            .and_then(Value::as_str)
+                            == Some(s.generation.to_string().as_str())
+                })
+        }) else {
+            return;
+        };
+        let expired = self.groups[index]
+            .model_resident
+            .as_ref()
+            .is_some_and(|s| now >= s.deadline_ms || sim.tick() >= s.deadline_tick);
+        if expired {
+            self.close_resident_ticket(ticket, "expired");
+            return;
+        }
+        if let Some(problem) = Self::pair_problem(sim, pair) {
+            self.close_resident_ticket(ticket, problem);
+            return;
+        }
+        self.record_model(
+            sim, key, ticket, intent, text, proposal, status, reason, context,
+        );
+        let said = self.groups[index].turns.back().is_some_and(|t| {
+            t.serial == Some(ticket.serial)
+                && !t.intent.is_empty()
+                && matches!(t.status.as_str(), "accepted" | "queued")
+        });
+        if !said {
+            self.close_resident_ticket(
+                ticket,
+                if matches!(status, "accepted" | "queued") {
+                    "no_speech"
+                } else {
+                    "model_failed"
+                },
+            );
+            return;
+        }
+        let group = &mut self.groups[index];
+        let session = group
+            .model_resident
+            .as_mut()
+            .expect("bound resident session");
+        session.turns += 1;
+        session.last_intent = intent.to_owned();
+        session.last_speaker = Some(ticket.agent);
+        session.last_tick = sim.tick();
+        session.expected = pair.peer(ticket.agent).expect("bound peer");
+        if session.turns >= MODEL_RESIDENT_TURNS {
+            group.close_model_resident("completed");
+        } else {
+            let peer_auth = session.auth[usize::from(session.expected == pair.second)];
+            session.phase = if peer_auth.is_some_and(|a| a.external) {
+                ResidentPhase::AwaitModel
+            } else {
+                ResidentPhase::AwaitNative(sim.tick().saturating_add(2 + ticket.serial % 3))
+            };
+        }
+        self.touch();
+    }
+
+    pub(crate) fn advance_model_residents(
+        &mut self,
+        sim: &Simulation,
+        now: u64,
+        auth: &BTreeMap<AgentId, ResidentAuthorization>,
+    ) {
+        let mut native_replies = Vec::new();
+        let mut changed = false;
+        for group in &mut self.groups {
+            let Some(s) = group.model_resident.as_ref() else {
+                continue;
+            };
+            let current = Self::resident_auth(group.pair, auth);
+            let reason = if now >= s.deadline_ms || sim.tick() >= s.deadline_tick {
+                Some("expired")
+            } else if !Self::same_resident_auth(s.auth, current) {
+                Some("revoked")
+            } else if s.phase == ResidentPhase::AwaitModel
+                && auth
+                    .get(&s.expected)
+                    .is_some_and(|a| a.external && !a.eligible)
+            {
+                Some("model_unavailable")
+            } else {
+                Self::pair_problem(sim, group.pair)
+            };
+            if let Some(reason) = reason {
+                changed |= group.close_model_resident(reason);
+                continue;
+            }
+            if matches!(s.phase,ResidentPhase::AwaitNative(due) if sim.tick()>=due) {
+                native_replies.push((group.pair, s.expected, s.generation, s.last_intent.clone()));
+            }
+        }
+        if changed {
+            self.touch();
+        }
+        for (pair, speaker, generation, intent) in native_replies {
+            let Some(other) = pair.peer(speaker) else {
+                continue;
+            };
+            let Some((a, b)) = sim.resident_pair(speaker.subject(), other.subject()) else {
+                continue;
+            };
+            let (reply, zh, en) = resident_reply(sim, &a, &b, &intent);
+            let facts = Some(
+                json!({"actor":resident_dialogue_facts(sim,&a,&b),"peer":resident_dialogue_facts(sim,&b,&a)}),
+            );
+            let repeated = self
+                .groups
+                .iter()
+                .find(|g| g.pair == pair)
+                .and_then(|g| g.model_resident.as_ref())
+                .is_some_and(|s| s.generation == generation && s.native_lines.contains(&zh));
+            let pushed = !repeated
+                && self.native_turn(
+                    pair,
+                    speaker,
+                    sim.tick(),
+                    reply,
+                    (zh.into(), en.into()),
+                    facts,
+                );
+            let Some(group) = self.groups.iter_mut().find(|g| g.pair == pair) else {
+                continue;
+            };
+            let Some(s) = group
+                .model_resident
+                .as_mut()
+                .filter(|s| s.generation == generation)
+            else {
+                continue;
+            };
+            if !pushed {
+                group.close_model_resident("no_new_speech");
+            } else {
+                s.native_lines.push(zh);
+                s.turns += 1;
+                s.last_intent = reply.into();
+                s.last_speaker = Some(speaker);
+                s.last_tick = sim.tick();
+                s.expected = other;
+                s.phase = ResidentPhase::AwaitModel;
+                if s.turns >= MODEL_RESIDENT_TURNS {
+                    group.close_model_resident("completed");
+                }
+            }
+            self.touch();
+        }
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_model(
@@ -1523,7 +2428,15 @@ impl DialogueLedger {
             serial: Some(ticket.serial),
             facts: context.and_then(|c| sanitized_dispatch_facts(c, pair, ticket.agent)),
         };
-        if !self.group(pair, true).is_some_and(|group| group.push(turn)) {
+        if !self.group(pair, true).is_some_and(|group| {
+            if !group.push(turn) {
+                return false;
+            }
+            if speech {
+                group.record_intent(intent, sim.tick());
+            }
+            true
+        }) {
             return;
         }
         self.seen.push_back(ticket.serial);
@@ -1604,6 +2517,7 @@ impl DialogueLedger {
         }) {
             return false;
         }
+        group.record_intent(intent, tick);
         self.touch();
         true
     }
@@ -1733,7 +2647,10 @@ impl DialogueLedger {
         b: &Resident,
         tick: u64,
     ) {
-        if !can_converse(a, b) {
+        if !can_converse(a, b)
+            || self.resident_busy(AgentId::Resident(a.id))
+            || self.resident_busy(AgentId::Resident(b.id))
+        {
             return;
         }
         let pair = Pair::new(AgentId::Resident(a.id), AgentId::Resident(b.id))
@@ -1829,10 +2746,76 @@ impl DialogueLedger {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_native(&mut self, sim: &Simulation, events: &[Event]) {
+        self.observe_native_with_auth(sim, events, &BTreeMap::new());
+    }
+
+    pub(crate) fn observe_resident_combat(&mut self, events: &[Event]) {
         if !self.enabled {
             return;
         }
+        let mut attached = 0;
+        for event in events {
+            if let EventKind::Combat {
+                event:
+                    genesis_core::CombatEvent::Engaged {
+                        attacker_id,
+                        defender_id,
+                        damage,
+                    },
+            } = event.kind
+            {
+                if damage > 0 {
+                    if let Some(pair) = Pair::new(
+                        AgentId::Resident(attacker_id),
+                        AgentId::Resident(defender_id),
+                    ) {
+                        if let Some(group) = self.groups.iter_mut().find(|g| {
+                            g.pair == pair
+                                && (g.model_resident.is_some()
+                                    || g.turns.back().is_some_and(|t| {
+                                        event.tick >= t.tick
+                                            && event.tick - t.tick <= MODEL_RESIDENT_TICKS
+                                    }))
+                        }) {
+                            let evidence = json!({"tick":event.tick,"text_zh":format!("已觀察居民 {attacker_id} 與 {defender_id} 交手，傷害 {damage}。"),"text_en":format!("Observed resident {attacker_id} fighting {defender_id}, damage {damage}.")});
+                            if !group.events.contains(&evidence) {
+                                group.events.push_back(evidence);
+                                if group.events.len() > MAX_EVENTS {
+                                    group.events.pop_front();
+                                }
+                                group.outcome_kind = "fight";
+                                group.outcome_tick = Some(event.tick);
+                                group.close_model_resident("combat");
+                                if self.resident_conversation.is_some_and(|c| c.pair == pair) {
+                                    self.resident_conversation = None;
+                                }
+                                attached += 1;
+                            }
+                        }
+                    }
+                }
+                if attached >= MAX_EVENTS {
+                    break;
+                }
+            }
+        }
+        if attached > 0 {
+            self.touch();
+        }
+    }
+
+    pub(crate) fn observe_native_with_auth(
+        &mut self,
+        sim: &Simulation,
+        events: &[Event],
+        auth: &BTreeMap<AgentId, ResidentAuthorization>,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        self.observe_resident_combat(events);
         let mut attached = 0;
         for event in events {
             let info=match event.kind{
@@ -1867,6 +2850,13 @@ impl DialogueLedger {
         let tick = sim.tick();
         let sample_due =
             tick.is_multiple_of(DIALOGUE_INTERVAL) && self.last_native_tick != Some(tick);
+        let external = |actor| auth.get(&actor).is_some_and(|a| a.external);
+        if self
+            .resident_conversation
+            .is_some_and(|c| external(c.pair.first) || external(c.pair.second))
+        {
+            self.resident_conversation = None;
+        }
         let previously_active = self.resident_conversation.is_some();
         if previously_active {
             self.advance_resident_conversation(sim, tick);
@@ -1883,9 +2873,18 @@ impl DialogueLedger {
         if !previously_active && self.resident_conversation.is_none() {
             if let Some(a) = residents
                 .get(sample % residents.len().max(1))
-                .filter(|r| r.health > 0)
+                .filter(|r| r.health > 0 && !external(AgentId::Resident(r.id)))
             {
-                if let Some(b) = resident_peer(&residents, a) {
+                if let Some(b) = residents
+                    .iter()
+                    .filter(|r| r.id != a.id && r.health > 0 && !external(AgentId::Resident(r.id)))
+                    .filter_map(|r| {
+                        let d = distance((a.x, a.y), (r.x, r.y));
+                        (d <= RESIDENT_RANGE).then_some((d, r.id, r))
+                    })
+                    .min_by_key(|(d, id, _)| (*d, *id))
+                    .map(|(_, _, r)| r)
+                {
                     self.start_resident_conversation(sim, a, b, tick);
                 }
             }
@@ -2659,8 +3658,127 @@ fn tribe_dialogue(
     (intent, lines, reply)
 }
 
+fn resident_reply(
+    sim: &Simulation,
+    a: &Resident,
+    b: &Resident,
+    previous: &str,
+) -> (&'static str, &'static str, &'static str) {
+    use genesis_core::Temperament;
+    let person = sim.civilization().and_then(|c| c.people.get(&a.id));
+    let trust = sim
+        .civilization()
+        .and_then(|c| {
+            c.bonds.iter().find(|bond| {
+                (bond.a == a.id && bond.b == b.id) || (bond.a == b.id && bond.b == a.id)
+            })
+        })
+        .map(|bond| bond.trust);
+    if a.hunger >= 70 && a.food == 0 {
+        return (
+            "decline",
+            "我也很餓，得先想辦法找吃的。",
+            "I'm hungry too. I need to find food first.",
+        );
+    }
+    if a.energy < 30 {
+        return (
+            "rest",
+            "我有點累，先歇一下再說好嗎？",
+            "I'm tired. Can we talk after I rest?",
+        );
+    }
+    match previous {
+        "ask_aid" | "request_help"
+            if a.food > 0 && person.is_some_and(|p| p.temperament == Temperament::Generous) =>
+        {
+            (
+                "discuss",
+                "我身上還有點食物，我們先商量怎麼分。",
+                "I have some food. Let's discuss how to share it.",
+            )
+        }
+        "ask_aid" | "request_help" if a.food > 0 => (
+            "caution",
+            "我有一點糧食，但還要留意自己接下來的需要。",
+            "I have a little food, but I need to mind my own supplies too.",
+        ),
+        "ask_aid" | "request_help" => (
+            "decline",
+            "我身上也沒有吃的，恐怕現在幫不上忙。",
+            "I have no food on me either. I'm afraid I can't help right now.",
+        ),
+        "offer_trade" if trust.is_some_and(|v| v < 0) => (
+            "caution",
+            "我們還沒有足夠信任，我想先知道你打算怎麼做。",
+            "I don't trust this yet. Tell me what you propose first.",
+        ),
+        "offer_trade" => (
+            "discuss",
+            "你打算怎麼交換？我想先了解一下。",
+            "What would you exchange? I'd like to understand first.",
+        ),
+        "argue" if trust.is_some_and(|v| v < 0) => (
+            "caution",
+            "我還有顧慮，先把不同的看法說清楚。",
+            "I still have concerns. Let's be clear about our differences.",
+        ),
+        "argue" => (
+            "reassure",
+            "先別生氣，我們可以把事情慢慢說清楚。",
+            "Let's not get angry. We can talk this through.",
+        ),
+        "decline" => (
+            "discuss",
+            "我知道了，那我們再想其他辦法吧。",
+            "I understand. Let's consider another way.",
+        ),
+        "greet" if working(a) => (
+            "share_news",
+            "你好，我正在忙手邊的事。你呢？",
+            "Hello. I'm busy with my work. How about you?",
+        ),
+        "greet" => (
+            "greet",
+            "你好啊，今天過得怎麼樣？",
+            "Hello! How's your day going?",
+        ),
+        "rest" => (
+            "reassure",
+            "那先休息一下，等有精神再聊。",
+            "Rest for a while, then we can talk when you're ready.",
+        ),
+        _ if person.is_some_and(|p| p.temperament == Temperament::Pragmatic) => (
+            "discuss",
+            "我們還是先看看現在能做什麼吧。",
+            "Let's see what we can actually do right now.",
+        ),
+        _ => (
+            "discuss",
+            "我聽到了。你覺得接下來該怎麼辦？",
+            "I hear you. What do you think we should do next?",
+        ),
+    }
+}
 fn resident_facts(a: &Resident, b: &Resident) -> Value {
     json!({"kind":"resident","id":a.id,"distance":distance((a.x,a.y),(b.x,b.y)),"hunger":a.hunger,"energy":a.energy,"health":a.health,"carried_food":a.food,"tribe_id":a.tribe_id,"activity":a.activity})
+}
+fn resident_dialogue_facts(sim: &Simulation, a: &Resident, b: &Resident) -> Value {
+    let mut facts = resident_facts(a, b);
+    if let Some(c) = sim.civilization() {
+        if let Some(person) = c.people.get(&a.id) {
+            facts["temperament"] = json!(person.temperament);
+            facts["goal"] = json!(person.goal);
+        }
+        if let Some(bond) = c
+            .bonds
+            .iter()
+            .find(|bond| (bond.a == a.id && bond.b == b.id) || (bond.a == b.id && bond.b == a.id))
+        {
+            facts["trust"] = json!(bond.trust);
+        }
+    }
+    facts
 }
 fn tribe_facts(sim: &Simulation, a: &Tribe, b: &Tribe) -> Value {
     json!({"kind":"tribe","id":a.id,"distance":distance((a.x,a.y),(b.x,b.y)),"food_stock":a.economy.stock.food,"relation":sim.relation_status(a.id,b.id),"valley_pair":sim.valley().is_some()&&matches!((a.id,b.id),(1,2)|(2,1))})

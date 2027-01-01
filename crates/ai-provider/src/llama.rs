@@ -392,7 +392,7 @@ impl ProposalScope {
                 .cloned()
                 .map(|mut action| {
                     action["properties"]["speech_intent"] = json!({"type":"string","enum":[
-                        "ask_aid","offer_trade","accept","decline","reassure","caution","discuss",
+                        "ask_aid","offer_trade","accept","decline","reassure","caution","discuss","argue",
                         "request_help","greet","share_news","rest"
                     ]});
                     action["properties"]["speech"] =
@@ -510,11 +510,21 @@ mod dialogue_schema_tests {
                 assert_eq!(talk["additionalProperties"], false);
                 assert_eq!(talk["properties"]["speech"]["maxLength"], 80);
                 assert_eq!(
-                    talk["properties"]["speech_intent"]["enum"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    11
+                    talk["properties"]["speech_intent"]["enum"],
+                    json!([
+                        "ask_aid",
+                        "offer_trade",
+                        "accept",
+                        "decline",
+                        "reassure",
+                        "caution",
+                        "discuss",
+                        "argue",
+                        "request_help",
+                        "greet",
+                        "share_news",
+                        "rest"
+                    ])
                 );
                 let required = talk["required"].as_array().unwrap();
                 for key in action["required"].as_array().unwrap() {
