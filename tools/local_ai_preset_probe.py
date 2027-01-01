@@ -103,3 +103,36 @@ def exercise_multi_env(engine, client, scratch):
         finally:
             for server in (a,b): server.shutdown()
             for worker in workers: worker.join(timeout=5)
+
+
+def exercise_env_unlimited(engine, client, scratch):
+    """Independent startup and identity-edit modes; both local HTTP fixtures must remain idle."""
+    requests = []
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_GET(self):
+            requests.append("GET")
+            self.send_error(403)
+        def do_POST(self):
+            requests.append("POST")
+            self.send_error(403)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as a, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as b, tempfile.TemporaryDirectory(dir=scratch, prefix="env-unlimited-") as home:
+        workers = [Thread(target=server.serve_forever, daemon=True) for server in (a, b)]
+        for worker in workers: worker.start()
+        env = dict(os.environ, **{name: home for name in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA")})
+        script = str(Path(__file__).with_name("env_unlimited_profile_probe.gd"))
+        try:
+            preferences = Path(home) / "remembered.json"
+            for mode in ("write", "read", "changed", "disabled", "changed_wizard", "replace", "revoke", "revoked"):
+                path = Path(home) / (mode + ".json") if mode in ("changed_wizard", "replace") else preferences
+                if path != preferences:
+                    path.write_bytes(preferences.read_bytes())
+                result = subprocess.run([str(engine), "--headless", "--path", str(client), "--script", script, "--", mode, str(path), str(a.server_port), str(b.server_port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
+                print(result.stdout, end="")
+                result.check_returncode()
+                if "GENESIS_ENV_UNLIMITED_" + mode.upper() + "_OK" not in result.stdout or "SCRIPT ERROR:" in result.stdout or requests:
+                    raise RuntimeError("Persistent unlimited preferences failed or contacted provider")
+            print("GENESIS_ENV_UNLIMITED_ZERO_HTTP_OK")
+        finally:
+            for server in (a, b): server.shutdown()
+            for worker in workers: worker.join(timeout=5)

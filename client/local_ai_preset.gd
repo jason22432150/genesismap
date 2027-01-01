@@ -1,6 +1,7 @@
 extends RefCounted
-## Local source-tree draft, never a credential store or a profile grant.
+## Local source-tree preferences; unlimited grants require a separate exact remembered record.
 const MAX_BYTES := 4096
+const UNLIMITED_KEY := "GENESIS_AI_UNLIMITED"
 const KEYS := ["GENESIS_AI_PROFILE", "GENESIS_AI_BASE_URL", "GENESIS_AI_MODEL", "GENESIS_AI_LLAMA_CPP"]
 
 static func _matches(pattern: String, value: String) -> bool:
@@ -23,7 +24,7 @@ static func parse(raw: String, allow_mac_tailnet: bool = false) -> Dictionary:
 		var key := parts[0].strip_edges()
 		var field := ""
 		var number := 0
-		for candidate: String in KEYS:
+		for candidate: String in KEYS + [UNLIMITED_KEY]:
 			if key == candidate:
 				field = candidate
 				number = 1
@@ -47,7 +48,8 @@ static func parse(raw: String, allow_mac_tailnet: bool = false) -> Dictionary:
 	for number in range(1, MAX_SOURCES + 1):
 		if not groups.has(number): continue
 		var fields: Dictionary = groups[number]
-		if fields.size() != KEYS.size(): return invalid
+		for required: String in KEYS:
+			if not fields.has(required): return invalid
 		var row := _validate_fields(fields, allow_mac_tailnet)
 		if row.is_empty() or aliases.has(row.profile.to_lower()): return invalid
 		aliases[row.profile.to_lower()] = true
@@ -77,7 +79,11 @@ static func _validate_fields(fields: Dictionary, allow_mac_tailnet: bool) -> Dic
 		var port := matched.get_string(1)
 		if not port.is_empty() and (int(port) < 1 or int(port) > 65535): return {}
 	if compatibility not in ["true", "false"]: return {}
-	return {"status": "loaded", "profile": alias, "base": base, "model": model, "llama": compatibility == "true"}
+	var preference: String = fields.get(UNLIMITED_KEY, "false")
+	if preference not in ["true", "false"] or (preference == "true" and compatibility != "true"): return {}
+	var result := {"status": "loaded", "profile": alias, "base": base, "model": model, "llama": compatibility == "true"}
+	if preference == "true": result["unlimited_requested"] = true
+	return result
 
 
 # Normalize the old injected single draft and the new multi-source payload.
@@ -104,9 +110,10 @@ static func sources(preset: Dictionary) -> Array[Dictionary]:
 
 static func _normalize_row(row: Dictionary) -> Dictionary:
 	for key in row:
-		if key not in ["status", "profile", "base", "model", "llama"]: return {}
+		if key not in ["status", "profile", "base", "model", "llama", "unlimited_requested"]: return {}
 	if row.get("status", "loaded") != "loaded" or not row.get("profile") is String or not row.get("base") is String or not row.get("model") is String or not row.get("llama") is bool: return {}
-	return _validate_fields({"GENESIS_AI_PROFILE": row.profile, "GENESIS_AI_BASE_URL": row.base, "GENESIS_AI_MODEL": row.model, "GENESIS_AI_LLAMA_CPP": str(row.llama)}, OS.get_name() == "macOS")
+	if not row.get("unlimited_requested", false) is bool: return {}
+	return _validate_fields({"GENESIS_AI_PROFILE": row.profile, "GENESIS_AI_BASE_URL": row.base, "GENESIS_AI_MODEL": row.model, "GENESIS_AI_LLAMA_CPP": str(row.llama), UNLIMITED_KEY: str(row.get("unlimited_requested", false))}, OS.get_name() == "macOS")
 
 # Draft only; native provider still requires explicit consent and a bound verified route.
 static func _valid_tailnet_draft(base: String) -> bool:
@@ -150,19 +157,21 @@ static func hint(app: Control, preset: Dictionary) -> String:
 		"loaded":
 			var rows := sources(preset)
 			if rows.size() > 1:
-				return app._tr("專案根 .env 提供 %d 組來源草稿；請逐一確認並儲存。Tailscale 仍須明確勾選許可；不會自動連線或啟用不限次數。", "Project .env provides %d source drafts; review and save each one. Tailscale still requires explicit consent; no automatic connection or unlimited attempts.") % rows.size()
-			return app._tr("初始草稿來自專案根 .env；請確認並儲存。Tailscale 仍須明確勾選許可；不會自動連線或啟用不限次數。", "Initial draft from project .env; review and save. Tailscale still requires explicit consent; no automatic connection or unlimited attempts.")
+				return app._tr("專案根 .env 提供 %d 組來源草稿；請逐一確認並儲存。已記住且相符的不限次數設定會還原；新來源仍須確認，不會自動推論。", "Project .env provides %d source drafts; review and save each one. Matching remembered unlimited preferences restore; new sources require confirmation. No automatic inference.") % rows.size()
+			return app._tr("初始草稿來自專案根 .env；請確認並儲存。已記住且相符的不限次數設定會還原；新來源仍須確認，不會自動推論。", "Initial draft from project .env; review and save. Matching remembered unlimited preferences restore; new sources require confirmation. No automatic inference.")
 		"invalid": return app._tr("專案 .env 設定不合規則，已忽略。請核對 .env.example 或手動填寫。", "Invalid project .env ignored. Check .env.example or enter manually.")
 		_: return ""
 
 # Explicitly remembered, credential-free local profiles. No agent assignment,
-# unlimited grant, secrets, saved world, provider request or external path.
+# secrets, saved world, provider request or external path. V2 may store an explicit unlimited grant.
 const REMEMBERED_MAX_BYTES := 16384
 const REMEMBERED_MAX_PROFILES := 8
 const REMEMBERED_FIELDS := ["id", "endpoint", "model", "tailnet", "llama"]
 
-static func valid_remembered(row: Variant) -> bool:
-	if not row is Dictionary or row.size() != REMEMBERED_FIELDS.size(): return false
+static func valid_remembered(row: Variant, allow_unlimited := false) -> bool:
+	if not row is Dictionary: return false
+	if row.size() != REMEMBERED_FIELDS.size() + (1 if row.has("unlimited") else 0): return false
+	if row.has("unlimited") and (not allow_unlimited or not row.unlimited is bool or not row.unlimited or not row.get("llama", false)): return false
 	for field in REMEMBERED_FIELDS:
 		if not row.has(field): return false
 	if not row.id is String or not row.endpoint is String or not row.model is String or not row.tailnet is bool or not row.llama is bool: return false
@@ -185,11 +194,11 @@ static func read_remembered(path: String) -> Dictionary:
 	file.close()
 	if error != OK: return invalid
 	var value: Variant = parser.data
-	if not value is Dictionary or value.size() != 2 or value.get("version") != 1 or not value.get("profiles") is Array: return invalid
+	if not value is Dictionary or value.size() != 2 or (value.get("version") != 1 and value.get("version") != 2) or not value.get("profiles") is Array: return invalid
 	if value.profiles.size() > REMEMBERED_MAX_PROFILES: return invalid
 	var ids := {}
 	for row: Variant in value.profiles:
-		if not valid_remembered(row) or ids.has(row.id): return invalid
+		if not valid_remembered(row, value.version == 2) or ids.has(row.id): return invalid
 		ids[row.id] = true
 	return {"status":"loaded","profiles":value.profiles}
 
@@ -199,14 +208,14 @@ static func update_remembered(path: String, id: String, row: Dictionary = {}) ->
 	var profiles: Array = state.profiles.filter(func(value): return value.id != id)
 	if row.is_empty() and profiles.size() == state.profiles.size(): return false
 	if not row.is_empty():
-		if not valid_remembered(row) or row.id != id or profiles.size() >= REMEMBERED_MAX_PROFILES: return false
+		if not valid_remembered(row, true) or row.id != id or profiles.size() >= REMEMBERED_MAX_PROFILES: return false
 		profiles.append(row)
 	var dir := DirAccess.open(path.get_base_dir())
 	if dir == null or dir.is_link(path.get_file()): return false
 	var temp := path + ".%s-%s.tmp" % [OS.get_process_id(), Time.get_ticks_usec()]
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null: return false
-	file.store_string(JSON.stringify({"version":1,"profiles":profiles}))
+	file.store_string(JSON.stringify({"version":2 if profiles.any(func(item): return item.has("unlimited")) else 1,"profiles":profiles}))
 	file.flush()
 	var success := file.get_error() == OK
 	file.close()

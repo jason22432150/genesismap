@@ -135,3 +135,7 @@ python3 tools/run_client.py --fetch-engine --smoke
 - 合成 HTTP fixture：兩 alias 共用單槽、五輪模型會議，世界 4 Tick/回呼持續前進，僅一次 exact-pair native agreement；原生測試覆蓋拒絕/期限相等/反提案版本/晚回覆/重複/存讀檔與取消、精確 B→C 不改選。另實際已配置未知容量預設1，明確 GET /slots 返回4，三模式實際峰值1/2/4、降檔排空；總 5 GET/25 合成 POST。均只用隔離 localhost fixtures、不呼叫真實 qwen35 或其他實際服務。
 - 初輪標準 Godot battle 回歸未出現有效普通文明選擇／真實接觸；根因把整份 observation 變動當失效。改用有限短時間＋原生精確候選／當前資格，修正後原生 battle probe 通過。最終完整 Godot 4.4.1 smoke 單次 exit 0、111 成功標記、0 SCRIPT ERROR；雙語對話 UI 193/193；模型三輪公開意圖原有 fixture 6 requests 仍通過。MCP E2E 319、額外 3 控制 human_only，Python 封裝清單及安全底線 5/5；獨立 whole-branch 複審 GO。
 - 最終 `client/bin/libgenesis_bridge.dylib` 與 `target/debug/libgenesis_bridge.dylib` SHA-256：2dda7c33e0a438331a3c5e6174d9da0405737c694b8f86cae9e4deeb57527286。未強制停止現役遊戲、未呼叫真實模型、未觸發 Windows/Linux CI、未打包。舊版已在運行的程序需自行正常存檔關閉後重新開啟才能載入新版本。
+
+### P07-T49-R02 — .env 精確持久不限次數
+- Parser 38/38；實際進階設定及嚮導記住兩組，八個隔離程序覆蓋重啟、來源改變、停用偏好、嚮導普通保存、進階改身分、手動撤回與 MCP 阻擋；兩個合成 HTTP fixture 0 GET/POST。原生本機兩組核准設定讀取均回傳 unlimited=true、requests=0（含 Tailscale 原生路由驗證），不意味模型推論成功。Rust 328/0/7 既有 ignored、fmt／Clippy 通過。獨立審查初審 NO-GO 後修正，複審 GO。
+- 最終完整標準 Godot smoke exit 0，無 SCRIPT ERROR（舊規格測試更新後整套重跑）；Python 5/5、MCP E2E 319 控制項。

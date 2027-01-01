@@ -256,7 +256,7 @@ func run(tool: String, args: Dictionary, dry := false) -> Dictionary:
 	if not before.enabled or not before.visible: return failure("Control hidden or disabled; navigate using inventory first")
 	if tool == "invoke":
 		if types[id] != "button": return failure("Use set for editable controls")
-		if id=="AIProfileSave" and app.ai_panel.unlimited_local.button_pressed:
+		if id=="AIProfileSave" and (app.ai_panel.unlimited_local.button_pressed or app.has_remembered_unlimited(app.ai_panel.profile_id.text.strip_edges())):
 			return failure("Unlimited self-hosted authorization and save require a human")
 		if id=="AIProfileSave" and not _safe_endpoint(app.ai_panel.endpoint.text):
 			return failure("For MCP profile edits use a credential-free canonical URL")

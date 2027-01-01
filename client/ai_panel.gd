@@ -267,7 +267,7 @@ func setup(owner_app: Control) -> void:
 		button.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		button.tooltip_text=button.text
 		_profile_actions.add_child(button)
-	var remember_note: Label = app._label(app._tr("記住後重開遊戲，進入上帝模式即可選擇；不限次數仍須每次確認。", "Remembered connections return in God mode after restart; unlimited attempts still require fresh consent."), 12, app.MUTED)
+	var remember_note: Label = app._label(app._tr("記住後重開即可選擇；相符 .env 的不限次數許可可永久記住。", "Remembered connections return on restart; matching .env unlimited consent can be remembered."), 12, app.MUTED)
 	remember_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_connection_group.add_child(remember_note)
 	profile_feedback = app._label("", 13, app.MUTED)
@@ -1603,9 +1603,12 @@ func _save_profile(remember := false) -> void:
 			# leaving the authorized editor still clears consent; Tailscale clears
 			# its draft above. Re-saving the same local profile must not downgrade it.
 		if remember:
-			var remembered_ok: bool=app.remember_ai_profile(remembered)
-			translated += " · " + (app._tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if remembered_ok else app._tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
+			var remembered_ok: bool=app.remember_ai_profile(remembered, unlimited)
+			translated += " · " + (app._tr("已記住；相符 .env 的不限次數許可會一併還原。", "Remembered for next launch; matching .env unlimited consent is restored.") if remembered_ok else app._tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
 			if not remembered_ok: tone="warning"
+		elif not app.reconcile_remembered_unlimited(remembered, unlimited):
+			translated += " · " + app._tr("無法更新已記住的不限次數設定。", "Could not update remembered unlimited consent.")
+			tone="warning"
 	elif translated.is_empty() and unlimited:
 		translated = BudgetDisplay.consent(app)
 	elif translated.is_empty():

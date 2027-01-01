@@ -25,10 +25,11 @@ func _run() -> void:
 	check(loader.parse(tailnet_text.replace("100.100", "100.63"), true).get("status") == "invalid", "outside tailnet")
 	check(loader.parse(tailnet_text.replace("8080", "08080"), true).get("status") == "invalid", "noncanonical port")
 	check(loader.parse(tailnet_text.replace("8080", "8080/v1"), true).get("status") == "invalid", "no path on bare address")
-	check(loader.parse(tailnet_text + "GENESIS_AI_UNLIMITED=true\n", true).get("status") == "invalid", "no unlimited grant")
+	var requested_tailnet: Dictionary = loader.parse(tailnet_text + "GENESIS_AI_UNLIMITED=true\n", true)
+	check(requested_tailnet.get("status") == "loaded" and requested_tailnet.get("unlimited_requested", false) and not requested_tailnet.has("unlimited"), "only a preference, not a grant")
 	check(loader.parse(tailnet_text + "API_KEY=fixture\n", true).get("status") == "invalid", "no key grant")
 
-	for bad in [TEXT + "API_KEY=synthetic-secret\n", TEXT + "GENESIS_AI_PROFILE=other\n", TEXT.replace("127.0.0.1", "remote.invalid"), TEXT.replace("127.0.0.1", "127.0.0.1@remote.invalid"), TEXT.replace("18789", "0"), TEXT.replace("fixture/model-v1", "$(echo nope)"), TEXT.replace("true", "yes"), TEXT.replace("GENESIS_AI_MODEL=fixture/model-v1\n", ""), TEXT + "GENESIS_AI_UNLIMITED=true\n", TEXT.replace("fixture-local", "local"), TEXT.repeat(200)]:
+	for bad in [TEXT + "API_KEY=synthetic-secret\n", TEXT + "GENESIS_AI_PROFILE=other\n", TEXT.replace("127.0.0.1", "remote.invalid"), TEXT.replace("127.0.0.1", "127.0.0.1@remote.invalid"), TEXT.replace("18789", "0"), TEXT.replace("fixture/model-v1", "$(echo nope)"), TEXT.replace("true", "yes"), TEXT.replace("GENESIS_AI_MODEL=fixture/model-v1\n", ""), TEXT + "GENESIS_AI_UNLIMITED=bogus\n", TEXT.replace("fixture-local", "local"), TEXT.repeat(200)]:
 		var rejected: Dictionary = loader.parse(bad)
 		check(rejected == {"status":"invalid"}, "fail-closed invalid input")
 	var file := FileAccess.open("user://preset-fixture.env", FileAccess.WRITE)
@@ -55,7 +56,7 @@ func _run() -> void:
 		if dir.create_link(fixture.path_join("synthetic.env"), fixture.path_join(".env")) == OK:
 			check(loader.read_checkout(fixture.path_join("client")) == {"status":"invalid"}, "symlink refused")
 	var app = load("res://main.tscn").instantiate()
-	app.local_ai_preset = preset
+	app.local_ai_preset = loader.parse(text + "GENESIS_AI_UNLIMITED=true\n")
 	root.add_child(app)
 	await process_frame
 	app.tutorial_panel.hide()

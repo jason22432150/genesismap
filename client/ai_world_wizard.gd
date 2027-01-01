@@ -488,7 +488,7 @@ func _build_connections() -> void:
 	Shell.style_button(save_button,"primary")
 	page.add_child(save_button)
 	page.add_child(app._button(_tr("儲存並記住無金鑰連線", "Save and remember keyless connection"), func(): _save(true), "WizardRememberProfile"))
-	_hint(page, _tr("記住後重開仍可選；不限次數須每次確認。", "Remembered connections return after restart; unlimited attempts require fresh consent."))
+	_hint(page, _tr("記住後重開仍可選；相符 .env 的不限次數許可可永久記住。", "Remembered connections return after restart; matching .env unlimited consent can be remembered."))
 	feedback = _hint(page, "")
 	for control in page.get_children():
 		if control is Button and not control is OptionButton:
@@ -842,9 +842,12 @@ func _save(remember := false) -> void:
 		feedback.text += " · " + BudgetDisplay.unlimited_label(app)
 		# Reflect the saved session consent until the draft changes or the wizard closes.
 	if remember:
-		var remembered_ok: bool=app.remember_ai_profile(remembered)
-		feedback.text += " · " + (_tr("已記住，重開後可選；不保存不限次數許可。", "Remembered for next launch; unlimited consent is not stored.") if remembered_ok else _tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
+		var remembered_ok: bool=app.remember_ai_profile(remembered, unlimited_local.button_pressed)
+		feedback.text += " · " + (_tr("已記住；相符 .env 的不限次數許可會一併還原。", "Remembered for next launch; matching .env unlimited consent is restored.") if remembered_ok else _tr("本次已儲存，但未能寫入記憶設定。", "Saved for this session, but could not write remembered settings."))
 		if not remembered_ok: Shell.feedback_color(feedback,"warning")
+	elif not app.reconcile_remembered_unlimited(remembered, unlimited_local.button_pressed):
+		feedback.text += " · " + _tr("無法更新已記住的不限次數設定。", "Could not update remembered unlimited consent.")
+		Shell.feedback_color(feedback,"warning")
 
 func _role_names() -> Array[String]:
 	if scenario == 0:

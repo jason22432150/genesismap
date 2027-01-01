@@ -32,6 +32,11 @@ func _run() -> void:
 	if rows.size() == 3:
 		_check(rows[0].profile == "first" and rows[1].profile == "third" and rows[2].profile == "eight", "numeric ordering")
 		_check(rows[1].base == "http://localhost:9000/v1" and rows[1].model == "m3" and rows[1].llama == false and rows[1].status == "loaded", "independent endpoint/model/compatibility")
+	var opted := Preset.parse(_row("", "first") + "GENESIS_AI_UNLIMITED=true\n" + _row("_2", "second") + "GENESIS_AI_UNLIMITED_2=true\n")
+	var opted_rows: Array = opted.get("sources", [])
+	_check(opted_rows.size() == 2 and opted_rows.all(func(row): return row.get("unlimited_requested", false)), "two independent unlimited preferences")
+	_check(Preset.parse(_row("", "first", "http://localhost:8080", "fixture", "false") + "GENESIS_AI_UNLIMITED=true\n").status == "invalid", "unlimited requires llama")
+	_check(Preset.parse(_row("", "first") + "GENESIS_AI_UNLIMITED=yes\n").status == "invalid", "reject noncanonical boolean")
 	var all := ""
 	for n in range(8, 0, -1): all += _row("_%d" % n, "model%d" % n)
 	rows = Preset.parse(all).get("sources", [])

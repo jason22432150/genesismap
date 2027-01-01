@@ -2629,9 +2629,61 @@ func _remembered_ai_path() -> String:
 	if DisplayServer.get_name() == "headless" or "--script" in OS.get_cmdline_args(): return ""
 	return "user://ai-local-profiles-v1.json"
 
-func remember_ai_profile(row: Dictionary) -> bool:
+# A preference is not a grant. Match the entire canonical identity, including route.
+func _env_record_match(row: Dictionary) -> Dictionary:
+	for source: Dictionary in LocalAIPreset.sources(local_ai_preset):
+		var canonical: String = world.wizard_chat_endpoint(source.base)
+		var tailnet := LocalAIPreset._valid_tailnet_draft(source.base)
+		if source.profile == row.id and canonical == row.endpoint and source.model == row.model and source.llama == row.llama and tailnet == row.tailnet:
+			return source
+	return {}
+
+func remember_ai_profile(row: Dictionary, unlimited := false) -> bool:
 	var path := _remembered_ai_path()
-	return mode == Mode.GOD and not tutorial_active and not path.is_empty() and LocalAIPreset.update_remembered(path, row.id, row)
+	if mode != Mode.GOD or tutorial_active or path.is_empty(): return false
+	var record := row.duplicate()
+	if unlimited and _env_record_match(row).get("unlimited_requested", false):
+		# Only persist a successful native unlimited registration.
+		var confirmed := false
+		for profile: Dictionary in _read_ai_status().get("profiles", []):
+			if profile.id == row.id and profile.model == row.model and profile.get("unlimited", false):
+				confirmed = true
+				break
+		if not confirmed: return false
+		record["unlimited"] = true
+	return LocalAIPreset.update_remembered(path, row.id, record)
+
+func has_remembered_unlimited(id: String) -> bool:
+	var path := _remembered_ai_path()
+	if path.is_empty(): return false
+	for row: Dictionary in LocalAIPreset.read_remembered(path).profiles:
+		if row.id == id and row.get("unlimited", false): return true
+	return false
+
+# Every successful ordinary save must invalidate a stale or declined grant.
+func reconcile_remembered_unlimited(row: Dictionary, unlimited: bool) -> bool:
+	var path := _remembered_ai_path()
+	if path.is_empty(): return true
+	if unlimited and _env_record_match(row).get("unlimited_requested", false):
+		for previous: Dictionary in LocalAIPreset.read_remembered(path).profiles:
+			if previous.id != row.id or not previous.get("unlimited", false): continue
+			var identity := previous.duplicate()
+			identity.erase("unlimited")
+			if identity == row: return true
+	return revoke_remembered_unlimited(row.id)
+
+func revoke_remembered_unlimited(id: String) -> bool:
+	var path := _remembered_ai_path()
+	if mode != Mode.GOD or tutorial_active: return false
+	if path.is_empty(): return true
+	var saved := LocalAIPreset.read_remembered(path)
+	if saved.status == "invalid": return false
+	for row: Dictionary in saved.profiles:
+		if row.id == id and row.get("unlimited", false):
+			var finite := row.duplicate()
+			finite.erase("unlimited")
+			return LocalAIPreset.update_remembered(path, id, finite)
+	return true
 
 func forget_ai_profile(id: String) -> bool:
 	var path := _remembered_ai_path()
@@ -2651,12 +2703,18 @@ func _restore_remembered_ai_profiles() -> void:
 	var failed := 0
 	for row: Dictionary in saved.profiles:
 		if existing.has(row.id): continue
-		# Native validation rechecks transport and route. No inference, no key,
-		# no unlimited grant, no changes to an existing session profile.
-		var error: String = world.set_ai_profile_with_options(row.id, row.endpoint, row.model, false, row.tailnet, row.llama)
+		# Only an exact previously confirmed source may restore unlimited.
+		var unlimited := false
+		if row.get("unlimited", false):
+			var source := _env_record_match(row)
+			if source.is_empty():
+				failed += 1
+				continue
+			unlimited = source.get("unlimited_requested", false)
+		var error: String = world.set_ai_profile_with_budget_mode(row.id, row.endpoint, row.model, false, row.tailnet, row.llama, unlimited)
 		if not error.is_empty(): failed += 1
 	if failed > 0:
-		remembered_ai_load_note = _tr("%d 個已記住的連線未載入；請確認 Tailscale 路由後重新進入上帝模式。", "%d remembered connections could not load; check the Tailscale route and re-enter God mode.") % failed
+		remembered_ai_load_note = _tr("%d 個已記住的連線未載入；請確認模型來源及 Tailscale 路由後重新進入上帝模式。", "%d remembered connections could not load; check the source identity and Tailscale route and re-enter God mode.") % failed
 
 func _read_ai_status() -> Dictionary:
 	var raw: Variant = JSON.parse_string(world.ai_status_json())

@@ -536,3 +536,9 @@ Rust 1.94.0：工作區格式、Clippy（所有 target、警告為錯誤）通�
 - 原生對話不重複近期同句、穩定情境保持沉默、真實事件和相關主題才開啟，模型來源與真實原生證據分離。會議先排隊待兩方普通現有工作完成，交換閉合意圖與當前資料；雙方同意同一 token/version 才能原生精確結盟或和約。會議逾時不轉普通 retry，拒絕/決裂不自動宣戰。原生已確認事件進世界紀事；未結算會議為 session-only，不入 v20 snapshot。既有模型權限與 MCP 不擴張。
 - RED→GREEN：18 個 scheduler backend/策略/會議票據測試、64 組虛擬延遲/倍率/行動矩陣及實際 150 Tick；真實合成 HTTP 容量查詢（5 GET、25 POST）和 1/2/4 實際峰值；五次合成回覆、兩 alias 一槽、四 Tick 迴圈的會議真實原生一次結算。100/500/1,000 人720 Tick 確定性；精確 B→C 拒絕、同版本雙方接受、重複舊票據與存讀檔不重播；獨立複審發現缺口修正後 GO。
 - 最終 workspace Rust 328 passed／0 failed／7 既有 ignored，fmt、Clippy 嚴格通過；完整 Godot 4.4.1 smoke exit 0／111 成功標記（原本 battle fixture RED，精確目標及短期相關條件重新驗證後 GREEN），雙語對話 UI 193/193；MCP E2E 319 controls、Python 5/5。最終 native library 與 target SHA-256 一致。沒有真實 qwen35 呼叫、品質與實際 token/s 改善尚未驗證；Windows/Linux CI 未觸發，未打包或發布。
+
+### P07-T49-R02 — 持久不限次數（2027-01-01）
+- 使用者核准兩組 .env 各別不限偏好與永久記憶。舊記憶 v1 仍有限；v2 精確授權需 .env 一致與 native 路由驗證。普通保存（進階／嚮導）若有限或身份不同撤銷舊 grant；MCP 不得修改持久授權的 ID，不自動指派、GET/POST。
+- 本機已原子校正兩組使用者所指定模型（原同名記憶指向錯誤模型）、保留其他連線、原設定保留安全復原副本，未將實際來源納入 Git。原生只讀啟動驗證兩組不限、零請求；目前正在運行的遊戲未停止，下次正常重啟生效。
+- RED→GREEN parser 38/38、八程序合成 HTTP fixture 零請求、Rust 328/0/7 既有 ignored、fmt／Clippy、本機原生只讀註冊通過；獨立複審 GO。未觸發 Windows/Linux CI、未打包或推論。
+- 最終完整標準 Godot smoke exit 0，無 SCRIPT ERROR（舊規格測試更新後整套重跑）；Python 5/5、MCP E2E 319 控制項。
