@@ -13,6 +13,7 @@ const GOODS: [Commodity; 4] = [
     Commodity::Planks,
 ];
 const MAX_SHIPMENTS: usize = 32;
+const MAX_ROADS: usize = 2048;
 const MAX_PATH: usize = 64;
 const MAX_SEARCH: usize = 4096;
 const HISTORY: usize = 128;
@@ -38,6 +39,10 @@ pub enum MarketEventKind {
     Exchange,
     EstateTransferred,
     ReliefFunded,
+    RoadBuilt,
+    RoadLost,
+    TransportBuilt,
+    TransportMaterial,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,6 +76,8 @@ pub struct MarketTown {
     pub loan: Option<Loan>,
     pub tax_basis_points: u16,
     pub citizen_wallets: BTreeMap<u64, Wallet>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub transport_kits: BTreeSet<u64>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +113,15 @@ pub struct Shipment {
     pub returning: bool,
     pub started: u64,
 }
+/// A funded, physical road cell constructed by an actual resident.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadSegment {
+    pub position: Point,
+    pub owner: u64,
+    pub builder: u64,
+    pub built_tick: u64,
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Commerce {
@@ -113,6 +129,8 @@ pub struct Commerce {
     pub shipments: Vec<Shipment>,
     pub history: VecDeque<MarketEvent>,
     pub next_id: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roads: Vec<RoadSegment>,
 }
 impl Default for Commerce {
     fn default() -> Self {
@@ -121,6 +139,7 @@ impl Default for Commerce {
             shipments: Vec::new(),
             history: VecDeque::new(),
             next_id: 1,
+            roads: Vec::new(),
         }
     }
 }
@@ -229,8 +248,10 @@ fn move_leg(
     tribes: &[Tribe],
     residents: &mut [Resident],
     returning: bool,
+    travel: (&[RoadSegment], bool),
     events: &mut Vec<EventKind>,
 ) -> bool {
+    let (roads, equipped) = travel;
     if c.arrived || c.terminal.is_some() {
         return true;
     }
@@ -258,14 +279,36 @@ fn move_leg(
         c.path = route;
         c.position = p;
     }
-    if let Some((x, y)) = c.path.pop_front() {
-        r.x = x;
-        r.y = y;
+    // The handcart travels with its actual resident. A connected paved
+    // route allows a second adjacent step, never a teleport to the endpoint.
+    let paved = |p: Point| roads.binary_search_by_key(&p, |r| r.position).is_ok();
+    let steps = if equipped && paved(c.position) && c.path.front().is_some_and(|p| paved(*p)) {
+        2
+    } else {
+        1
+    };
+    for step in 0..steps {
+        let Some(&next) = c.path.front() else { break };
+        if !map.passable(next.0, next.1)
+            || dist(c.position, next) != 1
+            || (step > 0 && !paved(next))
+        {
+            break;
+        }
+        c.path.pop_front();
+        r.x = next.0;
+        r.y = next.1;
         r.nav = Navigation::default();
         r.activity = Activity::Working;
-        r.energy = r.energy.saturating_sub(1);
-        c.position = (x, y);
-        events.push(EventKind::Moved { id: r.id, x, y });
+        if !paved(next) {
+            r.energy = r.energy.saturating_sub(1);
+        }
+        c.position = next;
+        events.push(EventKind::Moved {
+            id: r.id,
+            x: next.0,
+            y: next.1,
+        });
     }
     c.arrived = c.position == dest;
     true
@@ -309,6 +352,100 @@ fn event(
     }
 }
 impl Commerce {
+    pub(crate) fn has_infrastructure(&self) -> bool {
+        !self.roads.is_empty()
+            || self.towns.values().any(|t| !t.transport_kits.is_empty())
+            || self.history.iter().any(|e| {
+                matches!(
+                    e.kind,
+                    MarketEventKind::RoadBuilt
+                        | MarketEventKind::RoadLost
+                        | MarketEventKind::TransportBuilt
+                        | MarketEventKind::TransportMaterial
+                )
+            })
+    }
+    fn equipped(&self, cargo: &Cargo) -> bool {
+        self.towns
+            .get(&cargo.owner)
+            .is_some_and(|t| t.transport_kits.contains(&cargo.carrier))
+    }
+
+    pub fn roads(&self) -> &[RoadSegment] {
+        &self.roads
+    }
+
+    fn road_site(map: &Map, tribes: &[Tribe], p: Point) -> bool {
+        map.passable(p.0, p.1)
+            && map
+                .tile(p.0, p.1)
+                .is_some_and(|tile| tile.deposit.is_none())
+            && !tribes.iter().any(|t| point(t) == p)
+            && crate::footprint::building_at(tribes, p.0, p.1).is_none()
+    }
+
+    fn build_road(
+        &mut self,
+        travel: (&Cargo, Point),
+        map: &Map,
+        tribes: &mut [Tribe],
+        residents: &mut [Resident],
+        tick: u64,
+        events: &mut Vec<EventKind>,
+    ) {
+        let (cargo, before) = travel;
+        let p = cargo.position;
+        if before == p
+            || !tick.is_multiple_of(12)
+            || self.roads.len() >= MAX_ROADS
+            || !Self::road_site(map, tribes, p)
+        {
+            return;
+        }
+        let Err(index) = self.roads.binary_search_by_key(&p, |r| r.position) else {
+            return;
+        };
+        let Some(owner) = tribes.iter_mut().find(|t| t.id == cargo.owner) else {
+            return;
+        };
+        if owner.economy.stock.stone < 9 {
+            return;
+        }
+        let Some(worker) = residents.iter_mut().find(|r| {
+            r.id == cargo.carrier
+                && r.tribe_id == Some(cargo.owner)
+                && (r.x, r.y) == p
+                && r.health > 0
+                && r.is_adult()
+                && r.energy >= 20
+        }) else {
+            return;
+        };
+        owner.economy.stock.stone -= 1;
+        worker.energy -= 3;
+        self.roads.insert(
+            index,
+            RoadSegment {
+                position: p,
+                owner: cargo.owner,
+                builder: cargo.carrier,
+                built_tick: tick,
+            },
+        );
+        self.record(
+            event(
+                tick,
+                MarketEventKind::RoadBuilt,
+                (cargo.owner, cargo.owner),
+                None,
+                Some(Commodity::Stone),
+                1,
+                None,
+            ),
+            events,
+        );
+    }
+
     fn record(&mut self, e: MarketEvent, events: &mut Vec<EventKind>) {
         if self.history.len() >= HISTORY {
             self.history.pop_front();
@@ -356,6 +493,7 @@ impl Commerce {
                 && c.carrier < next_resident
                 && courier.insert(c.carrier)
                 && (c.terminal.is_none() || returning)
+                && (c.terminal != Some(CargoEnd::Returned) || c.arrived)
                 && (!c.arrived
                     || (c.path.is_empty()
                         && c.position
@@ -381,6 +519,18 @@ impl Commerce {
         self.towns.len() <= tribes.len()
             && self.next_id > 0
             && self.next_id < (1 << 53)
+            && self.roads.len() <= MAX_ROADS
+            && self
+                .roads
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
+            && self.roads.iter().all(|r| {
+                town_exists(r.owner)
+                    && r.builder > 0
+                    && r.builder < next_resident
+                    && r.built_tick <= tick
+                    && map.contains(r.position.0, r.position.1)
+            })
             && self.shipments.len() <= MAX_SHIPMENTS
             && self.history.len() <= HISTORY
             && self.money_conserved()
@@ -391,6 +541,8 @@ impl Commerce {
                     && t.tax_basis_points <= 2000
                     && t.wallet.len() <= tribes.len()
                     && t.treasury.len() <= tribes.len()
+                    && t.transport_kits.len() <= 1
+                    && t.transport_kits.iter().all(|&r| r > 0 && r < next_resident)
                     && t.citizen_wallets.len() <= crate::POPULATION_LIMIT
                     && t.citizen_wallets
                         .iter()
@@ -414,7 +566,7 @@ impl Commerce {
                         Payment::Coins { currency, amount } => {
                             *currency == s.cargo.receiver
                                 && *amount <= MAX_MONEY
-                                && (*amount > 0 || s.returning)
+                                && ((*amount == 0) == s.returning)
                         }
                         Payment::Barter { cargo } => {
                             cargo.owner == s.cargo.receiver
@@ -639,10 +791,22 @@ impl Commerce {
     fn finance(
         &mut self,
         tribes: &mut [Tribe],
-        residents: &[Resident],
+        residents: &mut [Resident],
         tick: u64,
         events: &mut Vec<EventKind>,
     ) {
+        let busy: BTreeSet<_> = self
+            .shipments
+            .iter()
+            .flat_map(|s| {
+                let other = match &s.payment {
+                    Payment::Barter { cargo } => Some(cargo.carrier),
+                    _ => None,
+                };
+                std::iter::once(s.cargo.carrier).chain(other)
+            })
+            .collect();
+        let mut tools_built = Vec::new();
         for tribe in tribes.iter_mut() {
             let id = tribe.id;
             let living = residents
@@ -654,6 +818,28 @@ impl Commerce {
             }
             let town = self.towns.entry(id).or_default();
             let mut finance_events = Vec::new();
+            town.transport_kits.retain(|id| {
+                residents
+                    .iter()
+                    .any(|r| r.id == *id && r.health > 0 && r.tribe_id == Some(tribe.id))
+            });
+            if town.completed_trades > 0
+                && town.transport_kits.is_empty()
+                && tribe.economy.workshop
+                && tribe.economy.stock.planks >= 2
+                && tribe.economy.stock.wood >= 2
+            {
+                if let Some((holder, _)) = carrier(residents, tribe, &busy) {
+                    if let Some(worker) = residents.iter_mut().find(|r| r.id == holder) {
+                        worker.energy = worker.energy.saturating_sub(4);
+                        worker.activity = Activity::Working;
+                        tribe.economy.stock.planks -= 2;
+                        tribe.economy.stock.wood -= 1;
+                        town.transport_kits.insert(holder);
+                        tools_built.push(id);
+                    }
+                }
+            }
             // A deceased citizen's existing coins go into the treasury, not out of existence.
             let dead: Vec<_> = town
                 .citizen_wallets
@@ -759,6 +945,32 @@ impl Commerce {
                     events,
                 );
             }
+        }
+        for id in tools_built {
+            self.record(
+                event(
+                    tick,
+                    MarketEventKind::TransportBuilt,
+                    (id, id),
+                    None,
+                    Some(Commodity::Planks),
+                    2,
+                    None,
+                ),
+                events,
+            );
+            self.record(
+                event(
+                    tick,
+                    MarketEventKind::TransportMaterial,
+                    (id, id),
+                    None,
+                    Some(Commodity::Wood),
+                    1,
+                    None,
+                ),
+                events,
+            );
         }
     }
     /// Bounded market foreign-exchange quotes derived from observed price baskets.
@@ -1000,19 +1212,44 @@ impl Commerce {
     }
     pub(crate) fn advance(
         &mut self,
-        map: &Map,
+        terrain: (&Map, &BTreeSet<Point>),
         tribes: &mut [Tribe],
         residents: &mut [Resident],
         relations: &Relations,
         tick: u64,
         events: &mut Vec<EventKind>,
     ) {
+        let (map, reserved) = terrain;
         if tick.is_multiple_of(12) {
             self.finance(tribes, residents, tick, events);
         }
         if tick.is_multiple_of(4) {
+            let mut removed = Vec::new();
+            self.roads.retain(|r| {
+                let keep =
+                    Self::road_site(map, tribes, r.position) && !reserved.contains(&r.position);
+                if !keep {
+                    removed.push(*r);
+                }
+                keep
+            });
+            for r in removed {
+                self.record(
+                    event(
+                        tick,
+                        MarketEventKind::RoadLost,
+                        (r.owner, r.owner),
+                        None,
+                        Some(Commodity::Stone),
+                        1,
+                        None,
+                    ),
+                    events,
+                );
+            }
             let mut active = std::mem::take(&mut self.shipments);
             for mut s in active.drain(..) {
+                let primary_kit = self.equipped(&s.cargo);
                 if !s.returning
                     && (relations.status(s.cargo.owner, s.cargo.receiver)
                         == RelationStatus::Hostile
@@ -1021,13 +1258,30 @@ impl Commerce {
                     self.cancel(&mut s, tick, events);
                 }
                 if s.returning {
-                    if !move_leg(&mut s.cargo, map, tribes, residents, true, events) {
+                    if !move_leg(
+                        &mut s.cargo,
+                        map,
+                        tribes,
+                        residents,
+                        true,
+                        (&self.roads, primary_kit),
+                        events,
+                    ) {
                         self.loss(&mut s.cargo, tick, s.id, events);
                     }
                     let a = self.restore_cargo(&mut s.cargo, tick, s.id, tribes, events);
                     let b = match &mut s.payment {
                         Payment::Barter { cargo } => {
-                            if !move_leg(cargo, map, tribes, residents, true, events) {
+                            let other_kit = self.equipped(cargo);
+                            if !move_leg(
+                                cargo,
+                                map,
+                                tribes,
+                                residents,
+                                true,
+                                (&self.roads, other_kit),
+                                events,
+                            ) {
                                 self.loss(cargo, tick, s.id, events);
                             }
                             self.restore_cargo(cargo, tick, s.id, tribes, events)
@@ -1038,9 +1292,35 @@ impl Commerce {
                         continue;
                     }
                 } else {
-                    let mut ok = move_leg(&mut s.cargo, map, tribes, residents, false, events);
+                    let before = s.cargo.position;
+                    let mut ok = move_leg(
+                        &mut s.cargo,
+                        map,
+                        tribes,
+                        residents,
+                        false,
+                        (&self.roads, primary_kit),
+                        events,
+                    );
+                    if ok && !reserved.contains(&s.cargo.position) {
+                        self.build_road((&s.cargo, before), map, tribes, residents, tick, events);
+                    }
                     if let Payment::Barter { cargo } = &mut s.payment {
-                        ok = move_leg(cargo, map, tribes, residents, false, events) && ok;
+                        let other_kit = self.equipped(cargo);
+                        let before = cargo.position;
+                        let moved = move_leg(
+                            cargo,
+                            map,
+                            tribes,
+                            residents,
+                            false,
+                            (&self.roads, other_kit),
+                            events,
+                        );
+                        if moved && !reserved.contains(&cargo.position) {
+                            self.build_road((cargo, before), map, tribes, residents, tick, events);
+                        }
+                        ok = moved && ok;
                     }
                     if !ok {
                         self.cancel(&mut s, tick, events);
@@ -1069,5 +1349,161 @@ impl Commerce {
         if tick.is_multiple_of(120) {
             self.exchange(tick, relations, events);
         }
+    }
+}
+
+#[cfg(test)]
+mod infrastructure_tests {
+    use super::*;
+    use crate::{Command, EditArea, EditOperation, MapEdit, Rect, Simulation, Species, Terrain};
+
+    fn fixture() -> (Map, Vec<Tribe>, Vec<Resident>, Cargo) {
+        let mut sim = Simulation::with_dimensions(88, 32, 24).unwrap();
+        for x in [8, 19] {
+            sim.queue(Command::FoundTribe {
+                species: Species::Human,
+                count: 1,
+                x,
+                y: 10,
+            })
+            .unwrap();
+        }
+        // Ensure the two camps are on actual passable terrain.
+        let edit = MapEdit {
+            area: EditArea::Rectangle(Rect {
+                x0: 0,
+                y0: 0,
+                x1: 31,
+                y1: 23,
+            }),
+            operation: EditOperation::SetTerrain(Terrain::Grassland),
+        };
+        sim.edit(edit).unwrap();
+        sim.step();
+        let mut map = Map::new(88, 32, 24);
+        map.edit(edit).unwrap();
+        let mut snap = sim.snapshot();
+        snap.tribes[0].economy.stock.stone = 12;
+        let worker = snap
+            .entities
+            .iter_mut()
+            .find(|r| r.tribe_id == Some(1))
+            .unwrap();
+        worker.age_ticks = 100;
+        worker.combat_duty = CombatDuty::Civilian;
+        worker.x = 8;
+        worker.y = 10;
+        worker.energy = 100;
+        worker.hunger = 0;
+        let cargo = Cargo {
+            owner: 1,
+            receiver: 2,
+            carrier: worker.id,
+            item: Commodity::Food,
+            count: 4,
+            position: (8, 10),
+            path: (9..=19).map(|x| (x, 10)).collect(),
+            arrived: false,
+            terminal: None,
+        };
+        (map, snap.tribes, snap.entities, cargo)
+    }
+
+    #[test]
+    fn cart_moves_two_adjacent_paved_cells_while_foot_moves_one() {
+        let (map, tribes, mut residents, mut cargo) = fixture();
+        let roads: Vec<_> = (8..=10)
+            .map(|x| RoadSegment {
+                position: (x, 10),
+                owner: 1,
+                builder: cargo.carrier,
+                built_tick: 0,
+            })
+            .collect();
+        let mut foot = cargo.clone();
+        let mut foot_people = residents.clone();
+        let mut foot_events = Vec::new();
+        let actor = foot_people.iter().find(|r| r.id == foot.carrier).unwrap();
+        assert_eq!(actor.tribe_id, Some(1));
+        assert_eq!(actor.combat_duty, CombatDuty::Civilian);
+        assert!(
+            actor.health > 0 && actor.energy >= 12 && actor.hunger < 80,
+            "{actor:?}"
+        );
+        assert!(map.passable(8, 10) && map.passable(9, 10) && map.passable(19, 10));
+        assert!(move_leg(
+            &mut foot,
+            &map,
+            &tribes,
+            &mut foot_people,
+            false,
+            (&roads, false),
+            &mut foot_events
+        ));
+        assert_eq!(foot.position, (9, 10));
+        let mut cart_events = Vec::new();
+        assert!(move_leg(
+            &mut cargo,
+            &map,
+            &tribes,
+            &mut residents,
+            false,
+            (&roads, true),
+            &mut cart_events
+        ));
+        assert_eq!(cargo.position, (10, 10));
+        assert_eq!(
+            cart_events
+                .iter()
+                .filter_map(|e| match e {
+                    EventKind::Moved { x, y, .. } => Some((*x, *y)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            vec![(9, 10), (10, 10)]
+        );
+    }
+
+    #[test]
+    fn a_road_charges_stone_once_and_only_from_the_real_builder_owner() {
+        let (mut map, mut tribes, mut residents, mut cargo) = fixture();
+        map.edit(MapEdit {
+            area: EditArea::Brush {
+                x: 9,
+                y: 10,
+                radius: 0,
+            },
+            operation: EditOperation::SetDeposit(None),
+        })
+        .unwrap();
+        cargo.position = (9, 10);
+        residents
+            .iter_mut()
+            .find(|r| r.id == cargo.carrier)
+            .unwrap()
+            .x = 9;
+        let mut commerce = Commerce::default();
+        let before = tribes[0].economy.stock.stone;
+        let mut events = Vec::new();
+        commerce.build_road(
+            (&cargo, (8, 10)),
+            &map,
+            &mut tribes,
+            &mut residents,
+            12,
+            &mut events,
+        );
+        assert_eq!(commerce.roads().len(), 1);
+        assert_eq!(tribes[0].economy.stock.stone, before - 1);
+        commerce.build_road(
+            (&cargo, (8, 10)),
+            &map,
+            &mut tribes,
+            &mut residents,
+            24,
+            &mut events,
+        );
+        assert_eq!(commerce.roads().len(), 1);
+        assert_eq!(tribes[0].economy.stock.stone, before - 1);
     }
 }

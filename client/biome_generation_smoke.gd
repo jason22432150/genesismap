@@ -101,7 +101,7 @@ static func _generate(app: Control, scroll: ScrollContainer, seed: String, dimen
 		return PackedByteArray()
 	# The v21 ecology migration preserves the natural terrain generator.
 	# Keep the exact current schema assertion rather than accepting old saves.
-	if int(snapshot.version) != 22 or str(snapshot.terrain_generation) != "natural_relief_v3":
+	if int(snapshot.version) != 23 or str(snapshot.terrain_generation) != "natural_relief_v3":
 		return PackedByteArray()
 	return image.get_data()
 

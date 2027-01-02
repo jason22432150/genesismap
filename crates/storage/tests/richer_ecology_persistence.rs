@@ -99,11 +99,11 @@ fn v20_sqlite_stays_byte_identical_on_read_and_v21_richer_roundtrips() {
 }
 
 #[test]
-fn v21_is_unchanged_and_v22_economic_state_replays_after_sqlite_reopen() {
+fn v21_is_unchanged_and_current_economic_state_replays_after_sqlite_reopen() {
     use genesis_core::Command;
     let dir = tempdir().unwrap();
     let old = dir.path().join("old-v21.sqlite");
-    let current = dir.path().join("economy-v22.sqlite");
+    let current = dir.path().join("economy-current.sqlite");
     let mut legacy = scene(true).snapshot();
     legacy.version = 21;
     save(&old, &serde_json::to_string(&legacy).unwrap()).unwrap();
@@ -139,4 +139,50 @@ fn v21_is_unchanged_and_v22_economic_state_replays_after_sqlite_reopen() {
     }
     assert_eq!(sim.snapshot(), reopened.snapshot());
     assert_eq!(std::fs::read(&old).unwrap(), original);
+}
+
+#[test]
+fn v22_economy_preserves_original_bytes_and_v23_crop_plan_reopens() {
+    use genesis_core::{Command, CropRecipe, Species, SNAPSHOT_VERSION};
+    let dir = tempdir().unwrap();
+    let old_path = dir.path().join("old-v22.sqlite");
+    let new_path = dir.path().join("new-v23.sqlite");
+    let mut sim = scene(true);
+    assert!(sim.enable_economic_development());
+    sim.queue(Command::FoundTribe {
+        species: Species::Human,
+        count: 8,
+        x: 10,
+        y: 10,
+    })
+    .unwrap();
+    sim.step();
+    let mut original = sim.snapshot();
+    original.version = 22;
+    save(&old_path, &serde_json::to_string(&original).unwrap()).unwrap();
+    let bytes = std::fs::read(&old_path).unwrap();
+    let mut restored = Simulation::restore(
+        serde_json::from_str(&load_readonly(&old_path, Slot::Current).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert!(restored
+        .economic_development()
+        .unwrap()
+        .commerce
+        .roads()
+        .is_empty());
+    assert!(restored.set_crop_recipe(1, CropRecipe::custom(1, 3, 7).unwrap()));
+    assert_eq!(SNAPSHOT_VERSION, 23);
+    let new = restored.snapshot();
+    save(&new_path, &serde_json::to_string(&new).unwrap()).unwrap();
+    let mut reopened = Simulation::restore(
+        serde_json::from_str(&load(&new_path, Slot::Current).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reopened.snapshot(), new);
+    for _ in 0..60 {
+        assert_eq!(restored.step(), reopened.step());
+    }
+    assert_eq!(restored.snapshot(), reopened.snapshot());
+    assert_eq!(std::fs::read(&old_path).unwrap(), bytes);
 }

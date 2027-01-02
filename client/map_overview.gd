@@ -34,6 +34,7 @@ var _source: Object
 var _revision := -1
 var _camps: Array[Vector2i] = []
 var _wildlife: Array[Dictionary] = []
+var _roads: Dictionary = {}
 var _buildings: Array[Dictionary] = []
 var selected_footprint := Rect2i()
 var preview_footprint := Rect2i()
@@ -54,7 +55,7 @@ func _ready() -> void:
 		if not is_visible_in_tree():
 			_right_down = false)
 
-func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array, wildlife: Dictionary = {}) -> void:
+func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array, wildlife: Dictionary = {}, roads: Array = []) -> void:
 	if world == null:
 		return
 	var dimensions: Vector2i = world.map_size()
@@ -98,6 +99,15 @@ func redraw(world: Object, selection: Vector2i, tribes: Array, people: Array, wi
 	if animal_markers!=_wildlife:
 		_wildlife=animal_markers
 		changed=true
+	var road_markers: Dictionary = {}
+	for road: Variant in roads:
+		if road_markers.size() >= 2048: break
+		if not road is Dictionary or not road.get("position") is Array or road.position.size() != 2: continue
+		var tile := Vector2i(int(road.position[0]), int(road.position[1]))
+		if _valid(tile): road_markers[tile] = true
+	if road_markers != _roads:
+		_roads = road_markers
+		changed = true
 	var occupied := false
 	if _valid(selection):
 		for person: Dictionary in people:
@@ -192,6 +202,12 @@ func _draw() -> void:
 		return
 	draw_texture_rect(texture, fitted, false, _weather_tint)
 	draw_rect(fitted.grow(1), Color("#98b69f"), false, 1.0)
+	for tile: Vector2i in _roads:
+		var at := tile_center(tile)
+		draw_circle(at, 1.4, Color("#a28563"))
+		for dir: Vector2i in [Vector2i.RIGHT, Vector2i.DOWN]:
+			if _roads.has(tile + dir):
+				draw_line(at, tile_center(tile + dir), Color("#a28563"), 2.0, true)
 	for animal in _wildlife:
 		var at:=tile_center(animal.tile)
 		draw_circle(at,2.6,Color("#17362e"))

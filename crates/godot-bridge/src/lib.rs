@@ -1182,6 +1182,45 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn set_economic_crop(
+        &mut self,
+        tribe: i64,
+        preset: i64,
+        seed_food: i64,
+        growth_steps: i64,
+        harvest_food: i64,
+    ) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let Ok(id) = u64::try_from(tribe) else {
+            return false;
+        };
+        use genesis_core::CropRecipe;
+        let recipe = match preset {
+            -1 => return self.sim.clear_crop_recipe(id),
+            0 => CropRecipe::grain(),
+            1 => CropRecipe::root(),
+            2 => CropRecipe::orchard(),
+            3 => {
+                let (Ok(seed), Ok(growth), Ok(harvest)) = (
+                    u16::try_from(seed_food),
+                    u8::try_from(growth_steps),
+                    u16::try_from(harvest_food),
+                ) else {
+                    return false;
+                };
+                let Some(custom) = CropRecipe::custom(seed, growth, harvest) else {
+                    return false;
+                };
+                custom
+            }
+            _ => return false,
+        };
+        self.sim.set_crop_recipe(id, recipe)
+    }
+
+    #[func]
     fn set_combat_enabled(&mut self, enabled: bool) -> bool {
         self.mode.allows(Capability::ManageTribes)
             && self
@@ -2009,12 +2048,12 @@ impl GenesisWorld {
                     "industry": self.sim.economic_development().and_then(|d| d.towns.get(&t.id)).map(|i| serde_json::json!({
                         "farm": i.farm, "pasture": i.pasture, "herd": i.herd,
                         "harvested_food": i.harvested_food, "slaughtered_food": i.slaughtered_food,
-                        "famine": i.famine, "sick_count": i.sick.len(),
+                        "famine": i.famine, "sick_count": i.sick.len(), "production": i.production, "crop_plan": i.crop_plan,
                     })),
                     "market": self.sim.economic_development().and_then(|d| d.commerce.towns.get(&t.id)).map(|m| serde_json::json!({
                         "completed_trades": m.completed_trades, "price": m.price,
                         "issued": m.issued, "wallet": m.wallet, "treasury": m.treasury,
-                        "bank": m.bank, "loan": m.loan, "tax_basis_points": m.tax_basis_points,
+                        "bank": m.bank, "loan": m.loan, "tax_basis_points": m.tax_basis_points, "transport_tools": m.transport_kits.len(),
                     })),
                     "shipments": self.sim.economic_development().map(|d| d.commerce.shipments.iter().filter(|s| s.cargo.owner == t.id || s.cargo.receiver == t.id).collect::<Vec<_>>()),
                     "market_history": self.sim.economic_development().map(|d| d.commerce.history.iter().rev().filter(|e| e.from == t.id || e.to == t.id).take(6).collect::<Vec<_>>()),
@@ -2044,6 +2083,7 @@ impl GenesisWorld {
             "combat_enabled": self.sim.combat_enabled(),
             "ecology_enabled": self.sim.ecology_enabled(),
             "economic_development_enabled": self.sim.economic_development().is_some(),
+            "roads": self.sim.economic_development().map_or(&[][..], |d| d.commerce.roads()),
             "economic_hazards": self.sim.economic_development().map(|d| serde_json::json!({"disease":d.disease_enabled,"famine":d.famine_enabled})),
             "valley":self.sim.valley(),
             "valley_crisis": self.sim.valley_crisis(),

@@ -11,10 +11,12 @@ mod commerce;
 mod economy;
 mod industry;
 pub use commerce::{
-    Cargo, CargoEnd, Commerce, Loan, MarketEvent, MarketEventKind, MarketTown, Payment, Shipment,
+    Cargo, CargoEnd, Commerce, Loan, MarketEvent, MarketEventKind, MarketTown, Payment,
+    RoadSegment, Shipment,
 };
 pub use industry::{
-    EconomyDevelopment, Farm, Herd, IndustryEvent, IndustryEventKind, TownDevelopment,
+    CropKind, CropRecipe, EconomyDevelopment, Farm, Herd, IndustryEvent, IndustryEventKind,
+    ProductionLedger, TownDevelopment,
 };
 mod food_dispute;
 mod wildlife;
@@ -67,7 +69,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 22;
+pub const SNAPSHOT_VERSION: u32 = 23;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -452,6 +454,14 @@ impl TryFrom<SnapshotWire> for Snapshot {
         if wire.version < 22 && wire.economic_development.is_some() {
             return Err("legacy snapshot contains economic development");
         }
+        if wire.version < 23
+            && wire
+                .economic_development
+                .as_ref()
+                .is_some_and(|d| d.has_infrastructure())
+        {
+            return Err("legacy snapshot contains infrastructure");
+        }
         Ok(Self {
             economic_development: wire.economic_development,
             wildlife: wire.wildlife,
@@ -582,6 +592,31 @@ impl Simulation {
             if !famine {
                 town.famine = false;
             }
+        }
+        true
+    }
+
+    /// Change only the next sowing plan; an already funded crop keeps its recipe.
+    pub fn set_crop_recipe(&mut self, tribe: u64, recipe: CropRecipe) -> bool {
+        if !recipe.valid() || !self.tribes.iter().any(|t| t.id == tribe) {
+            return false;
+        }
+        let Some(development) = self.economic_development.as_mut() else {
+            return false;
+        };
+        development.towns.entry(tribe).or_default().crop_plan = Some(recipe);
+        true
+    }
+
+    pub fn clear_crop_recipe(&mut self, tribe: u64) -> bool {
+        if !self.tribes.iter().any(|t| t.id == tribe) {
+            return false;
+        }
+        let Some(development) = self.economic_development.as_mut() else {
+            return false;
+        };
+        if let Some(town) = development.towns.get_mut(&tribe) {
+            town.crop_plan = None;
         }
         true
     }
@@ -1288,6 +1323,9 @@ impl Simulation {
             external,
             external_civilization,
         );
+        if let Some(development) = self.economic_development.as_mut() {
+            development.observe_production(&events);
+        }
         events
     }
 
@@ -1362,8 +1400,19 @@ impl Simulation {
                 self.tick,
                 &mut kinds,
             );
+            let reserved_sites: std::collections::BTreeSet<_> = development
+                .towns
+                .values()
+                .flat_map(|t| {
+                    t.farm
+                        .as_ref()
+                        .map(|f| f.position)
+                        .into_iter()
+                        .chain(t.pasture)
+                })
+                .collect();
             development.commerce.advance(
-                &self.map,
+                (&self.map, &reserved_sites),
                 &mut self.tribes,
                 &mut survivors,
                 &self.relations,
@@ -1854,6 +1903,11 @@ impl Simulation {
             return Err("invalid resident allocator state".into());
         }
         if snapshot.version < 22 && snapshot.economic_development.is_some()
+            || snapshot.version < 23
+                && snapshot
+                    .economic_development
+                    .as_ref()
+                    .is_some_and(|d| d.has_infrastructure())
             || snapshot
                 .economic_development
                 .as_ref()

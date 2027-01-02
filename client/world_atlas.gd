@@ -113,6 +113,9 @@ var _texture: ImageTexture
 var _tiles: MultiMesh
 var _lines: ImmediateMesh
 var _grid_material: StandardMaterial3D
+var _road_mesh: ImmediateMesh
+var _road_tiles: Dictionary = {}
+var _road_key: Array = []
 var _selection_lines: ImmediateMesh
 var _selection_material: StandardMaterial3D
 var _screen_selection: Control
@@ -277,6 +280,12 @@ void fragment() {
 	_selection_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_selection_material.vertex_color_use_as_albedo = true
 	_selection_material.vertex_color_is_srgb = true
+	_road_mesh = ImmediateMesh.new()
+	var road_layer := MeshInstance3D.new()
+	road_layer.name = "EconomicRoads"
+	road_layer.mesh = _road_mesh
+	road_layer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	viewport.add_child(road_layer)
 	_screen_selection = Control.new()
 	_screen_selection.name = "CommittedTileOutline"
 	_screen_selection.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -324,7 +333,7 @@ func _ground_ceiling() -> float:
 func _fit_aim_y() -> float:
 	return 12.0 if _natural_mode else CAMERA_AIM_Y
 
-func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: Array[Dictionary] = [], simulation_tick: int = -1, wildlife: Dictionary = {}) -> void:
+func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: Array[Dictionary] = [], simulation_tick: int = -1, wildlife: Dictionary = {}, roads: Array = []) -> void:
 	if world == null or not is_instance_valid(world) or not is_instance_valid(camera):
 		return
 	var dims: Vector2i = world.map_size()
@@ -374,6 +383,16 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 		_revision = revision
 		_build_base()
 	_ready_for_world = true
+	var road_tiles: Dictionary = {}
+	for road: Variant in roads:
+		if road_tiles.size() >= 2048:
+			break
+		if not road is Dictionary or not road.get("position") is Array or road.position.size() != 2:
+			continue
+		var tile := Vector2i(int(road.position[0]), int(road.position[1]))
+		if _in_map(tile):
+			road_tiles[tile] = true
+	_road_tiles = road_tiles
 	if new_world:
 		fit_world()
 	else:
@@ -386,6 +405,7 @@ func redraw(world: Object, people: Array, tribal_sites: Array = [], structures: 
 		if claims_changed:
 			_refresh_grid()
 		_refresh_selection()
+	_refresh_roads()
 
 func _read_claims() -> bool:
 	var next: Array[Rect2i] = []
@@ -1006,8 +1026,43 @@ func set_footprints(selected_rect: Rect2i, preview_rect: Rect2i, allowed: bool) 
 	_refresh_selection()
 
 func redraw_overlay() -> void:
+	_refresh_roads()
 	_refresh_grid()
 	_refresh_selection()
+
+func _refresh_roads() -> void:
+	if not _ready_for_world or not is_instance_valid(_road_mesh):
+		return
+	var key := [_world_id, _revision, detail_region, _road_tiles]
+	if key == _road_key:
+		return
+	_road_key = key
+	_road_mesh.clear_surfaces()
+	if _road_tiles.is_empty():
+		return
+	_road_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES, _selection_material)
+	for tile: Vector2i in _road_tiles:
+		var center := Vector2(tile)
+		var half := 0.16
+		_road_patch(center - Vector2.ONE * half, center + Vector2.ONE * half)
+		for dir: Vector2i in [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]:
+			if not _road_tiles.has(tile + dir):
+				continue
+			var arm := Vector2(dir) * 0.51
+			var across := Vector2(Vector2(dir).orthogonal().abs()) * half
+			var low := (center + arm).min(center) - across
+			var high := (center + arm).max(center) + across
+			_road_patch(low, high)
+	_road_mesh.surface_end()
+
+func _road_patch(low: Vector2, high: Vector2) -> void:
+	var a := low
+	var b := Vector2(high.x, low.y)
+	var c := high
+	var d := Vector2(low.x, high.y)
+	for v: Vector2 in [a,b,c,a,c,d]:
+		_road_mesh.surface_set_color(Color("#a28563"))
+		_road_mesh.surface_add_vertex(Vector3(v.x, _surface(v) + 0.065, v.y))
 
 func _refresh_grid() -> void:
 	if not _ready_for_world or not is_instance_valid(_lines):

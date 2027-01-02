@@ -53,6 +53,15 @@ var panel_heading: Label
 var hazard_options: VBoxContainer
 var disease_toggle: CheckButton
 var famine_toggle: CheckButton
+var crop_expand: CheckButton
+var crop_box: VBoxContainer
+var crop_custom: VBoxContainer
+var crop_mode: OptionButton
+var crop_seed: SpinBox
+var crop_cycles: SpinBox
+var crop_harvest: SpinBox
+var crop_feedback: Label
+var crop_key: Array = []
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
@@ -79,6 +88,27 @@ func setup(owner_app: Control) -> void:
 	disease_toggle.toggled.connect(_hazards_changed)
 	famine_toggle.toggled.connect(_hazards_changed)
 	hazard_options.hide()
+	crop_expand = CheckButton.new()
+	crop_expand.text = app._tr("作物設定（下次播種）", "Crop plan (next sowing)")
+	crop_expand.name = "EconomicCropExpand"
+	add_child(crop_expand)
+	crop_box = VBoxContainer.new()
+	add_child(crop_box)
+	crop_mode = app._options(crop_box, [app._tr("自動選擇", "Automatic"), app._tr("穀物", "Grain"), app._tr("根莖", "Roots"), app._tr("果樹", "Orchard"), app._tr("自訂", "Custom")], "EconomicCropMode")
+	crop_custom = VBoxContainer.new()
+	crop_box.add_child(crop_custom)
+	crop_seed = app._number(crop_custom, app._tr("種子糧食", "Seed food"), 1, 4, 2, "EconomicCropSeed")
+	crop_cycles = app._number(crop_custom, app._tr("工作週期", "Work cycles"), 3, 8, 4, "EconomicCropGrowth")
+	crop_harvest = app._number(crop_custom, app._tr("收成糧食", "Harvest food"), 2, 20, 8, "EconomicCropHarvest")
+	crop_feedback = app._label("", 13, app.MUTED)
+	crop_feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	crop_box.add_child(crop_feedback)
+	crop_box.add_child(app._button(app._tr("套用下次播種", "Apply next sowing"), _crop_apply, "EconomicCropApply"))
+	crop_mode.item_selected.connect(func(_index: int) -> void: crop_custom.visible = crop_mode.selected == 4)
+	crop_expand.toggled.connect(func(value: bool) -> void: crop_box.visible = value and crop_expand.visible)
+	crop_expand.hide()
+	crop_box.hide()
+	crop_custom.hide()
 	expansion_note = app._label("", 13, app.MUTED)
 	expansion_note.name = "TribeResidentialStatus"
 	expansion_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -193,6 +223,20 @@ func _refresh() -> void:
 	view.visible = not build_panel or camp.is_empty()
 	var hazards: Variant = app.ui_snapshot.get("economic_hazards")
 	hazard_options.visible = god and not build_panel and hazards is Dictionary
+	crop_expand.visible = god and not build_panel and hazards is Dictionary and not camp.is_empty()
+	crop_box.visible = crop_expand.visible and crop_expand.button_pressed
+	var crop_industry: Variant = camp.get("industry")
+	var plan: Variant = crop_industry.get("crop_plan") if crop_industry is Dictionary else null
+	var next_crop_key := [str(app.ui_snapshot.get("seed","")), tribe_id, plan]
+	if crop_key != next_crop_key:
+		crop_key = next_crop_key
+		var kind: String = str(plan.get("kind","")) if plan is Dictionary else ""
+		crop_mode.select(["", "grain", "root", "orchard", "custom"].find(kind))
+		if plan is Dictionary:
+			crop_seed.value = int(plan.seed_food)
+			crop_cycles.value = int(plan.growth_steps)
+			crop_harvest.value = int(plan.harvest_food)
+		crop_custom.visible = crop_mode.selected == 4
 	if hazards is Dictionary:
 		disease_toggle.set_pressed_no_signal(bool(hazards.disease))
 		famine_toggle.set_pressed_no_signal(bool(hazards.famine))
@@ -244,6 +288,12 @@ func _refresh() -> void:
 				trade_target.add_item(_name(other))
 	_action_controls()
 
+func _crop_apply() -> void:
+	var accepted: bool = app.mode == app.Mode.GOD and app.world.set_economic_crop(tribe_id, crop_mode.selected - 1, int(crop_seed.value), int(crop_cycles.value), int(crop_harvest.value))
+	crop_feedback.text = app._tr("已儲存，下次播種生效。", "Saved for next sowing.") if accepted else app._tr("設定無效：收成不得超過種子加兩倍工作週期。", "Invalid: harvest cannot exceed seed plus twice the work cycles.")
+	if accepted:
+		app._refresh()
+
 func _hazards_changed(_enabled: bool) -> void:
 	if app.mode != app.Mode.GOD or not app.world.set_economic_hazards(disease_toggle.button_pressed, famine_toggle.button_pressed):
 		_refresh()
@@ -255,11 +305,17 @@ func _economic_summary(camp: Dictionary) -> String:
 		lines.append(app._tr("產業與民生", "Industry & livelihood"))
 		var farm: Variant = industry.get("farm")
 		if farm is Dictionary:
-			lines.append(app._tr("農田 (%d,%d)｜生長 %d／4", "Farm (%d,%d) | Growth %d/4") % [farm.position[0], farm.position[1], farm.growth])
+			var recipe: Dictionary = farm.get("recipe", {"kind":"grain","growth_steps":4})
+			var crop_names := {"grain":app._tr("穀物","Grain"),"root":app._tr("根莖","Roots"),"orchard":app._tr("果樹","Orchard"),"custom":app._tr("自訂作物","Custom crop")}
+			lines.append(app._tr("農田 (%d,%d)｜%s %d／%d", "Farm (%d,%d) | %s %d/%d") % [farm.position[0], farm.position[1], crop_names.get(str(recipe.kind),str(recipe.kind)), farm.growth,recipe.growth_steps])
 		var herd: Variant = industry.get("herd")
 		if herd is Dictionary:
 			lines.append(app._tr("畜群 %d 隻", "Livestock %d") % int(herd.count))
 		lines.append(app._tr("累計收成 %d｜肉類 %d｜患病 %d", "Harvest %d | Meat %d | Ill %d") % [industry.harvested_food, industry.slaughtered_food, industry.sick_count])
+		var production: Variant = industry.get("production")
+		if production is Dictionary:
+			lines.append(app._tr("加工木板 %d（木材消耗 %d）", "Planks %d (wood used %d)") % [production.planks, production.wood_for_planks])
+			lines.append(app._tr("製造工具 %d｜運具 %d｜道路 %d", "Tools %d | Carts %d | Roads %d") % [int(production.work_kits) + int(production.guard_kits), production.transport_tools, production.roads_built])
 		if bool(industry.famine):
 			lines.append(app._tr("當前發生飢荒", "Famine in progress"))
 	var market: Variant = camp.get("market")
@@ -291,7 +347,7 @@ func _economic_summary(camp: Dictionary) -> String:
 			"tax_collected": ["收稅", "Tax collected"], "wage_paid": ["發薪", "Wage paid"],
 			"bank_deposit": ["銀行存款", "Bank deposit"], "loan_issued": ["貸款", "Loan issued"],
 			"loan_repaid": ["還款", "Loan repaid"], "loan_overdue": ["債務逾期", "Loan overdue"],
-			"exchange": ["外匯交換", "Currency exchange"], "estate_transferred": ["遺產入庫", "Estate transferred"], "relief_funded": ["國庫撥付救濟", "Treasury funds relief"]
+			"exchange": ["外匯交換", "Currency exchange"], "estate_transferred": ["遺產入庫", "Estate transferred"], "relief_funded": ["國庫撥付救濟", "Treasury funds relief"], "road_built": ["築路", "Road built"], "road_lost": ["道路失效", "Road lost"], "transport_built": ["製造運具", "Transport built"], "transport_material": ["運具材料", "Transport materials"]
 		}
 		for record: Dictionary in recent:
 			var title: Array = labels.get(str(record.kind), [str(record.kind), str(record.kind)])

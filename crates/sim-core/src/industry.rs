@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const PERIOD: u64 = 12;
 const HISTORY: usize = 128;
-const FARM_GROWTH: u8 = 4;
 const MAX_HERD: u16 = 8;
 const MAX_NUMBER: u64 = (1 << 53) - 1;
 type Point = (u32, u32);
@@ -42,12 +41,103 @@ pub struct IndustryEvent {
     pub worker: Option<u64>,
     pub position: Point,
 }
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CropKind {
+    #[default]
+    Grain,
+    Root,
+    Orchard,
+    Custom,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CropRecipe {
+    pub kind: CropKind,
+    pub seed_food: u16,
+    pub growth_steps: u8,
+    pub harvest_food: u16,
+}
+impl Default for CropRecipe {
+    fn default() -> Self {
+        Self::grain()
+    }
+}
+impl CropRecipe {
+    pub const fn grain() -> Self {
+        Self {
+            kind: CropKind::Grain,
+            seed_food: 2,
+            growth_steps: 4,
+            harvest_food: 8,
+        }
+    }
+    pub const fn root() -> Self {
+        Self {
+            kind: CropKind::Root,
+            seed_food: 1,
+            growth_steps: 3,
+            harvest_food: 5,
+        }
+    }
+    pub const fn orchard() -> Self {
+        Self {
+            kind: CropKind::Orchard,
+            seed_food: 3,
+            growth_steps: 7,
+            harvest_food: 12,
+        }
+    }
+    pub fn custom(seed_food: u16, growth_steps: u8, harvest_food: u16) -> Option<Self> {
+        let value = Self {
+            kind: CropKind::Custom,
+            seed_food,
+            growth_steps,
+            harvest_food,
+        };
+        value.valid().then_some(value)
+    }
+    pub fn valid(self) -> bool {
+        match self.kind {
+            CropKind::Grain => self == Self::grain(),
+            CropKind::Root => self == Self::root(),
+            CropKind::Orchard => self == Self::orchard(),
+            CropKind::Custom => {
+                (1..=4).contains(&self.seed_food)
+                    && (3..=8).contains(&self.growth_steps)
+                    && self.harvest_food > self.seed_food
+                    && self.harvest_food <= self.seed_food + u16::from(self.growth_steps) * 2
+            }
+        }
+    }
+    fn is_grain(&self) -> bool {
+        *self == Self::grain()
+    }
+    fn choose(stock: u32) -> Self {
+        if stock < 8 {
+            Self::root()
+        } else if stock >= 30 {
+            Self::orchard()
+        } else {
+            Self::grain()
+        }
+    }
+    fn yield_for(self, winter: bool) -> u32 {
+        u32::from(if winter {
+            self.harvest_food.saturating_sub(3).max(self.seed_food + 1)
+        } else {
+            self.harvest_food
+        })
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Farm {
     pub position: Point,
     pub growth: u8,
     pub planted: bool,
+    #[serde(default, skip_serializing_if = "CropRecipe::is_grain")]
+    pub recipe: CropRecipe,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +145,44 @@ pub struct Herd {
     pub species: AnimalSpecies,
     pub count: u16,
     pub fed_cycles: u8,
+}
+/// Cumulative production receipts, not another inventory. Every count comes
+/// from a successfully applied native event in the current simulation tick.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductionLedger {
+    pub wood_harvested: u64,
+    pub stone_harvested: u64,
+    pub planks: u64,
+    pub wood_for_planks: u64,
+    pub work_kits: u64,
+    pub guard_kits: u64,
+    pub transport_tools: u64,
+    pub roads_built: u64,
+    pub buildings: u64,
+}
+impl ProductionLedger {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    fn valid(&self) -> bool {
+        self.planks <= MAX_NUMBER / 2
+            && self.wood_for_planks == self.planks * 2
+            && [
+                self.wood_harvested,
+                self.stone_harvested,
+                self.work_kits,
+                self.guard_kits,
+                self.transport_tools,
+                self.roads_built,
+                self.buildings,
+            ]
+            .into_iter()
+            .all(|n| n <= MAX_NUMBER)
+    }
+    fn add(field: &mut u64, amount: u64) {
+        *field = field.saturating_add(amount).min(MAX_NUMBER);
+    }
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +194,10 @@ pub struct TownDevelopment {
     pub slaughtered_food: u64,
     pub famine: bool,
     pub sick: BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "ProductionLedger::is_empty")]
+    pub production: ProductionLedger,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_plan: Option<CropRecipe>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +243,7 @@ fn find_plot(
     map: &Map,
     tribes: &[Tribe],
     towns: &BTreeMap<u64, TownDevelopment>,
+    roads: &[crate::RoadSegment],
     home: Point,
     exclude: Option<Point>,
 ) -> Option<Point> {
@@ -130,6 +263,7 @@ fn find_plot(
             let p = (x, y);
             if distance(home, p) <= 5
                 && !taken.contains(&p)
+                && roads.binary_search_by_key(&p, |r| r.position).is_err()
                 && exclude != Some(p)
                 && empty_grass(map, tribes, p)
             {
@@ -196,6 +330,89 @@ fn emit(history: &mut VecDeque<IndustryEvent>, output: &mut Vec<EventKind>, entr
     output.push(EventKind::Industry { event: entry });
 }
 impl EconomyDevelopment {
+    pub(crate) fn has_infrastructure(&self) -> bool {
+        self.commerce.has_infrastructure()
+            || self.towns.values().any(|t| {
+                !t.production.is_empty()
+                    || t.crop_plan.is_some()
+                    || t.farm.as_ref().is_some_and(|f| !f.recipe.is_grain())
+            })
+    }
+    pub(crate) fn observe_production(&mut self, events: &[crate::Event]) {
+        use crate::{EconomyEvent, EquipmentKind, MarketEventKind};
+        for entry in events {
+            match &entry.kind {
+                EventKind::Economy { event } => match event {
+                    EconomyEvent::Harvested {
+                        tribe_id,
+                        resource,
+                        amount,
+                        ..
+                    } => {
+                        let p = &mut self.towns.entry(*tribe_id).or_default().production;
+                        match resource {
+                            Commodity::Wood => {
+                                ProductionLedger::add(&mut p.wood_harvested, u64::from(*amount))
+                            }
+                            Commodity::Stone => {
+                                ProductionLedger::add(&mut p.stone_harvested, u64::from(*amount))
+                            }
+                            _ => {}
+                        }
+                    }
+                    EconomyEvent::Crafted { tribe_id, batches } => {
+                        let p = &mut self.towns.entry(*tribe_id).or_default().production;
+                        p.planks = p
+                            .planks
+                            .saturating_add(u64::from(*batches))
+                            .min(MAX_NUMBER / 2);
+                        p.wood_for_planks = p.planks * 2;
+                    }
+                    EconomyEvent::EquipmentCrafted { tribe_id, kind, .. } => {
+                        let p = &mut self.towns.entry(*tribe_id).or_default().production;
+                        match kind {
+                            EquipmentKind::WorkKit => ProductionLedger::add(&mut p.work_kits, 1),
+                            EquipmentKind::GuardKit => ProductionLedger::add(&mut p.guard_kits, 1),
+                        }
+                    }
+                    EconomyEvent::Built { tribe_id, .. }
+                    | EconomyEvent::BuiltAt { tribe_id, .. } => ProductionLedger::add(
+                        &mut self
+                            .towns
+                            .entry(*tribe_id)
+                            .or_default()
+                            .production
+                            .buildings,
+                        1,
+                    ),
+                    _ => {}
+                },
+                EventKind::Market { event } => match event.kind {
+                    MarketEventKind::RoadBuilt => ProductionLedger::add(
+                        &mut self
+                            .towns
+                            .entry(event.from)
+                            .or_default()
+                            .production
+                            .roads_built,
+                        1,
+                    ),
+                    MarketEventKind::TransportBuilt => ProductionLedger::add(
+                        &mut self
+                            .towns
+                            .entry(event.from)
+                            .or_default()
+                            .production
+                            .transport_tools,
+                        1,
+                    ),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
     pub(crate) fn valid(&self, map: &Map, tribes: &[Tribe], tick: u64, next_id: u64) -> bool {
         let mut sites = BTreeSet::new();
         self.commerce.valid(map, tribes, tick, next_id)
@@ -203,12 +420,15 @@ impl EconomyDevelopment {
             && self.history.len() <= HISTORY
             && self.towns.iter().all(|(id, t)| {
                 tribes.iter().any(|tribe| tribe.id == *id)
+                    && t.production.valid()
+                    && t.crop_plan.is_none_or(|r| r.valid())
                     && t.harvested_food <= MAX_NUMBER
                     && t.slaughtered_food <= MAX_NUMBER
                     && t.farm.as_ref().is_none_or(|f| {
                         map.contains(f.position.0, f.position.1)
                             && sites.insert(f.position)
-                            && f.growth <= FARM_GROWTH
+                            && f.recipe.valid()
+                            && f.growth <= f.recipe.growth_steps
                             && (f.planted || f.growth == 0)
                     })
                     && t.pasture
@@ -312,10 +532,9 @@ impl EconomyDevelopment {
                     state.sick.remove(&resident);
                     event!(IndustryEventKind::Recovered, 0, Some(resident), home);
                 }
-                for r in residents
-                    .iter_mut()
-                    .filter(|r| state.sick.contains_key(&r.id))
-                {
+                for r in residents.iter_mut().filter(|r| {
+                    r.tribe_id == Some(id) && r.health > 0 && state.sick.contains_key(&r.id)
+                }) {
                     r.energy = r.energy.saturating_sub(4);
                     // Illness consumes energy and weakens health; existing physiology
                     // remains responsible for death attribution and starvation.
@@ -356,21 +575,37 @@ impl EconomyDevelopment {
             }
             // Fixed local production steps. The farm's stock is the same as
             // every other game action, never a second food inventory.
+            let planned_recipe = state
+                .crop_plan
+                .unwrap_or_else(|| CropRecipe::choose(tribes[i].economy.stock.food));
             if state.farm.is_none()
                 && tribes[i].economy.stock.wood >= 3
-                && tribes[i].economy.stock.food >= 4
+                && tribes[i].economy.stock.food >= u32::from(planned_recipe.seed_food) + 2
             {
-                if let Some(p) = find_plot(map, tribes, &self.towns, home, state.pasture) {
+                if let Some(p) = find_plot(
+                    map,
+                    tribes,
+                    &self.towns,
+                    self.commerce.roads(),
+                    home,
+                    state.pasture,
+                ) {
                     if let Some(worker) = work_at(map, residents, id, p, &mut used, events) {
                         let stock = &mut tribes[i].economy.stock;
                         stock.wood -= 2;
-                        stock.food -= 2;
+                        stock.food -= u32::from(planned_recipe.seed_food);
                         state.farm = Some(Farm {
                             position: p,
                             growth: 0,
                             planted: true,
+                            recipe: planned_recipe,
                         });
-                        event!(IndustryEventKind::Sowed, 2, Some(worker), p);
+                        event!(
+                            IndustryEventKind::Sowed,
+                            planned_recipe.seed_food,
+                            Some(worker),
+                            p
+                        );
                     }
                 }
             } else if let Some(farm) = state.farm.as_mut() {
@@ -378,17 +613,24 @@ impl EconomyDevelopment {
                 if let Some(worker) = work_at(map, residents, id, p, &mut used, events) {
                     let capacity = tribes[i].economy.capacity();
                     let stock = &mut tribes[i].economy.stock;
-                    if !farm.planted && stock.food >= 2 {
-                        stock.food -= 2;
+                    if !farm.planted && stock.food >= u32::from(planned_recipe.seed_food) {
+                        stock.food -= u32::from(planned_recipe.seed_food);
                         farm.planted = true;
-                        event!(IndustryEventKind::Sowed, 2, Some(worker), p);
+                        farm.recipe = planned_recipe;
+                        event!(
+                            IndustryEventKind::Sowed,
+                            planned_recipe.seed_food,
+                            Some(worker),
+                            p
+                        );
                     } else if farm.planted {
                         // Same world seasons as existing ecology. Winter takes twice as long.
                         if (tick / 1200 / 8) % 4 != 3 || (tick / PERIOD).is_multiple_of(2) {
-                            farm.growth = farm.growth.saturating_add(1).min(FARM_GROWTH);
+                            farm.growth =
+                                farm.growth.saturating_add(1).min(farm.recipe.growth_steps);
                         }
-                        if farm.growth == FARM_GROWTH {
-                            let yield_amount = if (tick / 1200 / 8) % 4 == 3 { 5 } else { 8 };
+                        if farm.growth == farm.recipe.growth_steps {
+                            let yield_amount = farm.recipe.yield_for((tick / 1200 / 8) % 4 == 3);
                             if stock.add(Commodity::Food, yield_amount, capacity).is_some() {
                                 farm.planted = false;
                                 farm.growth = 0;
@@ -418,6 +660,7 @@ impl EconomyDevelopment {
                     map,
                     tribes,
                     &self.towns,
+                    self.commerce.roads(),
                     home,
                     state.farm.as_ref().map(|f| f.position),
                 ) {

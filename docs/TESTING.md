@@ -213,3 +213,7 @@ RED：重複 Invite→Accept 可被計入發言、實際角色資訊缺 self.id�
 - 活體捕捉 unit 1/1，既有 wildlife fixture 6/6；舊 SQLite food_knowledge/residential 7/7，richer_ecology_persistence 2/2（包括新增的 v21 位元組保留、v22 經濟快照讀回及 120 Tick 事件重播）。
 - 隔離 Godot 4.4.1 `GENESIS_ECONOMIC_DEVELOPMENT_PASS`；真實新世界、上帝／觀察者／編輯者權限、舊世界、文明嚮導及部落面板。實際 MCP E2E 352 個 control，Python 5/5。嚴格 Clippy、bridge build 已通過；完整 Rust workspace 479/0/7，完整隔離 Godot 標準 smoke 單次 exit 0、152 個 GENESIS 成功標記（140 互異）、無 SCRIPT ERROR。R01 隔離 native SHA256 728af1ea97b8184a60c17ea01d20a6578a7e894e571476dc02dfb1a7b54e9fa4。
 - 本機合成／離線世界，不使用真實外部模型，不碰使用者真實世界或現役 binary。遠端 CI 未觸發。
+
+### P08-T01-R02 階段驗收
+- economic_infrastructure 6/6：實際資助道路和阻擋後失效、工坊支付運具、加工收據、v22 舊格式不引入新規則及拒絕偽造、實際自訂作物成本與重播。commerce infrastructure unit 2/2：道路只收一份石材，手推車連續走兩格而步行一格。
+- richer_ecology_persistence 3/3，包括 v22 原始讀取位元組相同、v23 自訂設定 SQLite 重播。R01 economic_development 6/6 仍通過。Godot 真實隔離場景 `GENESIS_ECONOMIC_INFRASTRUCTURE_UI_PASS` 驗證原生道路清單、兩種地圖呈現與刪除、Godot UI 提交自訂作物及觀察者／無效配方拒絕；地圖幾何使用合成兩格，原生道路實作另外由 Rust 真實模擬驗證。MCP E2E 358、Python5/5、嚴格 Clippy 通過。完整 Rust workspace 488/0/7；隔離 Godot 標準 smoke exit 0、153 成功 GENESIS 標記（141 互異）、無 SCRIPT ERROR；R02 native SHA256 2cfb60d08fb48cf7fcd1d52a020acadadfd6155a8f9f197c754d7b5aa76235a1。

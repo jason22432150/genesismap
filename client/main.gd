@@ -3260,10 +3260,10 @@ func _refresh() -> void:
 		atlas.redraw(world, region, ui_snapshot.residents, tribes, int(ui_snapshot.tick))
 	elif full_map:
 		overview.chinese = chinese
-		overview.redraw(world, selected, tribes, ui_snapshot.residents,wildlife)
+		overview.redraw(world, selected, tribes, ui_snapshot.residents,wildlife,ui_snapshot.get("roads",[]))
 	else:
 		world_atlas.chinese = chinese
-		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings, int(ui_snapshot.tick),wildlife)
+		world_atlas.redraw(world, ui_snapshot.residents, tribes, buildings, int(ui_snapshot.tick),wildlife,ui_snapshot.get("roads",[]))
 		world_atlas.set_selection_overlay(selected, selection)
 		if follow_camera_enabled and follow_id != 0 and selected != INVALID \
 				and world_atlas.center.distance_squared_to(Vector2(selected)) > 0.01:
