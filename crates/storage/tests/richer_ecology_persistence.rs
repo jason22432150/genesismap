@@ -97,3 +97,46 @@ fn v20_sqlite_stays_byte_identical_on_read_and_v21_richer_roundtrips() {
     assert_eq!(rich.snapshot(), restored.snapshot());
     assert_eq!(std::fs::read(&old).unwrap(), bytes);
 }
+
+#[test]
+fn v21_is_unchanged_and_v22_economic_state_replays_after_sqlite_reopen() {
+    use genesis_core::Command;
+    let dir = tempdir().unwrap();
+    let old = dir.path().join("old-v21.sqlite");
+    let current = dir.path().join("economy-v22.sqlite");
+    let mut legacy = scene(true).snapshot();
+    legacy.version = 21;
+    save(&old, &serde_json::to_string(&legacy).unwrap()).unwrap();
+    let original = std::fs::read(&old).unwrap();
+    let legacy_world = Simulation::restore(
+        serde_json::from_str(&load_readonly(&old, Slot::Current).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert!(legacy_world.economic_development().is_none());
+    assert_eq!(std::fs::read(&old).unwrap(), original);
+
+    let mut sim = scene(true);
+    assert!(sim.enable_economic_development());
+    assert!(sim.set_economic_hazards(false, true));
+    sim.queue(Command::FoundTribe {
+        species: genesis_core::Species::Human,
+        count: 8,
+        x: 10,
+        y: 10,
+    })
+    .unwrap();
+    for _ in 0..50 {
+        sim.step();
+    }
+    let before = sim.snapshot();
+    save(&current, &serde_json::to_string(&before).unwrap()).unwrap();
+    let mut reopened =
+        Simulation::restore(serde_json::from_str(&load(&current, Slot::Current).unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(reopened.snapshot(), before);
+    for _ in 0..120 {
+        assert_eq!(sim.step(), reopened.step());
+    }
+    assert_eq!(sim.snapshot(), reopened.snapshot());
+    assert_eq!(std::fs::read(&old).unwrap(), original);
+}

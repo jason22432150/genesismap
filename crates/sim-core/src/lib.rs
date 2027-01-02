@@ -7,7 +7,15 @@ mod combat;
 mod diplomacy;
 mod diplomatic_intent;
 pub use diplomatic_intent::*;
+mod commerce;
 mod economy;
+mod industry;
+pub use commerce::{
+    Cargo, CargoEnd, Commerce, Loan, MarketEvent, MarketEventKind, MarketTown, Payment, Shipment,
+};
+pub use industry::{
+    EconomyDevelopment, Farm, Herd, IndustryEvent, IndustryEventKind, TownDevelopment,
+};
 mod food_dispute;
 mod wildlife;
 pub use wildlife::{
@@ -59,7 +67,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 21;
+pub const SNAPSHOT_VERSION: u32 = 22;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -224,6 +232,12 @@ pub enum Rejection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EventKind {
+    Market {
+        event: MarketEvent,
+    },
+    Industry {
+        event: IndustryEvent,
+    },
     Diplomacy {
         event: DiplomaticEvent,
     },
@@ -298,6 +312,8 @@ pub struct Event {
 #[serde(try_from = "SnapshotWire")]
 pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub economic_development: Option<EconomyDevelopment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub civilization: Option<Civilization>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub valley: Option<Valley>,
@@ -325,6 +341,7 @@ pub struct Snapshot {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SnapshotWire {
+    economic_development: Option<EconomyDevelopment>,
     civilization: Option<Civilization>,
     valley: Option<Valley>,
     version: u32,
@@ -432,7 +449,11 @@ impl TryFrom<SnapshotWire> for Snapshot {
         {
             return Err("wildlife state does not match snapshot schema");
         }
+        if wire.version < 22 && wire.economic_development.is_some() {
+            return Err("legacy snapshot contains economic development");
+        }
         Ok(Self {
+            economic_development: wire.economic_development,
             wildlife: wire.wildlife,
             version: wire.version,
             valley: wire.valley,
@@ -456,6 +477,7 @@ impl TryFrom<SnapshotWire> for Snapshot {
 }
 
 pub struct Simulation {
+    economic_development: Option<EconomyDevelopment>,
     civilization: Option<Civilization>,
     fresh_world: bool,
     valley: Option<Valley>,
@@ -528,6 +550,42 @@ impl Simulation {
         self.map.richer_ecology_enabled()
     }
 
+    pub fn economic_development(&self) -> Option<&EconomyDevelopment> {
+        self.economic_development.as_ref()
+    }
+
+    /// New-world-only opt in. Old saves never silently acquire new mechanics.
+    pub fn enable_economic_development(&mut self) -> bool {
+        if !self.fresh_world
+            || self.tick != 0
+            || self.population() != 0
+            || !self.tribes.is_empty()
+            || self.economic_development.is_some()
+        {
+            return false;
+        }
+        self.economic_development = Some(EconomyDevelopment::default());
+        true
+    }
+
+    /// Settings are scoped to an already-enabled world and persist in its save.
+    pub fn set_economic_hazards(&mut self, disease: bool, famine: bool) -> bool {
+        let Some(development) = self.economic_development.as_mut() else {
+            return false;
+        };
+        development.disease_enabled = disease;
+        development.famine_enabled = famine;
+        for town in development.towns.values_mut() {
+            if !disease {
+                town.sick.clear();
+            }
+            if !famine {
+                town.famine = false;
+            }
+        }
+        true
+    }
+
     pub fn ecology_enabled(&self) -> bool {
         self.map.ecology_enabled()
     }
@@ -564,6 +622,7 @@ impl Simulation {
         }
         Ok(Self {
             fresh_world: true,
+            economic_development: None,
             world: World::new(),
             valley: None,
             civilization: None,
@@ -1294,6 +1353,24 @@ impl Simulation {
             &mut kinds,
             self.civilization.is_none(),
         );
+        if let Some(development) = self.economic_development.as_mut() {
+            development.advance(
+                &mut self.map,
+                &mut self.tribes,
+                &mut survivors,
+                self.seed,
+                self.tick,
+                &mut kinds,
+            );
+            development.commerce.advance(
+                &self.map,
+                &mut self.tribes,
+                &mut survivors,
+                &self.relations,
+                self.tick,
+                &mut kinds,
+            );
+        }
         self.map.remove_invalid_wildlife();
         if let Some(v) = self.valley.as_mut() {
             if self.tick.is_multiple_of(COUNCIL_PERIOD) {
@@ -1434,6 +1511,7 @@ impl Simulation {
 
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
+            economic_development: self.economic_development.clone(),
             version: SNAPSHOT_VERSION,
             valley: self.valley.clone(),
             civilization: self.civilization.clone(),
@@ -1775,7 +1853,16 @@ impl Simulation {
         {
             return Err("invalid resident allocator state".into());
         }
+        if snapshot.version < 22 && snapshot.economic_development.is_some()
+            || snapshot
+                .economic_development
+                .as_ref()
+                .is_some_and(|d| !d.valid(&map, &tribes, snapshot.tick, next_resident_id))
+        {
+            return Err("invalid economic development state".into());
+        }
         Ok(Self {
+            economic_development: snapshot.economic_development,
             fresh_world: false,
             world,
             tribes,

@@ -50,6 +50,9 @@ var camps: Array = []
 var build_panel := false
 var last_economy_action := Action.HARVEST
 var panel_heading: Label
+var hazard_options: VBoxContainer
+var disease_toggle: CheckButton
+var famine_toggle: CheckButton
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
@@ -63,6 +66,19 @@ func setup(owner_app: Control) -> void:
 	view = app._label("", 13, app.MUTED)
 	view.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(view)
+	hazard_options = VBoxContainer.new()
+	add_child(hazard_options)
+	disease_toggle = CheckButton.new()
+	disease_toggle.text = app._tr("疾病模擬", "Disease simulation")
+	disease_toggle.name = "EconomicDisease"
+	famine_toggle = CheckButton.new()
+	famine_toggle.text = app._tr("飢荒模擬", "Famine simulation")
+	famine_toggle.name = "EconomicFamine"
+	hazard_options.add_child(disease_toggle)
+	hazard_options.add_child(famine_toggle)
+	disease_toggle.toggled.connect(_hazards_changed)
+	famine_toggle.toggled.connect(_hazards_changed)
+	hazard_options.hide()
 	expansion_note = app._label("", 13, app.MUTED)
 	expansion_note.name = "TribeResidentialStatus"
 	expansion_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -175,6 +191,11 @@ func _refresh() -> void:
 	form.visible = god and not build_panel
 	actions.visible = god and not camp.is_empty()
 	view.visible = not build_panel or camp.is_empty()
+	var hazards: Variant = app.ui_snapshot.get("economic_hazards")
+	hazard_options.visible = god and not build_panel and hazards is Dictionary
+	if hazards is Dictionary:
+		disease_toggle.set_pressed_no_signal(bool(hazards.disease))
+		famine_toggle.set_pressed_no_signal(bool(hazards.famine))
 	expansion_note.visible = not build_panel and not camp.is_empty()
 	panel_heading.visible = not build_panel
 	demo.disabled = app.mode == app.Mode.OBSERVER or not app.paused
@@ -209,7 +230,7 @@ func _refresh() -> void:
 			var t: Dictionary = nation.territory
 			var tiles := (int(t.max_x) - int(t.min_x) + 1) * (int(t.max_y) - int(t.min_y) + 1)
 			stage = app._tr("國家｜%s｜領地 %d 格", "Nation | %s | Territory %d tiles") % [policy_name, tiles]
-		view.text = "\n".join([heading, storage, structures, housing, autonomy, stage])
+		view.text = "\n".join([heading, storage, structures, housing, autonomy, stage]) + _economic_summary(camp)
 	_refresh_expansion()
 	var partners: Array[int] = []
 	for other: Dictionary in camps:
@@ -222,6 +243,60 @@ func _refresh() -> void:
 			if int(other.id) != tribe_id:
 				trade_target.add_item(_name(other))
 	_action_controls()
+
+func _hazards_changed(_enabled: bool) -> void:
+	if app.mode != app.Mode.GOD or not app.world.set_economic_hazards(disease_toggle.button_pressed, famine_toggle.button_pressed):
+		_refresh()
+
+func _economic_summary(camp: Dictionary) -> String:
+	var lines := PackedStringArray()
+	var industry: Variant = camp.get("industry")
+	if industry is Dictionary:
+		lines.append(app._tr("產業與民生", "Industry & livelihood"))
+		var farm: Variant = industry.get("farm")
+		if farm is Dictionary:
+			lines.append(app._tr("農田 (%d,%d)｜生長 %d／4", "Farm (%d,%d) | Growth %d/4") % [farm.position[0], farm.position[1], farm.growth])
+		var herd: Variant = industry.get("herd")
+		if herd is Dictionary:
+			lines.append(app._tr("畜群 %d 隻", "Livestock %d") % int(herd.count))
+		lines.append(app._tr("累計收成 %d｜肉類 %d｜患病 %d", "Harvest %d | Meat %d | Ill %d") % [industry.harvested_food, industry.slaughtered_food, industry.sick_count])
+		if bool(industry.famine):
+			lines.append(app._tr("當前發生飢荒", "Famine in progress"))
+	var market: Variant = camp.get("market")
+	if market is Dictionary:
+		lines.append(app._tr("市場與國庫", "Market & treasury"))
+		lines.append(app._tr("成交 %d 筆｜已發行 %d｜銀行 %d", "Trades %d | Issued %d | Bank %d") % [market.completed_trades, market.issued, market.bank])
+		var own_currency := str(int(camp.id))
+		var treasury: Dictionary = market.treasury
+		lines.append(app._tr("本國國庫 %d｜稅率 %.1f%%", "Own treasury %d | Tax %.1f%%") % [int(treasury.get(own_currency, 0)), float(market.tax_basis_points) / 100.0])
+		var loan: Variant = market.get("loan")
+		if loan is Dictionary:
+			lines.append(app._tr("待償貸款 %d", "Outstanding loan %d") % (int(loan.principal) + int(loan.interest)))
+	var shipments: Variant = camp.get("shipments")
+	if shipments is Array and not shipments.is_empty():
+		lines.append(app._tr("運輸中 %d 筆", "Active shipments %d") % shipments.size())
+		for shipment: Dictionary in shipments:
+			var cargo: Dictionary = shipment.cargo
+			var item_index := ["food", "wood", "stone", "planks"].find(str(cargo.item))
+			var label: String = (COMMODITIES_ZH if app.chinese else COMMODITIES)[item_index] if item_index >= 0 else str(cargo.item)
+			var status: String = app._tr("退回中", "Returning") if bool(shipment.returning) else app._tr("運送中", "In transit")
+			lines.append("%s · %s ×%d · #%d → #%d" % [status, label, cargo.count, cargo.owner, cargo.receiver])
+	var recent: Variant = camp.get("market_history")
+	if recent is Array and not recent.is_empty():
+		lines.append(app._tr("近期市場紀錄", "Recent market records"))
+		var labels := {
+			"dispatched": ["派送", "Dispatched"], "delivered": ["交付", "Delivered"],
+			"returning": ["取消並返程", "Returning"], "returned": ["退回", "Returned"],
+			"cargo_lost": ["貨物損失", "Cargo lost"], "currency_issued": ["發行貨幣", "Currency issued"],
+			"tax_collected": ["收稅", "Tax collected"], "wage_paid": ["發薪", "Wage paid"],
+			"bank_deposit": ["銀行存款", "Bank deposit"], "loan_issued": ["貸款", "Loan issued"],
+			"loan_repaid": ["還款", "Loan repaid"], "loan_overdue": ["債務逾期", "Loan overdue"],
+			"exchange": ["外匯交換", "Currency exchange"], "estate_transferred": ["遺產入庫", "Estate transferred"], "relief_funded": ["國庫撥付救濟", "Treasury funds relief"]
+		}
+		for record: Dictionary in recent:
+			var title: Array = labels.get(str(record.kind), [str(record.kind), str(record.kind)])
+			lines.append("T%d · %s · #%d → #%d · %d" % [record.tick, title[0 if app.chinese else 1], record.from, record.to, record.amount])
+	return "\n\n" + "\n".join(lines) if not lines.is_empty() else ""
 
 func _refresh_expansion() -> void:
 	# Some reasons require the native planner to check candidate squares. Request

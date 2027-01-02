@@ -236,6 +236,9 @@ impl Simulation {
                 1,
             )?;
         }
+        if richer && setup.scenario == Scenario::Civilization {
+            s.enable_economic_development();
+        }
         match setup.scenario {
             Scenario::Valley => Self::start_valley(s, &camps, richer),
             Scenario::Civilization => Self::start_civilization(s, &camps, richer),

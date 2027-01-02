@@ -207,3 +207,9 @@ RED：現有 provider claimed resident schema 有 bare action branch、wire 缺 
 ### P07-T50-R07｜跨階段重複、真實角色及可用議程
 RED：重複 Invite→Accept 可被計入發言、實際角色資訊缺 self.id；GREEN：不同角色及精確階段、自我/對方庫存、上一公開句、跨階段正規化拒絕、同一條款不同角色短確認例外、雙方精確原生結算，五組合成 HTTP 議程情境；不增加推論/結算權限。獨立複審發現無可用提案仍出現 propose，補回歸及修正，最終 GO。
 完整驗證：Rust 468/0/7、fmt、Clippy -D warnings、Python5/5、Godot smoke exit0、136 GENESIS_*_OK 行／132 不同標記、0 ERROR/SCRIPT ERROR、UI1203/1203、既有 GENESIS_DIALOGUE_WIRE_HTTP_OK requests=15、MCP350/exit0。實際 client dylib SHA256 1bbd72a1d49d453762c5ce9f617b885fa66cd760a7834fd2e3851a671821cfd0。日誌 target/t50r07-final/{fmt-final,rust-final,clippy-final,python-final,smoke,mcp}.log。未以真實模型驗證自然度，Windows/Linux CI 未觸發。
+
+### P08-T01-R01 階段驗收（尚未完整結案）
+- `cargo test --locked -p genesis-core --test economic_development` 6/6（新世界開關、v21 保留、農田真實庫存／重播、實體運輸和貨幣守恆、獨立災害設定、偽造到貨和貨幣拒絕、銀行還款與逾期）。
+- 活體捕捉 unit 1/1，既有 wildlife fixture 6/6；舊 SQLite food_knowledge/residential 7/7，richer_ecology_persistence 2/2（包括新增的 v21 位元組保留、v22 經濟快照讀回及 120 Tick 事件重播）。
+- 隔離 Godot 4.4.1 `GENESIS_ECONOMIC_DEVELOPMENT_PASS`；真實新世界、上帝／觀察者／編輯者權限、舊世界、文明嚮導及部落面板。實際 MCP E2E 352 個 control，Python 5/5。嚴格 Clippy、bridge build 已通過；完整 Rust workspace 479/0/7，完整隔離 Godot 標準 smoke 單次 exit 0、152 個 GENESIS 成功標記（140 互異）、無 SCRIPT ERROR。R01 隔離 native SHA256 728af1ea97b8184a60c17ea01d20a6578a7e894e571476dc02dfb1a7b54e9fa4。
+- 本機合成／離線世界，不使用真實外部模型，不碰使用者真實世界或現役 binary。遠端 CI 未觸發。

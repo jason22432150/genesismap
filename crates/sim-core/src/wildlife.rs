@@ -305,6 +305,23 @@ impl Wildlife {
             }
         }
     }
+    /// Transfer a living nearby land animal out of wild population, once.
+    /// The domestic herd owns the animal after capture; no meat is awarded.
+    pub(crate) fn capture_near(
+        &mut self,
+        site: Point,
+        species: Option<AnimalSpecies>,
+    ) -> Option<(Point, AnimalSpecies)> {
+        let index = self.animals.iter().position(|a| {
+            !a.species.aquatic()
+                && a.health == a.max_health
+                && dist((a.x, a.y), site) <= 1
+                && species.is_none_or(|s| s == a.species)
+        })?;
+        let animal = self.animals.remove(index);
+        Some(((animal.x, animal.y), animal.species))
+    }
+
     pub(crate) fn local_candidates(&self, from: Point) -> Vec<(u64, Point)> {
         self.animals
             .iter()
@@ -389,6 +406,22 @@ mod tests {
         assert_eq!(map.take_resource(p.0, p.1, Resource::Food, 10), 0);
         assert_eq!(map.claim_wildlife(p), old);
         assert_eq!(map.claim_wildlife(p), 0);
+    }
+    #[test]
+    fn livestock_capture_removes_exact_living_animal_without_food_or_fish() {
+        let mut w = Wildlife::default();
+        w.create(AnimalSpecies::Rabbit, (7, 7), 8);
+        w.create(AnimalSpecies::Fish, (7, 7), 4);
+        w.create(AnimalSpecies::Deer, (15, 15), 12);
+        assert_eq!(w.capture_near((7, 7), Some(AnimalSpecies::Fish)), None);
+        assert_eq!(w.capture_near((7, 7), Some(AnimalSpecies::Deer)), None);
+        assert_eq!(
+            w.capture_near((7, 7), None),
+            Some(((7, 7), AnimalSpecies::Rabbit))
+        );
+        assert_eq!(w.capture_near((7, 7), None), None);
+        assert_eq!(w.animals.len(), 2);
+        assert!(w.events.is_empty());
     }
     #[test]
     fn actual_contact_reduces_hp_and_flees_before_single_food_result() {

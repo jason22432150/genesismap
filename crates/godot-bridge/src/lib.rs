@@ -831,7 +831,7 @@ impl GenesisWorld {
         ) else {
             return false;
         };
-        let Ok(sim) = Simulation::with_richer_ecology_generation(
+        let Ok(mut sim) = Simulation::with_richer_ecology_generation(
             seed,
             width,
             height,
@@ -839,6 +839,7 @@ impl GenesisWorld {
         ) else {
             return false;
         };
+        sim.enable_economic_development();
         self.replace_world(sim);
         true
     }
@@ -1171,6 +1172,13 @@ impl GenesisWorld {
                 },
             })
             .is_ok()
+    }
+
+    #[func]
+    fn set_economic_hazards(&mut self, disease: bool, famine: bool) -> bool {
+        self.session.allows_io()
+            && self.mode.allows(Capability::ManageTribes)
+            && self.sim.set_economic_hazards(disease, famine)
     }
 
     #[func]
@@ -1998,6 +2006,20 @@ impl GenesisWorld {
                     "residence_count": t.economy.residence_count(),
                     "economy": t.economy,
                     "food_dispute": self.sim.food_dispute_quote(t.id),
+                    "industry": self.sim.economic_development().and_then(|d| d.towns.get(&t.id)).map(|i| serde_json::json!({
+                        "farm": i.farm, "pasture": i.pasture, "herd": i.herd,
+                        "harvested_food": i.harvested_food, "slaughtered_food": i.slaughtered_food,
+                        "famine": i.famine, "sick_count": i.sick.len(),
+                    })),
+                    "market": self.sim.economic_development().and_then(|d| d.commerce.towns.get(&t.id)).map(|m| serde_json::json!({
+                        "completed_trades": m.completed_trades, "price": m.price,
+                        "issued": m.issued, "wallet": m.wallet, "treasury": m.treasury,
+                        "bank": m.bank, "loan": m.loan, "tax_basis_points": m.tax_basis_points,
+                    })),
+                    "shipments": self.sim.economic_development().map(|d| d.commerce.shipments.iter().filter(|s| s.cargo.owner == t.id || s.cargo.receiver == t.id).collect::<Vec<_>>()),
+                    "market_history": self.sim.economic_development().map(|d| d.commerce.history.iter().rev().filter(|e| e.from == t.id || e.to == t.id).take(6).collect::<Vec<_>>()),
+                    "industry_history": self.sim.economic_development().map(|d| d.history.iter().rev().filter(|e| e.tribe == t.id).take(6).collect::<Vec<_>>()),
+
                 })
             })
             .collect();
@@ -2021,6 +2043,8 @@ impl GenesisWorld {
             "relations": self.sim.relations(),
             "combat_enabled": self.sim.combat_enabled(),
             "ecology_enabled": self.sim.ecology_enabled(),
+            "economic_development_enabled": self.sim.economic_development().is_some(),
+            "economic_hazards": self.sim.economic_development().map(|d| serde_json::json!({"disease":d.disease_enabled,"famine":d.famine_enabled})),
             "valley":self.sim.valley(),
             "valley_crisis": self.sim.valley_crisis(),
             "civilization":self.sim.civilization(),

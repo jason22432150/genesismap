@@ -72,13 +72,13 @@ impl Stock {
         }
     }
 
-    fn remove(&mut self, item: Commodity, amount: u32) -> Option<()> {
+    pub(crate) fn remove(&mut self, item: Commodity, amount: u32) -> Option<()> {
         let slot = self.slot(item);
         *slot = slot.checked_sub(amount)?;
         Some(())
     }
 
-    fn add(&mut self, item: Commodity, amount: u32, capacity: u32) -> Option<()> {
+    pub(crate) fn add(&mut self, item: Commodity, amount: u32, capacity: u32) -> Option<()> {
         if self.total().checked_add(u64::from(amount))? > u64::from(capacity) {
             return None;
         }

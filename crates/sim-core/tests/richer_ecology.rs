@@ -47,7 +47,7 @@ fn richer_profile_adds_one_independent_fruit_per_region_without_replacing_legacy
     assert_eq!(extra, 64);
     assert!(rich.snapshot().ecology.profile.is_some());
     assert!(rich.snapshot().ecology.extra_fruit.is_some());
-    assert_eq!(SNAPSHOT_VERSION, 21);
+    assert_eq!(SNAPSHOT_VERSION, 22);
 }
 
 #[test]

@@ -351,7 +351,7 @@ mod tests {
     fn richer_valley_replay_uses_its_own_current_snapshot_and_never_mutates_live_world() {
         let world = Simulation::playable_valley_demo().unwrap();
         let before = world.snapshot();
-        assert_eq!(before.version, 21);
+        assert_eq!(before.version, genesis_core::SNAPSHOT_VERSION);
         let snapshot = serde_json::to_string(&before).unwrap();
         let baseline = replay(&snapshot, 1, 1, r#"{"action":"granary","choice":"keep"}"#).unwrap();
         let repeat = replay(&snapshot, 1, 1, r#"{"action":"granary","choice":"keep"}"#).unwrap();

@@ -17,7 +17,7 @@ fn native_wildlife_snapshot_contains_independent_living_animals() {
         sim.step();
     }
     let snapshot = serde_json::to_value(sim.snapshot()).unwrap();
-    assert_eq!(snapshot["version"], 21);
+    assert_eq!(snapshot["version"], genesis_core::SNAPSHOT_VERSION);
     let animals = snapshot["wildlife"]["animals"]
         .as_array()
         .expect("independent wildlife state");
