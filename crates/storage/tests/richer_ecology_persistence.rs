@@ -142,11 +142,11 @@ fn v21_is_unchanged_and_current_economic_state_replays_after_sqlite_reopen() {
 }
 
 #[test]
-fn v22_economy_preserves_original_bytes_and_v23_crop_plan_reopens() {
+fn v22_economy_preserves_original_bytes_and_current_crop_plan_reopens() {
     use genesis_core::{Command, CropRecipe, Species, SNAPSHOT_VERSION};
     let dir = tempdir().unwrap();
     let old_path = dir.path().join("old-v22.sqlite");
-    let new_path = dir.path().join("new-v23.sqlite");
+    let new_path = dir.path().join("new-current.sqlite");
     let mut sim = scene(true);
     assert!(sim.enable_economic_development());
     sim.queue(Command::FoundTribe {
@@ -172,7 +172,7 @@ fn v22_economy_preserves_original_bytes_and_v23_crop_plan_reopens() {
         .roads()
         .is_empty());
     assert!(restored.set_crop_recipe(1, CropRecipe::custom(1, 3, 7).unwrap()));
-    assert_eq!(SNAPSHOT_VERSION, 23);
+    assert_eq!(SNAPSHOT_VERSION, 24);
     let new = restored.snapshot();
     save(&new_path, &serde_json::to_string(&new).unwrap()).unwrap();
     let mut reopened = Simulation::restore(
@@ -181,6 +181,56 @@ fn v22_economy_preserves_original_bytes_and_v23_crop_plan_reopens() {
     .unwrap();
     assert_eq!(reopened.snapshot(), new);
     for _ in 0..60 {
+        assert_eq!(restored.step(), reopened.step());
+    }
+    assert_eq!(restored.snapshot(), reopened.snapshot());
+    assert_eq!(std::fs::read(&old_path).unwrap(), bytes);
+}
+
+#[test]
+fn v23_remains_byte_identical_and_v24_building_condition_reopens() {
+    use genesis_core::{MapPreset, Scenario, Species, VillageSpec, WorldSetup};
+    let dir = tempdir().unwrap();
+    let old_path = dir.path().join("old-v23.sqlite");
+    let new_path = dir.path().join("building-v24.sqlite");
+    let mut sim = Simulation::configured_playable_world(&WorldSetup {
+        scenario: Scenario::Civilization,
+        map: MapPreset::Plain,
+        seed: 31,
+        width: 80,
+        height: 64,
+        villages: [Species::Human, Species::Elf, Species::Dwarf]
+            .into_iter()
+            .map(|species| VillageSpec { species, count: 8 })
+            .collect(),
+    })
+    .unwrap();
+    let mut old = sim.snapshot();
+    old.version = 23;
+    save(&old_path, &serde_json::to_string(&old).unwrap()).unwrap();
+    let bytes = std::fs::read(&old_path).unwrap();
+    let mut restored = Simulation::restore(
+        serde_json::from_str(&load_readonly(&old_path, Slot::Current).unwrap()).unwrap(),
+    )
+    .unwrap();
+    for _ in 0..140 {
+        assert_eq!(sim.step(), restored.step());
+    }
+    let current = restored.snapshot();
+    assert!(current
+        .economic_development
+        .as_ref()
+        .unwrap()
+        .towns
+        .values()
+        .any(|t| !t.building_conditions.is_empty()));
+    save(&new_path, &serde_json::to_string(&current).unwrap()).unwrap();
+    let mut reopened = Simulation::restore(
+        serde_json::from_str(&load(&new_path, Slot::Current).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reopened.snapshot(), current);
+    for _ in 0..120 {
         assert_eq!(restored.step(), reopened.step());
     }
     assert_eq!(restored.snapshot(), reopened.snapshot());

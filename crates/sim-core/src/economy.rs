@@ -1092,3 +1092,110 @@ pub(crate) fn run(
         events.push(EventKind::Economy { event });
     }
 }
+
+/// A small additional native trade job lets communities build a real surplus
+/// instead of every village pursuing the identical immediate construction cap.
+/// Survival remains in the ordinary loop and active couriers aren't reassigned.
+pub(crate) fn trade_specialization(
+    map: &mut Map,
+    tribes: &mut [Tribe],
+    residents: &mut [Resident],
+    carriers: &std::collections::BTreeSet<u64>,
+    tick: u64,
+    events: &mut Vec<EventKind>,
+) {
+    if tribes.len() < 2 {
+        return;
+    }
+    for i in 0..tribes.len() {
+        let id = tribes[i].id;
+        if !tick.wrapping_add(id).is_multiple_of(24) || !tribes[i].economy.warehouse {
+            continue;
+        }
+        let mut available: Vec<_> = residents
+            .iter()
+            .filter(|r| {
+                r.tribe_id == Some(id)
+                    && r.is_adult()
+                    && r.health > 0
+                    && r.hunger < 65
+                    && r.energy > 26
+                    && !carriers.contains(&r.id)
+                    && r.combat_duty == crate::CombatDuty::Civilian
+            })
+            .cloned()
+            .collect();
+        if available.is_empty() {
+            continue;
+        }
+        let tribe = &tribes[i];
+        let mut choices = Vec::new();
+        for item in [Commodity::Wood, Commodity::Stone] {
+            if tribe.economy.stock.count(item) >= 16
+                || !tribes
+                    .iter()
+                    .any(|t| t.id != id && t.economy.settlement && t.economy.stock.count(item) < 8)
+            {
+                continue;
+            }
+            let Some(resource) = item.resource() else {
+                continue;
+            };
+            let mut local = 0u32;
+            for y in tribe.y.saturating_sub(CAMP_REACH)..=(tribe.y + CAMP_REACH).min(map.height - 1)
+            {
+                for x in
+                    tribe.x.saturating_sub(CAMP_REACH)..=(tribe.x + CAMP_REACH).min(map.width - 1)
+                {
+                    if distance(tribe.x, tribe.y, x, y) <= u64::from(CAMP_REACH)
+                        && map.passable(x, y)
+                    {
+                        local += u32::from(map.resource_at(x, y, resource));
+                    }
+                }
+            }
+            if local > 0 {
+                choices.push((
+                    std::cmp::Reverse(local),
+                    if (id % 2 == 1) == (item == Commodity::Wood) {
+                        0
+                    } else {
+                        1
+                    },
+                    item,
+                ));
+            }
+        }
+        choices.sort_by_key(|c| (c.0, c.1));
+        let Some((_, _, item)) = choices.first().copied() else {
+            continue;
+        };
+        if let Some(action) = find_harvest(
+            map,
+            tribe,
+            &available,
+            item,
+            16 - tribe.economy.stock.count(item),
+        ) {
+            let e = apply(map, tribes, &available, action);
+            if let EconomyEvent::Harvested { worker_id, .. } = e {
+                if let Some(worker) = residents.iter_mut().find(|r| r.id == worker_id) {
+                    worker.energy = worker.energy.saturating_sub(3);
+                    worker.activity = Activity::Working;
+                }
+            }
+            events.push(EventKind::Economy { event: e });
+        } else if let Some(e) =
+            autonomous::seek_trade_material(map, tribe, &mut available, tick, item)
+        {
+            if let EventKind::Moved { id, .. } = e {
+                if let Some(worker) = available.into_iter().find(|r| r.id == id) {
+                    if let Some(actual) = residents.iter_mut().find(|r| r.id == id) {
+                        *actual = worker;
+                    }
+                }
+            }
+            events.push(e);
+        }
+    }
+}

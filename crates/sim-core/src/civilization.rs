@@ -1458,30 +1458,88 @@ impl Simulation {
         }
         // Start with physical settlements and warehouses; all placements use
         // the same footprint and material checks as normal construction.
-        let residents = s.residents();
+        let mut residents = s.residents();
         for i in 0..s.tribes.len() {
             let id = s.tribes[i].id;
             let (x, y) = (s.tribes[i].x, s.tribes[i].y);
             for building in [Building::Settlement, Building::Warehouse] {
                 let mut success = false;
-                'plots: for dy in -2i32..=1 {
-                    for dx in -2i32..=1 {
-                        let action = TribeAction::BuildAt {
-                            tribe_id: id,
-                            building,
-                            x: (x as i32 + dx) as u32,
-                            y: (y as i32 + dy) as u32,
-                        };
-                        let event = economy::apply(&mut s.map, &mut s.tribes, &residents, action);
-                        if !matches!(event, EconomyEvent::Rejected { .. }) {
-                            success = true;
-                            break 'plots;
+                let mut worker_site = None;
+                let mut rejected = std::collections::BTreeMap::<String, usize>::new();
+                // Keep historical placements where the old compact search
+                // succeeds. Richer natural deposits can occupy all 16 anchors;
+                // continue through bounded, individually validated nearby land.
+                let mut anchors: Vec<_> = (-2i32..=1)
+                    .flat_map(|dy| (-2i32..=1).map(move |dx| (dx, dy)))
+                    .collect();
+                anchors.extend(
+                    (-5i32..=4)
+                        .flat_map(|dy| (-5i32..=4).map(move |dx| (dx, dy)))
+                        .filter(|(dx, dy)| !((-2..=1).contains(dx) && (-2..=1).contains(dy))),
+                );
+                'plots: for (dx, dy) in anchors {
+                    let action = TribeAction::BuildAt {
+                        tribe_id: id,
+                        building,
+                        x: (x as i32 + dx) as u32,
+                        y: (y as i32 + dy) as u32,
+                    };
+                    let event = economy::apply(&mut s.map, &mut s.tribes, &residents, action);
+                    if let EconomyEvent::Rejected { reason, .. } = event {
+                        if reason == crate::EconomyRejection::NoWorker && worker_site.is_none() {
+                            worker_site = Some(((x as i32 + dx) as u32, (y as i32 + dy) as u32));
+                        }
+                        *rejected.entry(format!("{reason:?}")).or_default() += 1;
+                    } else {
+                        success = true;
+                        break 'plots;
+                    }
+                }
+                if !success {
+                    // This world is still staged and unpublished. If genuinely
+                    // legal ground exists but no founder spawned close enough,
+                    // choose that founder's initial work position. Re-run the
+                    // same native placement and material check.
+                    if let Some((xx, yy)) = worker_site {
+                        if let Some(worker) = residents
+                            .iter_mut()
+                            .filter(|r| {
+                                r.tribe_id == Some(id)
+                                    && r.health > 0
+                                    && r.energy > 10
+                                    && r.hunger < 90
+                            })
+                            .min_by_key(|r| (r.x.abs_diff(xx) + r.y.abs_diff(yy), r.id))
+                        {
+                            worker.x = xx;
+                            worker.y = yy;
+                            worker.nav = crate::Navigation::default();
+                            for (_, actual) in s.world.query::<&mut Resident>().iter() {
+                                if actual.id == worker.id {
+                                    actual.x = xx;
+                                    actual.y = yy;
+                                    actual.nav = crate::Navigation::default();
+                                    break;
+                                }
+                            }
+                            let event = economy::apply(
+                                &mut s.map,
+                                &mut s.tribes,
+                                &residents,
+                                TribeAction::BuildAt {
+                                    tribe_id: id,
+                                    building,
+                                    x: xx,
+                                    y: yy,
+                                },
+                            );
+                            success = !matches!(event, EconomyEvent::Rejected { .. });
                         }
                     }
                 }
                 if !success {
                     return Err(format!(
-                        "no starting plot for village {id} building {building:?}"
+                        "no starting plot for village {id} building {building:?}: {rejected:?}"
                     ));
                 }
             }

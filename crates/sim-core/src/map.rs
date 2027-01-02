@@ -238,6 +238,12 @@ impl Map {
         self.ecology.occupy(x, y);
     }
 
+    pub(crate) fn vacate_ecology_footprint(&mut self, placement: crate::PlacedBuilding) {
+        for (x, y) in placement.cells() {
+            self.ecology.vacate(x, y);
+        }
+    }
+
     pub(crate) fn occupy_ecology_footprint(&mut self, placement: crate::PlacedBuilding) {
         for y in placement.y..placement.y + placement.height {
             for x in placement.x..placement.x + placement.width {

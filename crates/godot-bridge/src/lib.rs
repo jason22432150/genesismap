@@ -1221,6 +1221,96 @@ impl GenesisWorld {
     }
 
     #[func]
+    fn preview_economic_demolition(&self, tribe: i64, x: i64, y: i64) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return "unauthorized".into();
+        }
+        let (Ok(id), Ok(x), Ok(y)) = (u64::try_from(tribe), u32::try_from(x), u32::try_from(y))
+        else {
+            return "invalid_coordinate".into();
+        };
+        match self.sim.preview_economic_demolition(id, x, y) {
+            Ok(()) => GString::new(),
+            Err(e) => e.into(),
+        }
+    }
+
+    #[func]
+    fn demolish_economic_building(
+        &mut self,
+        tribe: i64,
+        x: i64,
+        y: i64,
+        kind: i64,
+        revision: i64,
+    ) -> GString {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return "unauthorized".into();
+        }
+        if revision != self.overview.revision {
+            return "preview_changed".into();
+        }
+        let (Ok(id), Ok(x), Ok(y), Some(kind)) = (
+            u64::try_from(tribe),
+            u32::try_from(x),
+            u32::try_from(y),
+            building_kind(kind),
+        ) else {
+            return "invalid_coordinate".into();
+        };
+        if !self
+            .sim
+            .building_at(x, y)
+            .is_some_and(|(owner, p)| owner == id && p.x == x && p.y == y && p.building == kind)
+        {
+            return "preview_changed".into();
+        }
+        match self.sim.demolish_economic_building(id, x, y) {
+            Ok(()) => {
+                self.overview.dirty();
+                GString::new()
+            }
+            Err(e) => e.into(),
+        }
+    }
+
+    #[func]
+    fn set_economic_tax(&mut self, tribe: i64, basis_points: i64) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let Ok(id) = u64::try_from(tribe) else {
+            return false;
+        };
+        if basis_points == -1 {
+            return self.sim.set_economic_tax(id, None);
+        }
+        let Ok(rate) = u16::try_from(basis_points) else {
+            return false;
+        };
+        self.sim.set_economic_tax(id, Some(rate))
+    }
+
+    #[func]
+    fn set_economic_market_policy(&mut self, tribe: i64, preset: i64) -> bool {
+        if !self.session.allows_io() || !self.mode.allows(Capability::ManageTribes) {
+            return false;
+        }
+        let Ok(id) = u64::try_from(tribe) else {
+            return false;
+        };
+        use genesis_core::MarketPolicy;
+        let policy = match preset {
+            -1 => None,
+            0 => Some(MarketPolicy::Open),
+            1 => Some(MarketPolicy::Licensed),
+            2 => Some(MarketPolicy::Embargo),
+            _ => return false,
+        };
+        self.sim.set_market_policy(id, policy)
+    }
+
+    #[func]
     fn set_combat_enabled(&mut self, enabled: bool) -> bool {
         self.mode.allows(Capability::ManageTribes)
             && self
@@ -2048,12 +2138,16 @@ impl GenesisWorld {
                     "industry": self.sim.economic_development().and_then(|d| d.towns.get(&t.id)).map(|i| serde_json::json!({
                         "farm": i.farm, "pasture": i.pasture, "herd": i.herd,
                         "harvested_food": i.harvested_food, "slaughtered_food": i.slaughtered_food,
-                        "famine": i.famine, "sick_count": i.sick.len(), "production": i.production, "crop_plan": i.crop_plan,
+                        "famine": i.famine, "sick_count": i.sick.len(), "production": i.production, "crop_plan": i.crop_plan, "building_conditions": i.building_conditions,
                     })),
                     "market": self.sim.economic_development().and_then(|d| d.commerce.towns.get(&t.id)).map(|m| serde_json::json!({
                         "completed_trades": m.completed_trades, "price": m.price,
                         "issued": m.issued, "wallet": m.wallet, "treasury": m.treasury,
                         "bank": m.bank, "loan": m.loan, "tax_basis_points": m.tax_basis_points, "transport_tools": m.transport_kits.len(),
+                        "tax_override":m.tax_override,"market_policy":m.market_policy,"policy_override":m.policy_override,
+                        "organizations": m.organizations.iter().map(|o| serde_json::json!({
+                            "kind":o.kind,"leader":o.leader,"members":o.members.len(),"funds":o.funds,"stock":o.stock,"transactions":o.transactions,"process":o.process
+                        })).collect::<Vec<_>>(),
                     })),
                     "shipments": self.sim.economic_development().map(|d| d.commerce.shipments.iter().filter(|s| s.cargo.owner == t.id || s.cargo.receiver == t.id).collect::<Vec<_>>()),
                     "market_history": self.sim.economic_development().map(|d| d.commerce.history.iter().rev().filter(|e| e.from == t.id || e.to == t.id).take(6).collect::<Vec<_>>()),

@@ -11,12 +11,12 @@ mod commerce;
 mod economy;
 mod industry;
 pub use commerce::{
-    Cargo, CargoEnd, Commerce, Loan, MarketEvent, MarketEventKind, MarketTown, Payment,
-    RoadSegment, Shipment,
+    Cargo, CargoEnd, Commerce, Loan, MarketEvent, MarketEventKind, MarketPolicy, MarketRoute,
+    MarketTown, Organization, OrganizationKind, Payment, ProcessRecipe, RoadSegment, Shipment,
 };
 pub use industry::{
-    CropKind, CropRecipe, EconomyDevelopment, Farm, Herd, IndustryEvent, IndustryEventKind,
-    ProductionLedger, TownDevelopment,
+    BuildingCondition, CropKind, CropRecipe, EconomyDevelopment, Farm, Herd, IndustryEvent,
+    IndustryEventKind, ProductionLedger, TownDevelopment,
 };
 mod food_dispute;
 mod wildlife;
@@ -69,7 +69,7 @@ use serde::{Deserialize, Serialize};
 
 pub const POPULATION_LIMIT: usize = 1_000;
 pub const QUEUE_LIMIT: usize = 4_096;
-pub const SNAPSHOT_VERSION: u32 = 23;
+pub const SNAPSHOT_VERSION: u32 = 24;
 // Largest integer represented exactly by the JSON/Godot view as well as by Rust.
 const MAX_RESIDENT_ID: u64 = (1 << 53) - 1;
 /// Prototype scheduling rate. Changing presentation speed never changes a tick.
@@ -462,6 +462,14 @@ impl TryFrom<SnapshotWire> for Snapshot {
         {
             return Err("legacy snapshot contains infrastructure");
         }
+        if wire.version < 24
+            && wire
+                .economic_development
+                .as_ref()
+                .is_some_and(|d| d.has_building_lifecycle())
+        {
+            return Err("legacy snapshot contains building lifecycle");
+        }
         Ok(Self {
             economic_development: wire.economic_development,
             wildlife: wire.wildlife,
@@ -618,6 +626,128 @@ impl Simulation {
         if let Some(town) = development.towns.get_mut(&tribe) {
             town.crop_plan = None;
         }
+        true
+    }
+
+    /// Explicit player action, scoped to existing new-economy worlds.
+    /// Validate all resulting layout, stock, and lodging before changing anything.
+    fn plan_economic_demolition(
+        &self,
+        tribe: u64,
+        x: u32,
+        y: u32,
+    ) -> Result<(Vec<Tribe>, PlacedBuilding), &'static str> {
+        let Some(development) = self.economic_development.as_ref() else {
+            return Err("economy_disabled");
+        };
+        let Some(i) = self.tribes.iter().position(|t| t.id == tribe) else {
+            return Err("unknown_tribe");
+        };
+        let Some(placement) = self.tribes[i]
+            .economy
+            .placed
+            .iter()
+            .find(|p| p.x == x && p.y == y)
+            .copied()
+        else {
+            return Err("no_structure");
+        };
+        if placement.building == Building::Settlement {
+            return Err("protected_settlement");
+        }
+        if self
+            .residents()
+            .iter()
+            .any(|r| placement.contains(r.x, r.y))
+        {
+            return Err("occupied_structure");
+        }
+        let mut candidate = self.tribes.clone();
+        let camp = (candidate[i].x, candidate[i].y);
+        let economy = &mut candidate[i].economy;
+        if placement.building == Building::Warehouse {
+            if economy.nation.is_some()
+                || development
+                    .commerce
+                    .shipments
+                    .iter()
+                    .any(|s| s.cargo.owner == tribe || s.cargo.receiver == tribe)
+            {
+                return Err("warehouse_required");
+            }
+            economy.warehouse = false;
+        } else if placement.building == Building::Workshop {
+            if !economy.equipment.is_empty() {
+                return Err("workshop_has_equipment");
+            }
+            economy.workshop = false;
+        }
+        economy.placed.retain(|p| *p != placement);
+        if !economy.validate(camp.0, camp.1, self.map.width, self.map.height) {
+            return Err("inventory_or_lodging");
+        }
+        if footprint::validate_layout(&candidate, &self.map, SNAPSHOT_VERSION).is_err() {
+            return Err("disconnected_structure");
+        }
+        Ok((candidate, placement))
+    }
+
+    pub fn preview_economic_demolition(
+        &self,
+        tribe: u64,
+        x: u32,
+        y: u32,
+    ) -> Result<(), &'static str> {
+        self.plan_economic_demolition(tribe, x, y).map(|_| ())
+    }
+
+    pub fn demolish_economic_building(
+        &mut self,
+        tribe: u64,
+        x: u32,
+        y: u32,
+    ) -> Result<(), &'static str> {
+        let (candidate, placement) = self.plan_economic_demolition(tribe, x, y)?;
+        self.tribes = candidate;
+        self.map.vacate_ecology_footprint(placement);
+        if let Some(development) = self.economic_development.as_mut() {
+            development.record_demolition(tribe, (x, y), self.tick);
+        }
+        Ok(())
+    }
+
+    /// A human may override a country's fiscal policy; None restores native policy.
+    pub fn set_economic_tax(&mut self, tribe: u64, rate: Option<u16>) -> bool {
+        if rate.is_some_and(|r| r > 2000) {
+            return false;
+        }
+        let Some(policy) = self
+            .tribes
+            .iter()
+            .find(|t| t.id == tribe)
+            .and_then(|t| t.economy.nation.map(|n| n.policy))
+        else {
+            return false;
+        };
+        let Some(d) = self.economic_development.as_mut() else {
+            return false;
+        };
+        d.commerce.configure_tax(tribe, policy, rate, self.tick);
+        true
+    }
+
+    pub fn set_market_policy(&mut self, tribe: u64, policy: Option<MarketPolicy>) -> bool {
+        if !self
+            .tribes
+            .iter()
+            .any(|t| t.id == tribe && t.economy.settlement)
+        {
+            return false;
+        }
+        let Some(d) = self.economic_development.as_mut() else {
+            return false;
+        };
+        d.commerce.configure_market(tribe, policy, self.tick);
         true
     }
 
@@ -1360,12 +1490,18 @@ impl Simulation {
                 survivors.push(resident);
             }
         }
+        let active_carriers = self
+            .economic_development
+            .as_ref()
+            .map(|d| d.commerce.active_carriers())
+            .unwrap_or_default();
         let before = kinds.len();
         behavior::run(
             &mut self.map,
             &mut survivors,
             self.tick,
             rest_requests,
+            &active_carriers,
             &mut kinds,
         );
         let completed: std::collections::BTreeSet<_> = kinds[before..]
@@ -1392,6 +1528,14 @@ impl Simulation {
             self.civilization.is_none(),
         );
         if let Some(development) = self.economic_development.as_mut() {
+            economy::trade_specialization(
+                &mut self.map,
+                &mut self.tribes,
+                &mut survivors,
+                &active_carriers,
+                self.tick,
+                &mut kinds,
+            );
             development.advance(
                 &mut self.map,
                 &mut self.tribes,
@@ -1908,6 +2052,11 @@ impl Simulation {
                     .economic_development
                     .as_ref()
                     .is_some_and(|d| d.has_infrastructure())
+            || snapshot.version < 24
+                && snapshot
+                    .economic_development
+                    .as_ref()
+                    .is_some_and(|d| d.has_building_lifecycle())
             || snapshot
                 .economic_development
                 .as_ref()

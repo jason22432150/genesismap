@@ -6,6 +6,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+mod organizations;
+pub use organizations::{Organization, OrganizationKind, ProcessRecipe};
 const GOODS: [Commodity; 4] = [
     Commodity::Food,
     Commodity::Wood,
@@ -21,6 +23,33 @@ const MAX_MONEY: u64 = 1_000_000;
 type Point = (u32, u32);
 type Wallet = BTreeMap<u64, u64>;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketPolicy {
+    #[default]
+    Open,
+    Licensed,
+    Embargo,
+}
+impl MarketPolicy {
+    fn is_open(&self) -> bool {
+        *self == Self::Open
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketRoute {
+    #[default]
+    Unclassified,
+    Regional,
+    International,
+    Unlicensed,
+}
+impl MarketRoute {
+    fn is_unclassified(&self) -> bool {
+        *self == Self::Unclassified
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MarketEventKind {
@@ -43,6 +72,19 @@ pub enum MarketEventKind {
     RoadLost,
     TransportBuilt,
     TransportMaterial,
+    OrganizationFounded,
+    OrganizationBought,
+    OrganizationSold,
+    OrganizationProcessed,
+    OrganizationInput,
+    OrganizationInvented,
+    OrganizationLeaderChanged,
+    OrganizationFee,
+    TaxRateChanged,
+    MarketPolicyChanged,
+    UnlicensedDispatched,
+    UnlicensedIntercepted,
+    Provisioned,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +97,12 @@ pub struct MarketEvent {
     pub item: Option<Commodity>,
     pub amount: u64,
     pub currency: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<OrganizationKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consideration: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<MarketRoute>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,9 +123,17 @@ pub struct MarketTown {
     pub bank: u64,
     pub loan: Option<Loan>,
     pub tax_basis_points: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_override: Option<u16>,
+    #[serde(default, skip_serializing_if = "MarketPolicy::is_open")]
+    pub market_policy: MarketPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_override: Option<MarketPolicy>,
     pub citizen_wallets: BTreeMap<u64, Wallet>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub transport_kits: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub organizations: Vec<Organization>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -112,6 +168,8 @@ pub struct Shipment {
     pub payment: Payment,
     pub returning: bool,
     pub started: u64,
+    #[serde(default, skip_serializing_if = "MarketRoute::is_unclassified")]
+    pub market_route: MarketRoute,
 }
 /// A funded, physical road cell constructed by an actual resident.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -313,6 +371,13 @@ fn move_leg(
     c.arrived = c.position == dest;
     true
 }
+fn base_tax(policy: NationPolicy) -> u16 {
+    match policy {
+        NationPolicy::Subsistence => 500,
+        NationPolicy::Craft => 1000,
+        NationPolicy::Territorial => 1500,
+    }
+}
 fn target_stock(item: Commodity, living: usize) -> u32 {
     match item {
         Commodity::Food => (living as u32).clamp(5, 20),
@@ -349,9 +414,75 @@ fn event(
         item,
         amount,
         currency,
+        organization: None,
+        consideration: None,
+        route: None,
     }
 }
 impl Commerce {
+    pub(crate) fn has_market_institutions(&self) -> bool {
+        self.towns.values().any(|t| {
+            !t.organizations.is_empty()
+                || t.tax_override.is_some()
+                || t.policy_override.is_some()
+                || !t.market_policy.is_open()
+        }) || self
+            .shipments
+            .iter()
+            .any(|s| !s.market_route.is_unclassified())
+            || self.history.iter().any(|e| {
+                e.organization.is_some()
+                    || e.route.is_some()
+                    || matches!(
+                        e.kind,
+                        MarketEventKind::TaxRateChanged
+                            | MarketEventKind::MarketPolicyChanged
+                            | MarketEventKind::UnlicensedIntercepted
+                    )
+            })
+    }
+    pub(crate) fn configure_market(&mut self, id: u64, policy: Option<MarketPolicy>, tick: u64) {
+        let town = self.towns.entry(id).or_default();
+        town.policy_override = policy;
+        town.market_policy = policy.unwrap_or_default();
+        let e = event(
+            tick,
+            MarketEventKind::MarketPolicyChanged,
+            (id, id),
+            None,
+            None,
+            town.market_policy as u64,
+            None,
+        );
+        if self.history.len() >= HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(e);
+    }
+    pub(crate) fn configure_tax(
+        &mut self,
+        id: u64,
+        policy: NationPolicy,
+        rate: Option<u16>,
+        tick: u64,
+    ) {
+        let town = self.towns.entry(id).or_default();
+        town.tax_override = rate;
+        town.tax_basis_points = rate.unwrap_or_else(|| base_tax(policy));
+        let e = event(
+            tick,
+            MarketEventKind::TaxRateChanged,
+            (id, id),
+            None,
+            None,
+            u64::from(town.tax_basis_points),
+            None,
+        );
+        if self.history.len() >= HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(e);
+    }
     pub(crate) fn has_infrastructure(&self) -> bool {
         !self.roads.is_empty()
             || self.towns.values().any(|t| !t.transport_kits.is_empty())
@@ -369,6 +500,18 @@ impl Commerce {
         self.towns
             .get(&cargo.owner)
             .is_some_and(|t| t.transport_kits.contains(&cargo.carrier))
+    }
+
+    pub(crate) fn active_carriers(&self) -> BTreeSet<u64> {
+        self.shipments
+            .iter()
+            .flat_map(|s| {
+                std::iter::once(s.cargo.carrier).chain(match &s.payment {
+                    Payment::Barter { cargo } => Some(cargo.carrier),
+                    _ => None,
+                })
+            })
+            .collect()
     }
 
     pub fn roads(&self) -> &[RoadSegment] {
@@ -461,6 +604,7 @@ impl Commerce {
                 .iter()
                 .chain(&t.treasury)
                 .chain(t.citizen_wallets.values().flat_map(|w| w.iter()))
+                .chain(t.organizations.iter().flat_map(|o| o.funds.iter()))
             {
                 *totals.entry(c).or_default() += u128::from(n);
             }
@@ -535,12 +679,26 @@ impl Commerce {
             && self.history.len() <= HISTORY
             && self.money_conserved()
             && self.towns.iter().all(|(&id, t)| {
+                let mut members = BTreeSet::new();
                 town_exists(id)
+                    && t.organizations
+                        .iter()
+                        .flat_map(|o| o.members.iter())
+                        .all(|r| members.insert(*r))
                     && (t.issued == 0
                         || ((100..=500).contains(&t.issued) && (t.issued - 100).is_multiple_of(20)))
                     && t.tax_basis_points <= 2000
+                    && t.tax_override
+                        .is_none_or(|rate| rate <= 2000 && rate == t.tax_basis_points)
+                    && t.policy_override
+                        .is_none_or(|policy| policy == t.market_policy)
                     && t.wallet.len() <= tribes.len()
                     && t.treasury.len() <= tribes.len()
+                    && t.organizations.len() <= 3
+                    && t.organizations.windows(2).all(|o| o[0].kind < o[1].kind)
+                    && t.organizations
+                        .iter()
+                        .all(|o| o.valid(tick, next_resident, tribes.len()))
                     && t.transport_kits.len() <= 1
                     && t.transport_kits.iter().all(|&r| r > 0 && r < next_resident)
                     && t.citizen_wallets.len() <= crate::POPULATION_LIMIT
@@ -561,6 +719,8 @@ impl Commerce {
                     && s.started <= tick
                     && busy.insert(s.cargo.owner)
                     && busy.insert(s.cargo.receiver)
+                    && (s.market_route != MarketRoute::Unlicensed
+                        || s.cargo.item == Commodity::Food)
                     && check_cargo(&s.cargo, s.returning)
                     && match &s.payment {
                         Payment::Coins { currency, amount } => {
@@ -583,6 +743,7 @@ impl Commerce {
                     && e.amount <= MAX_MONEY
                     && e.shipment.is_none_or(|id| id > 0 && id < self.next_id)
                     && e.currency.is_none_or(town_exists)
+                    && e.consideration.is_none_or(|a| a <= MAX_MONEY)
             })
             && self
                 .history
@@ -859,17 +1020,62 @@ impl Commerce {
             let Some(nation) = tribe.economy.nation else {
                 for (kind, currency, amount) in finance_events {
                     self.record(
-                        event(tick, kind, (id, id), None, None, amount, Some(currency)),
+                        event(
+                            tick,
+                            kind,
+                            (id, id),
+                            None,
+                            None,
+                            amount,
+                            (!matches!(
+                                kind,
+                                MarketEventKind::TaxRateChanged
+                                    | MarketEventKind::MarketPolicyChanged
+                            ))
+                            .then_some(currency),
+                        ),
                         events,
                     );
                 }
                 continue;
             };
-            town.tax_basis_points = match nation.policy {
-                NationPolicy::Subsistence => 500,
-                NationPolicy::Craft => 1000,
-                NationPolicy::Territorial => 1500,
-            };
+            let previous_market = town.market_policy;
+            town.market_policy = town.policy_override.unwrap_or_else(|| {
+                if nation.policy == NationPolicy::Territorial && tribe.economy.stock.stone < 8 {
+                    MarketPolicy::Licensed
+                } else {
+                    MarketPolicy::Open
+                }
+            });
+            if previous_market != town.market_policy {
+                finance_events.push((
+                    MarketEventKind::MarketPolicyChanged,
+                    id,
+                    town.market_policy as u64,
+                ));
+            }
+            let previous_tax = town.tax_basis_points;
+            let base = base_tax(nation.policy);
+            town.tax_basis_points = town.tax_override.unwrap_or_else(|| {
+                // Native fiscal policy adjusts only after economic evidence,
+                // and never overwrites an explicit player-selected rate.
+                if town.issued > 0 && town.completed_trades >= 2 {
+                    if tribe.economy.stock.food < target_stock(Commodity::Food, living) {
+                        return base.min(500);
+                    }
+                    if read(&town.treasury, id) < 10 {
+                        return (base + 250).min(2000);
+                    }
+                }
+                base
+            });
+            if town.tax_basis_points != previous_tax {
+                finance_events.push((
+                    MarketEventKind::TaxRateChanged,
+                    id,
+                    u64::from(town.tax_basis_points),
+                ));
+            }
             if town.issued == 0 && town.completed_trades > 0 && tribe.economy.stock.stone >= 3 {
                 tribe.economy.stock.stone -= 2;
                 town.issued = 100;
@@ -941,7 +1147,19 @@ impl Commerce {
             }
             for (kind, currency, amount) in finance_events {
                 self.record(
-                    event(tick, kind, (id, id), None, None, amount, Some(currency)),
+                    event(
+                        tick,
+                        kind,
+                        (id, id),
+                        None,
+                        None,
+                        amount,
+                        (!matches!(
+                            kind,
+                            MarketEventKind::TaxRateChanged | MarketEventKind::MarketPolicyChanged
+                        ))
+                        .then_some(currency),
+                    ),
                     events,
                 );
             }
@@ -1002,6 +1220,18 @@ impl Commerce {
                 let tb = self.towns.get_mut(&b).unwrap();
                 debit(&mut tb.wallet, a, units_a);
                 credit(&mut tb.wallet, b, units_b);
+                let fee_b = organizations::exchange_fee(tb, b, units_b);
+                let fee_a = organizations::exchange_fee(
+                    self.towns.get_mut(&a).expect("known exchange town"),
+                    a,
+                    units_a,
+                );
+                if fee_a {
+                    self.record(organizations::chamber_fee_receipt(tick, a), events);
+                }
+                if fee_b {
+                    self.record(organizations::chamber_fee_receipt(tick, b), events);
+                }
                 self.record(
                     event(
                         tick,
@@ -1030,11 +1260,25 @@ impl Commerce {
             }
         }
     }
+    fn unit_quote(&self, seller: u64, buyer: u64, item: Commodity) -> u64 {
+        let own_price = self
+            .towns
+            .get(&seller)
+            .map_or(4, |t| t.price.count(item).max(1));
+        match (self.towns.get(&seller), self.towns.get(&buyer)) {
+            (Some(s), Some(b)) if s.issued > 0 && b.issued > 0 => (u64::from(own_price)
+                * b.price.total().clamp(1, 96))
+            .div_ceil(s.price.total().clamp(1, 96))
+            .clamp(1, 24),
+            _ => u64::from(own_price),
+        }
+    }
+
     fn dispatch(
         &mut self,
         map: &Map,
         tribes: &mut [Tribe],
-        residents: &[Resident],
+        residents: &mut [Resident],
         relations: &Relations,
         tick: u64,
         events: &mut Vec<EventKind>,
@@ -1061,6 +1305,12 @@ impl Commerce {
         if count < 2 {
             return;
         }
+        let mut populations = BTreeMap::<u64, usize>::new();
+        for r in residents.iter().filter(|r| r.health > 0) {
+            if let Some(id) = r.tribe_id {
+                *populations.entry(id).or_default() += 1;
+            }
+        }
         // Spread planning across tribes, no all-pairs scan per tick.
         let start = (tick / 12) as usize % count;
         for j in 0..count.min(16) {
@@ -1069,15 +1319,24 @@ impl Commerce {
             if busy.contains(&buyer.id) || !buyer.economy.settlement || !buyer.economy.warehouse {
                 continue;
             }
-            let living = residents
-                .iter()
-                .filter(|r| r.tribe_id == Some(buyer.id) && r.health > 0)
-                .count();
+            let living = populations.get(&buyer.id).copied().unwrap_or(0);
             if living == 0 {
                 continue;
             }
-            for k in 1..count.min(17) {
-                let a = (b + k) % count;
+            let mut suppliers: Vec<_> = (1..count.min(17)).map(|k| (b + k) % count).collect();
+            suppliers.sort_by_key(|&a| {
+                let seller = &tribes[a];
+                let n = populations.get(&seller.id).copied().unwrap_or(0);
+                let offer = GOODS.iter().enumerate().find(|(_, g)| {
+                    buyer.economy.stock.count(**g) < target_stock(**g, living)
+                        && seller.economy.stock.count(**g) > target_stock(**g, n)
+                });
+                let rank = offer.map_or((GOODS.len(), u64::MAX), |(index, item)| {
+                    (index, self.unit_quote(seller.id, buyer.id, *item))
+                });
+                (rank.0, rank.1, dist(point(seller), point(buyer)), seller.id)
+            });
+            for a in suppliers {
                 let seller = &tribes[a];
                 if busy.contains(&seller.id)
                     || !seller.economy.settlement
@@ -1087,20 +1346,57 @@ impl Commerce {
                 {
                     continue;
                 }
-                let sn = residents
-                    .iter()
-                    .filter(|r| r.tribe_id == Some(seller.id) && r.health > 0)
-                    .count();
+                let sn = populations.get(&seller.id).copied().unwrap_or(0);
                 if sn == 0 {
                     continue;
                 }
+                let access = |id| {
+                    self.towns
+                        .get(&id)
+                        .map_or(MarketPolicy::Open, |t| t.market_policy)
+                };
+                let embargo =
+                    [access(buyer.id), access(seller.id)].contains(&MarketPolicy::Embargo);
+                let regulated =
+                    [access(buyer.id), access(seller.id)].contains(&MarketPolicy::Licensed);
+                let unlicensed = embargo
+                    && buyer.economy.stock.food < 2
+                    && access(buyer.id) == MarketPolicy::Embargo
+                    && self.towns.get(&buyer.id).is_some_and(|t| {
+                        t.organizations.iter().any(|o| {
+                            o.kind == OrganizationKind::MerchantCooperative && o.leader.is_some()
+                        })
+                    });
+                if embargo && !unlicensed {
+                    continue;
+                }
+                let market_route = if unlicensed {
+                    MarketRoute::Unlicensed
+                } else if buyer.economy.nation.is_some() && seller.economy.nation.is_some() {
+                    MarketRoute::International
+                } else {
+                    MarketRoute::Regional
+                };
                 let Some(item) = GOODS.into_iter().find(|&g| {
-                    buyer.economy.stock.count(g) < target_stock(g, living)
-                        && seller.economy.stock.count(g) >= target_stock(g, sn) + 4
+                    (!unlicensed || g == Commodity::Food)
+                        && (!regulated
+                            || matches!(g, Commodity::Food | Commodity::Wood)
+                            || relations.status(seller.id, buyer.id) == RelationStatus::Allied)
+                        && buyer.economy.stock.count(g) < target_stock(g, living)
+                        && seller.economy.stock.count(g) > target_stock(g, sn)
                 }) else {
                     continue;
                 };
-                let units = 4u16;
+                let units = seller
+                    .economy
+                    .stock
+                    .count(item)
+                    .saturating_sub(target_stock(item, sn))
+                    .min(target_stock(item, living).saturating_sub(buyer.economy.stock.count(item)))
+                    .min(4) as u16;
+                if units == 0 {
+                    continue;
+                }
                 let Some(cargo) = leg(map, residents, seller, buyer, item, units, &used) else {
                     continue;
                 };
@@ -1113,17 +1409,7 @@ impl Commerce {
                 if sell_stock.remove(item, u32::from(units)).is_none() {
                     continue;
                 }
-                let own_price = self
-                    .towns
-                    .get(&seller_id)
-                    .map_or(4, |t| t.price.count(item).max(1));
-                let quote = match (self.towns.get(&seller_id), self.towns.get(&buyer_id)) {
-                    (Some(s), Some(b)) if s.issued > 0 && b.issued > 0 => (u64::from(own_price)
-                        * b.price.total().clamp(1, 96))
-                    .div_ceil(s.price.total().clamp(1, 96))
-                    .clamp(1, 24),
-                    _ => u64::from(own_price),
-                };
+                let quote = self.unit_quote(seller_id, buyer_id, item);
                 let cost = quote * u64::from(units);
                 if let Some(t) = self.towns.get_mut(&buyer_id) {
                     if t.issued > 0 {
@@ -1150,11 +1436,29 @@ impl Commerce {
                     }
                 }
                 if payment.is_none() {
-                    let Some(request) = GOODS.into_iter().find(|&g| {
+                    let eligible = |g: Commodity| {
                         g != item
-                            && seller.economy.stock.count(g) < target_stock(g, sn)
-                            && buyer.economy.stock.count(g) >= target_stock(g, living) + 4
-                    }) else {
+                            && (!regulated
+                                || matches!(g, Commodity::Food | Commodity::Wood)
+                                || relations.status(seller.id, buyer.id) == RelationStatus::Allied)
+                            && buyer.economy.stock.count(g)
+                                >= target_stock(g, living) + u32::from(units)
+                    };
+                    // A merchant can accept a useful real surplus as barter
+                    // even when it already has a basic reserve. Prefer a
+                    // needed good first, never take a buyer's safety reserve.
+                    let Some(request) = GOODS
+                        .into_iter()
+                        .find(|&g| {
+                            eligible(g) && seller.economy.stock.count(g) < target_stock(g, sn)
+                        })
+                        .or_else(|| {
+                            GOODS
+                                .into_iter()
+                                .filter(|&g| eligible(g))
+                                .min_by_key(|&g| seller.economy.stock.count(g))
+                        })
+                    else {
                         continue;
                     };
                     let opposite = leg(map, residents, buyer, seller, request, units, &used);
@@ -1173,12 +1477,41 @@ impl Commerce {
                 tribes[b].economy.stock = buy_stock;
                 let id = self.next_id;
                 self.next_id += 1;
+                // Real travel rations are transferred from available local
+                // stock only after the transaction can be dispatched.
+                for leg in std::iter::once(&cargo).chain(match &payment {
+                    Payment::Barter { cargo } => Some(cargo),
+                    _ => None,
+                }) {
+                    let t = &mut tribes[leg.owner as usize - 1];
+                    if let Some(worker) = residents.iter_mut().find(|r| r.id == leg.carrier) {
+                        let supply = u32::from(crate::MAX_CARRIED_FOOD - worker.food)
+                            .min(t.economy.stock.food.saturating_sub(2))
+                            .min(4);
+                        if supply > 0 && t.economy.stock.remove(Commodity::Food, supply).is_some() {
+                            worker.food += supply as u16;
+                            self.record(
+                                event(
+                                    tick,
+                                    MarketEventKind::Provisioned,
+                                    (leg.owner, leg.owner),
+                                    Some(id),
+                                    Some(Commodity::Food),
+                                    u64::from(supply),
+                                    None,
+                                ),
+                                events,
+                            );
+                        }
+                    }
+                }
                 self.shipments.push(Shipment {
                     id,
                     cargo,
                     payment,
                     returning: false,
                     started: tick,
+                    market_route,
                 });
                 if let Some(principal) = loan_used {
                     self.record(
@@ -1194,18 +1527,21 @@ impl Commerce {
                         events,
                     );
                 }
-                self.record(
-                    event(
-                        tick,
-                        MarketEventKind::Dispatched,
-                        (seller_id, buyer_id),
-                        Some(id),
-                        Some(item),
-                        u64::from(units),
-                        None,
-                    ),
-                    events,
+                let mut dispatched = event(
+                    tick,
+                    if unlicensed {
+                        MarketEventKind::UnlicensedDispatched
+                    } else {
+                        MarketEventKind::Dispatched
+                    },
+                    (seller_id, buyer_id),
+                    Some(id),
+                    Some(item),
+                    u64::from(units),
+                    None,
                 );
+                dispatched.route = Some(market_route);
+                self.record(dispatched, events);
                 return;
             }
         }
@@ -1222,6 +1558,7 @@ impl Commerce {
         let (map, reserved) = terrain;
         if tick.is_multiple_of(12) {
             self.finance(tribes, residents, tick, events);
+            organizations::advance(self, tribes, residents, tick, events);
         }
         if tick.is_multiple_of(4) {
             let mut removed = Vec::new();
@@ -1255,6 +1592,25 @@ impl Commerce {
                         == RelationStatus::Hostile
                         || tick.saturating_sub(s.started) > 240)
                 {
+                    self.cancel(&mut s, tick, events);
+                }
+                if !s.returning
+                    && s.market_route == MarketRoute::Unlicensed
+                    && tick.saturating_sub(s.started) >= 12
+                    && tick.is_multiple_of(12)
+                    && crate::map::mix(s.id ^ tick ^ s.cargo.owner).is_multiple_of(5)
+                {
+                    let mut stopped = event(
+                        tick,
+                        MarketEventKind::UnlicensedIntercepted,
+                        (s.cargo.owner, s.cargo.receiver),
+                        Some(s.id),
+                        Some(s.cargo.item),
+                        u64::from(s.cargo.count),
+                        None,
+                    );
+                    stopped.route = Some(s.market_route);
+                    self.record(stopped, events);
                     self.cancel(&mut s, tick, events);
                 }
                 if s.returning {
@@ -1462,6 +1818,135 @@ mod infrastructure_tests {
                 .collect::<Vec<_>>(),
             vec![(9, 10), (10, 10)]
         );
+    }
+
+    #[test]
+    fn market_chooses_lower_actual_food_price_among_competing_suppliers() {
+        let (map, mut tribes, mut residents, _) = fixture();
+        let mut third = tribes[0].clone();
+        third.id = 3;
+        third.x = 25;
+        third.y = 10;
+        tribes.push(third);
+        let mut third_worker = residents
+            .iter()
+            .find(|r| r.tribe_id == Some(1))
+            .unwrap()
+            .clone();
+        third_worker.id = residents.iter().map(|r| r.id).max().unwrap() + 1;
+        third_worker.tribe_id = Some(3);
+        third_worker.x = 25;
+        third_worker.y = 10;
+        residents.push(third_worker);
+        for (i, t) in tribes.iter_mut().enumerate() {
+            t.economy.settlement = true;
+            t.economy.warehouse = true;
+            t.economy.stock = Stock {
+                food: if i == 1 { 0 } else { 20 },
+                wood: 8,
+                stone: 8,
+                planks: 5,
+            };
+        }
+        for r in &mut residents {
+            r.age_ticks = 100;
+            r.combat_duty = CombatDuty::Civilian;
+            r.energy = 100;
+            r.hunger = 0;
+        }
+        let mut c = Commerce::default();
+        let mut costly = MarketTown::default();
+        costly.price.food = 4;
+        let mut cheap = MarketTown::default();
+        cheap.price.food = 1;
+        let mut buyer = MarketTown {
+            issued: 100,
+            bank: 20,
+            ..Default::default()
+        };
+        buyer.wallet.insert(2, 45);
+        buyer.treasury.insert(2, 35);
+        c.towns.insert(1, cheap);
+        c.towns.insert(2, buyer);
+        c.towns.insert(3, costly);
+        c.dispatch(
+            &map,
+            &mut tribes,
+            &mut residents,
+            &Relations::default(),
+            12,
+            &mut Vec::new(),
+        );
+        let shipment = &c.shipments[0];
+        assert_eq!(
+            (
+                shipment.cargo.owner,
+                shipment.cargo.receiver,
+                shipment.cargo.item
+            ),
+            (1, 2, Commodity::Food)
+        );
+        assert!(c.money_conserved());
+    }
+
+    #[test]
+    fn intercepted_game_shipment_refunds_exactly_once_and_returns_cargo() {
+        let (map, mut tribes, mut residents, cargo) = fixture();
+        let mut commerce = Commerce::default();
+        let mut buyer = MarketTown {
+            issued: 100,
+            bank: 20,
+            ..Default::default()
+        };
+        buyer.wallet.insert(2, 40);
+        buyer.treasury.insert(2, 35);
+        commerce.towns.insert(2, buyer);
+        commerce.next_id = 2;
+        commerce.shipments.push(Shipment {
+            id: 1,
+            cargo,
+            payment: Payment::Coins {
+                currency: 2,
+                amount: 5,
+            },
+            returning: false,
+            started: 0,
+            market_route: MarketRoute::Unlicensed,
+        });
+        assert!(commerce.money_conserved());
+        let tick = (12..=240)
+            .step_by(12)
+            .find(|t| crate::map::mix(1 ^ *t ^ 1).is_multiple_of(5))
+            .unwrap();
+        let before = tribes[0].economy.stock.food;
+        let mut events = Vec::new();
+        let reserved = BTreeSet::new();
+        commerce.advance(
+            (&map, &reserved),
+            &mut tribes,
+            &mut residents,
+            &Relations::default(),
+            tick,
+            &mut events,
+        );
+        assert!(commerce
+            .history
+            .iter()
+            .any(|e| e.kind == MarketEventKind::UnlicensedIntercepted));
+        assert!(commerce.shipments.is_empty());
+        assert_eq!(read(&commerce.towns[&2].wallet, 2), 45);
+        assert_eq!(tribes[0].economy.stock.food, before + 4);
+        assert!(commerce.money_conserved());
+        commerce.advance(
+            (&map, &reserved),
+            &mut tribes,
+            &mut residents,
+            &Relations::default(),
+            tick + 4,
+            &mut events,
+        );
+        assert_eq!(read(&commerce.towns[&2].wallet, 2), 45);
+        assert_eq!(tribes[0].economy.stock.food, before + 4);
     }
 
     #[test]

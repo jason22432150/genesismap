@@ -35,7 +35,7 @@ fn legacy_v13_load_preserves_bytes_then_canonically_saves_as_current() {
     assert_eq!(decoded.version, 13);
     let actual = Simulation::restore(decoded).unwrap().snapshot();
     assert_eq!(actual.version, SNAPSHOT_VERSION);
-    assert_eq!(SNAPSHOT_VERSION, 23);
+    assert_eq!(SNAPSHOT_VERSION, 24);
     assert_eq!(std::fs::read(&path).unwrap(), prior);
     assert_eq!(load(&path, Slot::Current).unwrap(), old);
     let current = serde_json::to_string(&actual).unwrap();

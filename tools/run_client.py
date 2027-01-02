@@ -327,6 +327,8 @@ def main():
         assert_process(["--headless", "--script", str(ROOT / "tools" / "world_setup_wizard_probe.gd")], "GENESIS_WORLD_SETUP_WIZARD_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "economic_development_probe.gd")], "GENESIS_ECONOMIC_DEVELOPMENT_PASS")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "economic_infrastructure_probe.gd")], "GENESIS_ECONOMIC_INFRASTRUCTURE_UI_PASS")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "economic_buildings_probe.gd")], "GENESIS_ECONOMIC_BUILDINGS_UI_PASS")
+        assert_process(["--headless", "--script", str(ROOT / "tools" / "economic_organizations_probe.gd")], "GENESIS_ECONOMIC_ORGANIZATIONS_UI_PASS")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "wizard_flow_probe.gd")], "GENESIS_WIZARD_FLOW_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "event_flow_probe.gd")], "GENESIS_EVENT_FLOW_OK")
         assert_process(["--headless", "--script", str(ROOT / "tools" / "player_flow_probe.gd")], "GENESIS_PLAYER_FLOW_OK")

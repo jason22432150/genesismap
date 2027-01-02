@@ -212,7 +212,7 @@ fn legacy_v22_without_infrastructure_loads_but_forged_v22_road_is_rejected() {
     let mut sim = complementary_villages();
     let mut old = sim.snapshot();
     old.version = 22;
-    assert_eq!(genesis_core::SNAPSHOT_VERSION, 23);
+    assert_eq!(genesis_core::SNAPSHOT_VERSION, 24);
     let restored =
         Simulation::restore(serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap())
             .unwrap();

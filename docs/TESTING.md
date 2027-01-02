@@ -217,3 +217,11 @@ RED：重複 Invite→Accept 可被計入發言、實際角色資訊缺 self.id�
 ### P08-T01-R02 階段驗收
 - economic_infrastructure 6/6：實際資助道路和阻擋後失效、工坊支付運具、加工收據、v22 舊格式不引入新規則及拒絕偽造、實際自訂作物成本與重播。commerce infrastructure unit 2/2：道路只收一份石材，手推車連續走兩格而步行一格。
 - richer_ecology_persistence 3/3，包括 v22 原始讀取位元組相同、v23 自訂設定 SQLite 重播。R01 economic_development 6/6 仍通過。Godot 真實隔離場景 `GENESIS_ECONOMIC_INFRASTRUCTURE_UI_PASS` 驗證原生道路清單、兩種地圖呈現與刪除、Godot UI 提交自訂作物及觀察者／無效配方拒絕；地圖幾何使用合成兩格，原生道路實作另外由 Rust 真實模擬驗證。MCP E2E 358、Python5/5、嚴格 Clippy 通過。完整 Rust workspace 488/0/7；隔離 Godot 標準 smoke exit 0、153 成功 GENESIS 標記（141 互異）、無 SCRIPT ERROR；R02 native SHA256 2cfb60d08fb48cf7fcd1d52a020acadadfd6155a8f9f197c754d7b5aa76235a1。
+
+### P08-T01-R03 自然演化與市場回歸（本機通過）
+- 三個真實新文明 seed31／88／427，3 部落 36 人，600 Tick；修正前零貿易，修正後各 6／8／4 個部落成交計數、16／28／19 格道路、2／1／1 組織；累計糧食收成 133／113／109。每 Tick 貨幣守恆、人口上限與最後完整快照還原相等，不以人工注入國家／庫存作自然驗收。增加明確回歸斷言。
+- 受控 1,000 初始居民／20 村／200 Tick 壓力驗證另列；最終數據以全套當前程式測試為準。
+- 完整當前 Rust workspace 504/0/7（原有 ignored），fmt、嚴格 Clippy、Python5/5、MCP 365 登錄通過。最佳化 Release 原生千人／20 村／200 Tick：p95 7.812ms、最大 10.316ms，維持 1,000 人、貨幣守恆及快照重播；此為原生 Tick，非 Godot 整機 FPS 或 Windows/Linux 效能驗收。
+- 額外 2,400 Tick 原生觀察（同三種子、完整守恆／重播通過）：期末人口 16／28／19，部落成交計數 16／14／6，道路 50／54／35，組織 8／6／3，貨幣發行 300／300／200。三世界尚存活但人口下降，不能保證長期穩定或持續成長；銀行貸款的真實交易、還款與逾期具受控原生回歸，這三自然世界沒有貸款發生。原生數據不代表完整奇幻社會演進或實機玩家驗收。
+- 第一輪標準 Godot smoke 在新拆除 fixture T36 失敗，因實際自然村落的占用與必要倉庫保護皆生效，當時沒有合法可拆建物。診斷同 seed31 T48 工人離開後才有合法目標；測試增設 T36 兩種實際拒絕原因，原世界前進至 T48，原生守衛及確認／取消／過期／觀察者／實際拆除驗收均維持。修正後單項真實 Godot probe 通過；完整重跑通過。
+- 完整當前版本隔離 Godot 4.4.1 重跑 exit0；157 GENESIS 標記行（145 互異，其中 150 OK/PASS 行），0 ERROR／SCRIPT ERROR；對話介面 1225/1225、效能介面 99/99、多環境嚮導 57/57。原生 SHA256 340c7308a94db9fb65e82cd00b8f40f8894f16407dae3a17b4f7097f2af11f6f，隔離測試二進位相符。Windows/Linux 必要 CI 尚未觸發。

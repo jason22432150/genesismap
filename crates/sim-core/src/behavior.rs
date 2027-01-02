@@ -244,6 +244,7 @@ pub(crate) fn run(
     residents: &mut [Resident],
     tick: u64,
     rest_requests: &std::collections::BTreeMap<u64, u64>,
+    carriers: &std::collections::BTreeSet<u64>,
     events: &mut Vec<EventKind>,
 ) {
     for resident in residents {
@@ -274,7 +275,15 @@ pub(crate) fn run(
                 resident.activity = Activity::Resting;
                 events.push(EventKind::Rested { id: resident.id });
             }
+            Choice::Forage
+                if carriers.contains(&resident.id) && resident.food > 0 && resident.hunger < 70 =>
+            {
+                resident.activity = Activity::Working;
+            }
             Choice::Forage => forage(map, resident, tick, events),
+            Choice::Patrol if carriers.contains(&resident.id) => {
+                resident.activity = Activity::Working;
+            }
             Choice::Patrol => patrol(map, resident, tick, events),
         }
     }

@@ -30,6 +30,9 @@ pub enum IndustryEventKind {
     FamineEnded,
     Sickened,
     Recovered,
+    BuildingRepaired,
+    BuildingReinforced,
+    BuildingDemolished,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +158,8 @@ pub struct ProductionLedger {
     pub stone_harvested: u64,
     pub planks: u64,
     pub wood_for_planks: u64,
+    #[serde(default)]
+    pub stone_for_planks: u64,
     pub work_kits: u64,
     pub guard_kits: u64,
     pub transport_tools: u64,
@@ -166,8 +171,10 @@ impl ProductionLedger {
         *self == Self::default()
     }
     fn valid(&self) -> bool {
-        self.planks <= MAX_NUMBER / 2
-            && self.wood_for_planks == self.planks * 2
+        self.planks <= MAX_NUMBER
+            && self.wood_for_planks >= self.planks
+            && self.wood_for_planks <= self.planks.saturating_mul(6).min(MAX_NUMBER)
+            && self.stone_for_planks <= self.planks.saturating_mul(2).min(MAX_NUMBER)
             && [
                 self.wood_harvested,
                 self.stone_harvested,
@@ -184,6 +191,45 @@ impl ProductionLedger {
         *field = field.saturating_add(amount).min(MAX_NUMBER);
     }
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildingCondition {
+    pub building: crate::Building,
+    pub position: Point,
+    pub durability: u8,
+    pub level: u8,
+    pub last_wear_tick: u64,
+    pub wood_spent: u64,
+    pub stone_spent: u64,
+    pub planks_spent: u64,
+}
+impl BuildingCondition {
+    fn new(placement: crate::PlacedBuilding, tick: u64) -> Self {
+        Self {
+            building: placement.building,
+            position: (placement.x, placement.y),
+            durability: 100,
+            level: 1,
+            last_wear_tick: tick,
+            wood_spent: 0,
+            stone_spent: 0,
+            planks_spent: 0,
+        }
+    }
+    fn valid(&self, tick: u64, tribe: &Tribe) -> bool {
+        self.durability <= 100
+            && (1..=2).contains(&self.level)
+            && self.last_wear_tick <= tick
+            && [self.wood_spent, self.stone_spent, self.planks_spent]
+                .into_iter()
+                .all(|n| n <= MAX_NUMBER)
+            && tribe
+                .economy
+                .placed
+                .iter()
+                .any(|p| (p.x, p.y) == self.position && p.building == self.building)
+    }
+}
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TownDevelopment {
@@ -198,6 +244,8 @@ pub struct TownDevelopment {
     pub production: ProductionLedger,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop_plan: Option<CropRecipe>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub building_conditions: Vec<BuildingCondition>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -330,6 +378,38 @@ fn emit(history: &mut VecDeque<IndustryEvent>, output: &mut Vec<EventKind>, entr
     output.push(EventKind::Industry { event: entry });
 }
 impl EconomyDevelopment {
+    pub(crate) fn has_building_lifecycle(&self) -> bool {
+        self.commerce.has_market_institutions()
+            || self
+                .towns
+                .values()
+                .any(|t| !t.building_conditions.is_empty() || t.production.stone_for_planks > 0)
+            || self.history.iter().any(|e| {
+                matches!(
+                    e.kind,
+                    IndustryEventKind::BuildingRepaired
+                        | IndustryEventKind::BuildingReinforced
+                        | IndustryEventKind::BuildingDemolished
+                )
+            })
+    }
+    pub(crate) fn record_demolition(&mut self, tribe: u64, position: Point, tick: u64) {
+        if let Some(town) = self.towns.get_mut(&tribe) {
+            town.building_conditions.retain(|b| b.position != position);
+        }
+        if self.history.len() >= HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(IndustryEvent {
+            tick,
+            tribe,
+            kind: IndustryEventKind::BuildingDemolished,
+            amount: 1,
+            worker: None,
+            position,
+        });
+    }
+
     pub(crate) fn has_infrastructure(&self) -> bool {
         self.commerce.has_infrastructure()
             || self.towns.values().any(|t| {
@@ -362,11 +442,8 @@ impl EconomyDevelopment {
                     }
                     EconomyEvent::Crafted { tribe_id, batches } => {
                         let p = &mut self.towns.entry(*tribe_id).or_default().production;
-                        p.planks = p
-                            .planks
-                            .saturating_add(u64::from(*batches))
-                            .min(MAX_NUMBER / 2);
-                        p.wood_for_planks = p.planks * 2;
+                        ProductionLedger::add(&mut p.planks, u64::from(*batches));
+                        ProductionLedger::add(&mut p.wood_for_planks, u64::from(*batches) * 2);
                     }
                     EconomyEvent::EquipmentCrafted { tribe_id, kind, .. } => {
                         let p = &mut self.towns.entry(*tribe_id).or_default().production;
@@ -388,6 +465,26 @@ impl EconomyDevelopment {
                     _ => {}
                 },
                 EventKind::Market { event } => match event.kind {
+                    MarketEventKind::OrganizationInput => {
+                        let p = &mut self.towns.entry(event.from).or_default().production;
+                        match event.item {
+                            Some(Commodity::Wood) => {
+                                ProductionLedger::add(&mut p.wood_for_planks, event.amount)
+                            }
+                            Some(Commodity::Stone) => {
+                                ProductionLedger::add(&mut p.stone_for_planks, event.amount)
+                            }
+                            _ => {}
+                        }
+                    }
+                    MarketEventKind::OrganizationProcessed
+                        if event.item == Some(Commodity::Planks) =>
+                    {
+                        ProductionLedger::add(
+                            &mut self.towns.entry(event.from).or_default().production.planks,
+                            event.amount,
+                        )
+                    }
                     MarketEventKind::RoadBuilt => ProductionLedger::add(
                         &mut self
                             .towns
@@ -420,6 +517,16 @@ impl EconomyDevelopment {
             && self.history.len() <= HISTORY
             && self.towns.iter().all(|(id, t)| {
                 tribes.iter().any(|tribe| tribe.id == *id)
+                    && t.building_conditions.len() <= crate::economy::MAX_RESIDENCES + 3
+                    && t.building_conditions
+                        .windows(2)
+                        .all(|w| w[0].position < w[1].position)
+                    && tribes
+                        .iter()
+                        .find(|tribe| tribe.id == *id)
+                        .is_some_and(|tribe| {
+                            t.building_conditions.iter().all(|b| b.valid(tick, tribe))
+                        })
                     && t.production.valid()
                     && t.crop_plan.is_none_or(|r| r.valid())
                     && t.harvested_food <= MAX_NUMBER
@@ -495,6 +602,84 @@ impl EconomyDevelopment {
                         },
                     )
                 };
+            }
+            state.building_conditions.retain(|b| {
+                tribes[i]
+                    .economy
+                    .placed
+                    .iter()
+                    .any(|p| (p.x, p.y) == b.position && p.building == b.building)
+            });
+            for placement in &tribes[i].economy.placed {
+                if !state
+                    .building_conditions
+                    .iter()
+                    .any(|b| b.position == (placement.x, placement.y))
+                {
+                    state
+                        .building_conditions
+                        .push(BuildingCondition::new(*placement, tick));
+                }
+            }
+            state.building_conditions.sort_by_key(|b| b.position);
+            let mut serviced = false;
+            let market_established = self
+                .commerce
+                .towns
+                .get(&id)
+                .is_some_and(|m| m.completed_trades >= 2);
+            for condition in &mut state.building_conditions {
+                let p = condition.position;
+                if tick.saturating_sub(condition.last_wear_tick) >= 120 {
+                    condition.last_wear_tick = tick;
+                    condition.durability = condition
+                        .durability
+                        .saturating_sub(if condition.level == 2 { 1 } else { 2 });
+                }
+                if serviced {
+                    continue;
+                }
+                let stock = &tribes[i].economy.stock;
+                let repair = condition.durability < 80 && stock.wood >= 2 && stock.stone >= 2;
+                let reinforce = condition.level == 1
+                    && condition.durability >= 90
+                    && market_established
+                    && tribes[i].economy.workshop
+                    && stock.planks >= 6
+                    && stock.stone >= 6;
+                if !repair && !reinforce {
+                    continue;
+                }
+                if let Some(worker) = work_at(map, residents, id, p, &mut used, events) {
+                    let stock = &mut tribes[i].economy.stock;
+                    if repair {
+                        stock.wood -= 1;
+                        stock.stone -= 1;
+                        condition.wood_spent =
+                            condition.wood_spent.saturating_add(1).min(MAX_NUMBER);
+                        condition.stone_spent =
+                            condition.stone_spent.saturating_add(1).min(MAX_NUMBER);
+                        let old = condition.durability;
+                        condition.durability = old.saturating_add(20).min(100);
+                        event!(
+                            IndustryEventKind::BuildingRepaired,
+                            u16::from(condition.durability - old),
+                            Some(worker),
+                            p
+                        );
+                    } else {
+                        stock.planks -= 3;
+                        stock.stone -= 2;
+                        condition.planks_spent =
+                            condition.planks_spent.saturating_add(3).min(MAX_NUMBER);
+                        condition.stone_spent =
+                            condition.stone_spent.saturating_add(2).min(MAX_NUMBER);
+                        condition.level = 2;
+                        condition.durability = 100;
+                        event!(IndustryEventKind::BuildingReinforced, 2, Some(worker), p);
+                    }
+                    serviced = true;
+                }
             }
             let hungry = residents
                 .iter()

@@ -271,6 +271,10 @@ impl Ecology {
                 |r| r.point(),
             )
     }
+    pub(super) fn vacate(&mut self, x: u32, y: u32) {
+        self.occupied.remove(&(x, y));
+    }
+
     pub(super) fn occupy(&mut self, x: u32, y: u32) {
         self.occupied.insert((x, y));
     }

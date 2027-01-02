@@ -707,6 +707,16 @@ pub(super) fn seek_work(
     Some(advance_worker(residents, step))
 }
 
+pub(super) fn seek_trade_material(
+    map: &Map,
+    tribe: &Tribe,
+    residents: &mut [Resident],
+    tick: u64,
+    item: Commodity,
+) -> Option<EventKind> {
+    let step = material_step(map, tribe, residents, tick, item, false)?;
+    Some(advance_worker(residents, step))
+}
 fn advance_worker(residents: &mut [Resident], step: (u64, u64, usize, u32, u32)) -> EventKind {
     let r = &mut residents[step.2];
     (r.x, r.y) = (step.3, step.4);

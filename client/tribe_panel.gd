@@ -62,6 +62,18 @@ var crop_cycles: SpinBox
 var crop_harvest: SpinBox
 var crop_feedback: Label
 var crop_key: Array = []
+var demolish_button: Button
+var demolition_dialog: ConfirmationDialog
+var demolition_key: Array = []
+var demolition_feedback: Label
+var market_expand: CheckButton
+var market_box: VBoxContainer
+var tax_mode: OptionButton
+var tax_rate: SpinBox
+var tax_apply: Button
+var policy_mode: OptionButton
+var market_feedback: Label
+var market_key: Array = []
 
 func setup(owner_app: Control) -> void:
 	app = owner_app
@@ -109,6 +121,42 @@ func setup(owner_app: Control) -> void:
 	crop_expand.hide()
 	crop_box.hide()
 	crop_custom.hide()
+	demolish_button = app._button(app._tr("拆除選定建築…", "Demolish selected building…"), _demolition_preview, "EconomicDemolish")
+	add_child(demolish_button)
+	demolish_button.hide()
+	demolition_feedback = app._label("",13,app.MUTED)
+	demolition_feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(demolition_feedback)
+	demolition_feedback.hide()
+	demolition_dialog = ConfirmationDialog.new()
+	demolition_dialog.title = app._tr("確認拆除", "Confirm demolition")
+	demolition_dialog.ok_button_text = app._tr("確定拆除", "Demolish")
+	demolition_dialog.cancel_button_text = app._tr("取消", "Cancel")
+	demolition_dialog.confirmed.connect(_demolition_commit)
+	demolition_dialog.canceled.connect(func() -> void: demolition_key.clear())
+	add_child(demolition_dialog)
+	market_expand=CheckButton.new()
+	market_expand.text=app._tr("財政與市場制度","Fiscal & market policy")
+	market_expand.name="EconomicMarketExpand"
+	add_child(market_expand)
+	market_box=VBoxContainer.new()
+	add_child(market_box)
+	market_box.add_child(app._label(app._tr("國家稅率","National tax"),13,app.MUTED))
+	tax_mode=app._options(market_box,[app._tr("自治政策","Autonomous"),app._tr("自訂稅率","Custom rate")],"EconomicTaxMode")
+	tax_rate=app._number(market_box,app._tr("稅率（%）","Tax (%)"),0,20,5,"EconomicTaxRate")
+	tax_rate.step=0.25
+	tax_apply=app._button(app._tr("套用稅率","Apply tax"),_market_apply_tax,"EconomicTaxApply")
+	market_box.add_child(tax_apply)
+	tax_mode.item_selected.connect(func(_index: int)->void: tax_rate.editable=tax_mode.selected==1)
+	market_box.add_child(app._label(app._tr("跨部落交易規則","Cross-tribe trade policy"),13,app.MUTED))
+	policy_mode=app._options(market_box,[app._tr("自治政策","Autonomous"),app._tr("開放","Open"),app._tr("許可管制","Licensed"),app._tr("禁運","Embargo")],"EconomicPolicyMode")
+	market_box.add_child(app._button(app._tr("套用市場規則","Apply policy"),_market_apply_policy,"EconomicPolicyApply"))
+	market_feedback=app._label("",13,app.MUTED)
+	market_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	market_box.add_child(market_feedback)
+	market_expand.toggled.connect(func(value:bool)->void:market_box.visible=value and market_expand.visible)
+	market_expand.hide()
+	market_box.hide()
 	expansion_note = app._label("", 13, app.MUTED)
 	expansion_note.name = "TribeResidentialStatus"
 	expansion_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -225,6 +273,25 @@ func _refresh() -> void:
 	hazard_options.visible = god and not build_panel and hazards is Dictionary
 	crop_expand.visible = god and not build_panel and hazards is Dictionary and not camp.is_empty()
 	crop_box.visible = crop_expand.visible and crop_expand.button_pressed
+	var selected_building: Dictionary = app.occupied_buildings.get(app.selected,{})
+	demolish_button.visible = crop_expand.visible and not selected_building.is_empty() and int(selected_building.tribe_id)==tribe_id
+	if not demolish_button.visible: demolition_feedback.hide()
+	market_expand.visible=crop_expand.visible and bool(camp.get("economy",{}).get("settlement",false))
+	market_box.visible=market_expand.visible and market_expand.button_pressed
+	var local_market: Variant=camp.get("market")
+	var tax_override: Variant=local_market.get("tax_override") if local_market is Dictionary else null
+	var policy_override: Variant=local_market.get("policy_override") if local_market is Dictionary else null
+	var key := [str(app.ui_snapshot.get("seed","")),tribe_id,tax_override,policy_override]
+	if market_key != key:
+		market_key=key
+		tax_mode.select(1 if tax_override != null else 0)
+		tax_rate.value=float(tax_override)/100.0 if tax_override != null else 5.0
+		policy_mode.select(["","open","licensed","embargo"].find(str(policy_override) if policy_override != null else ""))
+	tax_apply.disabled=not camp.get("economy",{}).get("nation") is Dictionary
+	tax_mode.disabled=tax_apply.disabled
+	tax_rate.editable=not tax_apply.disabled and tax_mode.selected==1
+
+
 	var crop_industry: Variant = camp.get("industry")
 	var plan: Variant = crop_industry.get("crop_plan") if crop_industry is Dictionary else null
 	var next_crop_key := [str(app.ui_snapshot.get("seed","")), tribe_id, plan]
@@ -288,6 +355,54 @@ func _refresh() -> void:
 				trade_target.add_item(_name(other))
 	_action_controls()
 
+func _market_apply_tax() -> void:
+	var rate: int=roundi(tax_rate.value*100.0) if tax_mode.selected==1 else -1
+	var accepted: bool=app.mode==app.Mode.GOD and app.world.set_economic_tax(tribe_id,rate)
+	market_feedback.text=app._tr("稅率已套用。","Tax applied.") if accepted else app._tr("需成立國家且稅率為 0～20%。","Requires a nation and tax of 0–20%.")
+	if accepted: app._refresh()
+
+func _market_apply_policy() -> void:
+	var accepted: bool=app.mode==app.Mode.GOD and app.world.set_economic_market_policy(tribe_id,policy_mode.selected-1)
+	market_feedback.text=app._tr("市場制度已套用。","Market policy applied.") if accepted else app._tr("市場制度無效。","Invalid market policy.")
+	if accepted: app._refresh()
+
+func _demolition_reason(error: String) -> String:
+	var labels := {
+		"protected_settlement": [ "營地與主聚落受保護。", "The central settlement is protected." ],
+		"occupied_structure": [ "建築內仍有居民。", "Residents are still inside." ],
+		"warehouse_required": [ "國家或在途交易仍需使用倉庫。", "The nation or active trade requires the warehouse." ],
+		"workshop_has_equipment": [ "工坊仍有設備。", "The workshop still holds equipment." ],
+		"inventory_or_lodging": [ "拆除會造成庫存或住宿容量不足。", "Demolition would leave insufficient stock or lodging capacity." ],
+		"disconnected_structure": [ "拆除會使其他建築失去連接。", "Demolition would disconnect other buildings." ],
+		"preview_changed": [ "地圖或選取建築已改變，請重新確認。", "The map or building changed. Confirm again." ],
+		"unauthorized": [ "只有上帝模式可以拆除。", "Demolition requires God mode." ],
+	}
+	var message: Array = labels.get(error, [ "無法拆除目前建築。", "This building cannot be demolished." ])
+	return str(message[0 if app.chinese else 1])
+
+func _demolition_preview() -> void:
+	var item: Dictionary = app.occupied_buildings.get(app.selected,{})
+	if app.mode != app.Mode.GOD or item.is_empty() or int(item.tribe_id)!=tribe_id: return
+	var rect: Rect2i = item.rect
+	var kind := ["settlement","warehouse","workshop","residence"].find(str(item.kind))
+	var reason: String = app.world.preview_economic_demolition(tribe_id,rect.position.x,rect.position.y)
+	if not reason.is_empty():
+		demolition_feedback.text = _demolition_reason(reason)
+		demolition_feedback.show()
+		return
+	demolition_key = [tribe_id,rect.position.x,rect.position.y,kind,app.world.overview_revision()]
+	demolition_dialog.dialog_text = app._tr("確認拆除 # %d 的%s（%d,%d）？不會退還建材。", "Demolish tribe #%d %s (%d,%d)? Materials are not refunded.") % [tribe_id,(BUILDINGS_ZH if app.chinese else BUILDINGS)[kind],rect.position.x,rect.position.y]
+	demolition_dialog.popup_centered()
+
+func _demolition_commit() -> void:
+	if demolition_key.size()!=5: return
+	var key := demolition_key.duplicate()
+	demolition_key.clear()
+	var reason: String = app.world.demolish_economic_building(key[0],key[1],key[2],key[3],key[4])
+	demolition_feedback.text = app._tr("建築已拆除。", "Building demolished.") if reason.is_empty() else _demolition_reason(reason)
+	demolition_feedback.show()
+	if reason.is_empty(): app._refresh()
+
 func _crop_apply() -> void:
 	var accepted: bool = app.mode == app.Mode.GOD and app.world.set_economic_crop(tribe_id, crop_mode.selected - 1, int(crop_seed.value), int(crop_cycles.value), int(crop_harvest.value))
 	crop_feedback.text = app._tr("已儲存，下次播種生效。", "Saved for next sowing.") if accepted else app._tr("設定無效：收成不得超過種子加兩倍工作週期。", "Invalid: harvest cannot exceed seed plus twice the work cycles.")
@@ -300,6 +415,7 @@ func _hazards_changed(_enabled: bool) -> void:
 
 func _economic_summary(camp: Dictionary) -> String:
 	var lines := PackedStringArray()
+	var org_names := {"merchant_cooperative":app._tr("商人合作社","Merchant cooperative"),"artisan_guild":app._tr("工匠公會","Artisan guild"),"chamber_of_commerce":app._tr("商會","Chamber of commerce")}
 	var industry: Variant = camp.get("industry")
 	if industry is Dictionary:
 		lines.append(app._tr("產業與民生", "Industry & livelihood"))
@@ -314,10 +430,28 @@ func _economic_summary(camp: Dictionary) -> String:
 		lines.append(app._tr("累計收成 %d｜肉類 %d｜患病 %d", "Harvest %d | Meat %d | Ill %d") % [industry.harvested_food, industry.slaughtered_food, industry.sick_count])
 		var production: Variant = industry.get("production")
 		if production is Dictionary:
-			lines.append(app._tr("加工木板 %d（木材消耗 %d）", "Planks %d (wood used %d)") % [production.planks, production.wood_for_planks])
+			lines.append(app._tr("加工木板 %d（木材 %d／石材 %d）", "Planks %d (wood %d / stone %d)") % [production.planks, production.wood_for_planks,production.get("stone_for_planks",0)])
 			lines.append(app._tr("製造工具 %d｜運具 %d｜道路 %d", "Tools %d | Carts %d | Roads %d") % [int(production.work_kits) + int(production.guard_kits), production.transport_tools, production.roads_built])
+		for condition: Dictionary in industry.get("building_conditions",[]):
+			var kind := ["settlement","warehouse","workshop","residence"].find(str(condition.building))
+			if kind >= 0:
+				lines.append(app._tr("%s (%d,%d)｜耐久 %d%%｜等級 %d", "%s (%d,%d) | Condition %d%% | Level %d") % [(BUILDINGS_ZH if app.chinese else BUILDINGS)[kind], condition.position[0],condition.position[1],condition.durability,condition.level])
 		if bool(industry.famine):
 			lines.append(app._tr("當前發生飢荒", "Famine in progress"))
+	var industry_records: Variant = camp.get("industry_history")
+	if industry_records is Array and not industry_records.is_empty():
+		lines.append(app._tr("近期產業紀錄", "Recent industry records"))
+		var names := {
+			"sowed": ["播種","Sowed"], "harvested": ["收成","Harvested"], "farm_lost": ["農田失效","Farm lost"],
+			"pasture_lost": ["牧場失效","Pasture lost"], "captured": ["捕獲活體","Animal captured"],
+			"herd_born": ["畜群繁衍","Livestock born"], "herd_slaughtered": ["畜群產肉","Livestock harvested"],
+			"herd_fed": ["餵養畜群","Livestock fed"], "famine_started": ["飢荒開始","Famine started"],
+			"famine_ended": ["飢荒結束","Famine ended"], "sickened": ["居民患病","Resident ill"], "recovered": ["居民康復","Resident recovered"],
+			"building_repaired": ["建築修復","Building repaired"], "building_reinforced": ["建築強化","Building reinforced"], "building_demolished": ["建築已拆除","Building demolished"]
+		}
+		for record: Dictionary in industry_records.slice(0,3):
+			var title: Array = names.get(str(record.kind),[str(record.kind),str(record.kind)])
+			lines.append("T%d · %s · (%d,%d) · %d" % [record.tick,title[0 if app.chinese else 1],record.position[0],record.position[1],record.amount])
 	var market: Variant = camp.get("market")
 	if market is Dictionary:
 		lines.append(app._tr("市場與國庫", "Market & treasury"))
@@ -325,6 +459,15 @@ func _economic_summary(camp: Dictionary) -> String:
 		var own_currency := str(int(camp.id))
 		var treasury: Dictionary = market.treasury
 		lines.append(app._tr("本國國庫 %d｜稅率 %.1f%%", "Own treasury %d | Tax %.1f%%") % [int(treasury.get(own_currency, 0)), float(market.tax_basis_points) / 100.0])
+		var policy_names := {"open":app._tr("開放","Open"),"licensed":app._tr("許可管制","Licensed"),"embargo":app._tr("禁運","Embargo")}
+		lines.append(app._tr("市場制度：%s","Market policy: %s") % policy_names.get(str(market.get("market_policy","open")),""))
+		for org: Dictionary in market.get("organizations",[]):
+			var holdings: Dictionary=org.stock
+			var funds: Dictionary=org.funds
+			lines.append(app._tr("%s｜%d 人｜庫存 %d｜資金 %d｜交易 %d","%s | %d members | Stock %d | Funds %d | Trades %d") % [org_names.get(str(org.kind),str(org.kind)),org.members,int(holdings.food)+int(holdings.wood)+int(holdings.stone)+int(holdings.planks),int(funds.get(own_currency,0)),org.transactions])
+			var process: Variant=org.get("process")
+			if process is Dictionary:
+				lines.append(app._tr("改良製程：木材 %d＋石材 %d → 木板 %d","Improved process: Wood %d + Stone %d → Planks %d") % [process.wood,process.stone,process.planks])
 		var loan: Variant = market.get("loan")
 		if loan is Dictionary:
 			lines.append(app._tr("待償貸款 %d", "Outstanding loan %d") % (int(loan.principal) + int(loan.interest)))
@@ -336,22 +479,28 @@ func _economic_summary(camp: Dictionary) -> String:
 			var item_index := ["food", "wood", "stone", "planks"].find(str(cargo.item))
 			var label: String = (COMMODITIES_ZH if app.chinese else COMMODITIES)[item_index] if item_index >= 0 else str(cargo.item)
 			var status: String = app._tr("退回中", "Returning") if bool(shipment.returning) else app._tr("運送中", "In transit")
+			var route_names := {"regional":app._tr("區域","Regional"),"international":app._tr("國際","International"),"unlicensed":app._tr("未許可交易","Unlicensed")}
+			status += " · "+str(route_names.get(str(shipment.get("market_route","")),""))
 			lines.append("%s · %s ×%d · #%d → #%d" % [status, label, cargo.count, cargo.owner, cargo.receiver])
 	var recent: Variant = camp.get("market_history")
 	if recent is Array and not recent.is_empty():
 		lines.append(app._tr("近期市場紀錄", "Recent market records"))
 		var labels := {
-			"dispatched": ["派送", "Dispatched"], "delivered": ["交付", "Delivered"],
+			"provisioned": ["行程補給", "Travel provisions"], "dispatched": ["派送", "Dispatched"], "delivered": ["交付", "Delivered"],
 			"returning": ["取消並返程", "Returning"], "returned": ["退回", "Returned"],
 			"cargo_lost": ["貨物損失", "Cargo lost"], "currency_issued": ["發行貨幣", "Currency issued"],
 			"tax_collected": ["收稅", "Tax collected"], "wage_paid": ["發薪", "Wage paid"],
 			"bank_deposit": ["銀行存款", "Bank deposit"], "loan_issued": ["貸款", "Loan issued"],
 			"loan_repaid": ["還款", "Loan repaid"], "loan_overdue": ["債務逾期", "Loan overdue"],
-			"exchange": ["外匯交換", "Currency exchange"], "estate_transferred": ["遺產入庫", "Estate transferred"], "relief_funded": ["國庫撥付救濟", "Treasury funds relief"], "road_built": ["築路", "Road built"], "road_lost": ["道路失效", "Road lost"], "transport_built": ["製造運具", "Transport built"], "transport_material": ["運具材料", "Transport materials"]
+			"exchange": ["外匯交換", "Currency exchange"], "estate_transferred": ["遺產入庫", "Estate transferred"], "relief_funded": ["國庫撥付救濟", "Treasury funds relief"], "road_built": ["築路", "Road built"], "road_lost": ["道路失效", "Road lost"], "transport_built": ["製造運具", "Transport built"], "transport_material": ["運具材料", "Transport materials"], "organization_founded": ["成立組織","Organization founded"], "organization_bought": ["組織採購","Organization bought"], "organization_sold": ["組織販售","Organization sold"], "organization_processed": ["公會加工","Guild production"], "organization_input": ["製程耗材","Process inputs"], "organization_invented": ["研發新製程","Process innovation"], "organization_leader_changed": ["組織改選","Organization leadership"], "organization_fee": ["商會費用","Chamber fee"], "tax_rate_changed": ["稅率改革","Tax change"], "market_policy_changed": ["市場規則改革","Market policy change"], "unlicensed_dispatched": ["未許可交易出發","Unlicensed dispatch"], "unlicensed_intercepted": ["未許可貨運取消","Unlicensed interception"]
 		}
 		for record: Dictionary in recent:
 			var title: Array = labels.get(str(record.kind), [str(record.kind), str(record.kind)])
-			lines.append("T%d · %s · #%d → #%d · %d" % [record.tick, title[0 if app.chinese else 1], record.from, record.to, record.amount])
+			var detail: String = "T%d · %s · #%d → #%d · %d" % [record.tick, title[0 if app.chinese else 1], record.from, record.to, record.amount]
+			var paid: Variant=record.get("consideration")
+			if paid != null: detail += app._tr("｜支付 %d"," | Paid %d") % int(paid)
+			if record.get("organization") != null: detail += " · "+str(org_names.get(str(record.organization),str(record.organization)))
+			lines.append(detail)
 	return "\n\n" + "\n".join(lines) if not lines.is_empty() else ""
 
 func _refresh_expansion() -> void:

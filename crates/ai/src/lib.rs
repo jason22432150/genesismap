@@ -377,6 +377,8 @@ pub enum Observation {
         living_members: usize,
         economy: Economy,
         #[serde(skip_serializing_if = "Option::is_none")]
+        industry: Option<Box<serde_json::Value>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         wildlife: Option<WildlifeSummary>,
         #[serde(skip_serializing_if = "Option::is_none")]
         food_dispute: Option<Box<genesis_core::FoodDisputeQuote>>,
@@ -593,6 +595,28 @@ impl Observation {
                     y: tribe.y,
                     living_members,
                     wildlife:WildlifeSummary::nearby(world,tribe.x,tribe.y),
+                    industry: world.economic_development().map(|d| {
+                        let town=d.towns.get(&id);
+                        let market=d.commerce.towns.get(&id);
+                        let shipments: Vec<_>=d.commerce.shipments.iter().filter(|s|s.cargo.owner==id || s.cargo.receiver==id).take(4).map(|s|serde_json::json!({
+                            "from":s.cargo.owner,"to":s.cargo.receiver,"item":s.cargo.item,"count":s.cargo.count,"returning":s.returning,"route":s.market_route,
+                        })).collect();
+                        let organizations: Vec<_>=market.into_iter().flat_map(|m|m.organizations.iter()).map(|o|serde_json::json!({
+                            "kind":o.kind,"members":o.members.len(),"stock":o.stock,"process":o.process,"transactions":o.transactions,
+                        })).collect();
+                        let recent: Vec<_>=d.commerce.history.iter().rev().filter(|e|e.from==id||e.to==id).take(4).map(|e|serde_json::json!({"kind":e.kind,"amount":e.amount,"item":e.item,"route":e.route})).collect();
+                        Box::new(serde_json::json!({
+                            "farm":town.and_then(|t|t.farm.as_ref()),"crop_plan":town.and_then(|t|t.crop_plan),
+                            "livestock":town.and_then(|t|t.herd.as_ref()),"famine":town.is_some_and(|t|t.famine),
+                            "sick_count":town.map_or(0,|t|t.sick.len()),
+                            "production":town.map(|t|&t.production),
+                            "market_price":market.map(|m|m.price),"tax_basis_points":market.map(|m|m.tax_basis_points),
+                            "market_policy":market.map(|m|m.market_policy),"bank_reserve":market.map(|m|m.bank),
+                            "own_treasury":market.and_then(|m|m.treasury.get(&id)).copied(),
+                            "active_shipments":shipments,"organizations":organizations,"recent_market_events":recent,
+                        }))
+                    }),
+
                     civilization: world.civilization().map(|c| {
                         let neighbours: Vec<_> = world.tribes().into_iter().filter(|t| t.id != id).take(8).map(|t| serde_json::json!({
                             "id": t.id, "relation": world.relation_status(id, t.id), "food": t.economy.stock.food,
@@ -723,8 +747,8 @@ impl Observation {
                     ..
                 },
             ) => {
-                // Wildlife is advisory only and changes with independent
-                // movement. Preserve every previous freshness condition,
+                // Wildlife and industry summaries are advisory only. Preserve
+                // previous freshness conditions,
                 // without invalidating an unrelated decision when it moves.
                 (a, b, c, d, e, f, g, h, i) == (j, k, l, m, n, o, p, q, r)
             }
@@ -3019,5 +3043,52 @@ mod native_wait_mask_tests {
         assert!(!skip_provider_for_mask(&mask, true));
         let donor = available_proposals_for(&world, AgentId::Tribe(1));
         assert!(!skip_provider_for_mask(&donor, false));
+    }
+}
+
+#[cfg(test)]
+mod industry_advisory_tests {
+    use super::*;
+    #[test]
+    fn public_industry_data_is_available_to_the_model_but_not_action_authority() {
+        let mut world = Simulation::with_dimensions(31, 24, 24).unwrap();
+        world
+            .edit(genesis_core::MapEdit {
+                area: genesis_core::EditArea::Rectangle(genesis_core::Rect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 23,
+                    y1: 23,
+                }),
+                operation: genesis_core::EditOperation::SetTerrain(
+                    genesis_core::Terrain::Grassland,
+                ),
+            })
+            .unwrap();
+        assert!(world.enable_economic_development());
+        world
+            .queue(genesis_core::Command::FoundTribe {
+                species: Species::Human,
+                count: 8,
+                x: 10,
+                y: 10,
+            })
+            .unwrap();
+        world.step();
+        let observation = Observation::current(&world, AgentId::Tribe(1)).unwrap();
+        let mut modified = observation.clone();
+        let Observation::Tribe {
+            industry: Some(public),
+            ..
+        } = &observation
+        else {
+            panic!("public economy data missing")
+        };
+        assert!(public.get("active_shipments").is_some());
+        assert!(!public.to_string().contains("citizen_wallets"));
+        if let Observation::Tribe { industry, .. } = &mut modified {
+            *industry = Some(Box::new(serde_json::json!({"active_shipments":99})));
+        }
+        assert!(observation.still_current(&modified));
     }
 }
