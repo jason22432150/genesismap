@@ -2871,7 +2871,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|g| g["id"] == ctx.key)
+            .find(|g| g["pair_id"] == ctx.key)
             .unwrap();
         assert_eq!(group["outcome_kind"], "fight");
         assert_eq!(group["conversation_end_reason"], "combat");

@@ -469,7 +469,7 @@ func _run() -> void:
 		filter.select(0)
 		filter.item_selected.emit(0)
 		await settle()
-		for lifecycle in [["awaiting_native",null,"等待原生回覆","Awaiting native reply"],["awaiting_receipt",null,"等待原生結算","Awaiting native receipt"],["closed","departed","已離開","Departed"],["closed","expired","已逾期","Expired"],["closed","urgent","緊急狀態","Urgent situation"],["closed","revoked","授權撤銷","Authorization revoked"],["closed","model_failed","模型未完成回覆","Model reply incomplete"],["closed","no_speech","未提供公開發言","No public speech"],["closed","invalid_speech","公開發言無效","Invalid public speech"],["closed","no_new_speech","沒有新的公開發言","No new public speech"],["closed","model_unavailable","模型無法回覆","Model unavailable"],["closed","not_dispatched","未派發模型請求","Model request not dispatched"],["closed","combat","戰鬥中止交談","Conversation interrupted by combat"],["closed","completed","已結束","Completed"]]:
+		for lifecycle in [["awaiting_native",null,"等待原生回覆","Awaiting native reply"],["awaiting_receipt",null,"等待原生結算","Awaiting native receipt"],["closed","departed","已離開","Departed"],["closed","expired","已逾期","Expired"],["closed","superseded","已轉換交談","Switched conversations"],["closed","context_changed","處境改變","Situation changed"],["closed","urgent","緊急狀態","Urgent situation"],["closed","revoked","授權撤銷","Authorization revoked"],["closed","model_failed","模型未完成回覆","Model reply incomplete"],["closed","no_speech","未提供公開發言","No public speech"],["closed","invalid_speech","公開發言無效","Invalid public speech"],["closed","no_new_speech","沒有新的公開發言","No new public speech"],["closed","model_unavailable","模型無法回覆","Model unavailable"],["closed","not_dispatched","未派發模型請求","Model request not dispatched"],["closed","combat","戰鬥中止交談","Conversation interrupted by combat"],["closed","completed","已結束","Completed"]]:
 			ordinary.conversation_state=lifecycle[0]
 			ordinary.conversation_end_reason=lifecycle[1]
 			panel.set_data({"enabled":true,"groups":[ordinary.duplicate(true)]},123)
@@ -487,6 +487,30 @@ func _run() -> void:
 			else:
 				check(list.item_count==1 and list.get_item_text(0).contains(expected_state) and panel.evidence_text().contains(expected_state),"ordinary state not visible "+str([zh,lifecycle[0],lifecycle[1]]))
 				check(panel.selected_turn().is_empty(),"ordinary lifecycle manufactured speech")
+		# Same residents, distinct encounters; source history without a generation stays separate.
+		var first:=fixture().groups[1].duplicate(true) as Dictionary
+		first.merge({"id":"resident:13:17:42","pair_id":"resident:13:17","generation":"42","conversation_state":"closed","conversation_end_reason":"departed","outcome_kind":"help","outcome_tick":13},true)
+		var second:=first.duplicate(true)
+		second.merge({"id":"resident:13:17:43","generation":"43","conversation_end_reason":"expired","outcome_kind":"conversation","outcome_tick":null},true)
+		second.turns[0].id="later"
+		var legacy:=first.duplicate(true)
+		legacy.merge({"id":"resident:13:17","generation":null,"conversation_state":"ambient","conversation_end_reason":null},true)
+		legacy.turns[0].id="legacy"
+		legacy.turns[0].source="model"
+		legacy.turns[0].text_zh="交易記錄：果子換木材。"
+		legacy.turns[0].text_en="Our transaction: berries for wood."
+		var stray:=legacy.turns[0].duplicate(true) as Dictionary
+		stray.merge({"id":"wire-fields","source":"model","intent":"greet","text_zh":"speech_intent: betray, speech: 你好","text_en":"speech_intent: betray, speech: hello"},true)
+		legacy.turns.append(stray)
+		panel.set_data({"enabled":true,"groups":[first]},123)
+		panel.set_data({"enabled":true,"groups":[second,first,legacy]},123)
+		check(list.item_count==3 and panel.selected_group()==first.id and list.get_selected_items()==PackedInt32Array([1]),"refresh must preserve selected encounter")
+		check(list.get_item_text(1).contains("42") and list.get_item_text(0).contains("43"),"same-pair encounters must have visible distinct encounter identifiers")
+		check(panel.selected_turn()=="b1" and panel.evidence_text().contains("已離開" if zh else "Departed"),"later encounter replaced older outcome")
+		list.item_selected.emit(0)
+		check(panel.selected_group()==second.id and panel.selected_turn()=="later" and panel.evidence_text().contains("已逾期" if zh else "Expired"),"later encounter not independently selectable")
+		list.item_selected.emit(2)
+		check(panel.selected_group()==legacy.id and panel.selected_turn()=="legacy" and node(panel,"DialogueTurn_wire-fields")==null,"legacy conversation displayed embedded wire fields or lost genuine speech")
 		# Older synthetic status bubbles must not be mistaken for a resident utterance.
 		for fake_text in [["（模型未提供發言）","(No model speech supplied)"],["（模型決策未完成，沒有發言）","(Model decision did not complete; no speech)"],["",""]]:
 			var missing:Dictionary=ordinary.duplicate(true)

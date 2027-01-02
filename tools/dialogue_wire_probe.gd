@@ -131,6 +131,9 @@ func reciprocal_residents(ep:String)->void:
 	for i in range(5):local.advance_ticks(1)
 	var g:=first_resident_group(local,p[0],"request_help")
 	p[1]=exact_peer(g,p[0])
+	var pair_id:="resident:%d:%d"%[mini(p[0],p[1]),maxi(p[0],p[1])]
+	var generation:Variant=g.get("generation")
+	check(g.get("pair_id")==pair_id and generation is String and not str(generation).is_empty() and g.get("id")==pair_id+":"+str(generation),"public encounter ID must distinguish generation from pair dispatch key")
 	var turns:Array=g.get("turns",[])
 	var start:=-1
 	for i in range(turns.size()):

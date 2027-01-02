@@ -192,6 +192,21 @@ pub fn valid_speech(text: &str) -> bool {
         return false;
     }
     let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    // Only reserved wire keys followed by a field separator are metadata.
+    // Accept normal prose such as "Satisfaction: a full harvest".
+    if lower.match_indices(':').any(|(i, _)| {
+        let key = lower[..i]
+            .trim_end()
+            .trim_end_matches(['\'', '"'])
+            .trim_end();
+        matches!(
+            key.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next(),
+            Some("speech_intent" | "speech" | "action")
+        )
+    }) {
+        return false;
+    }
     let banned = [
         "://",
         "www.",
@@ -259,6 +274,24 @@ pub fn valid_speech(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protocol_fields_inside_speech_are_not_public_dialogue() {
+        for text in [
+            "speech_intent: betray, speech: 背叛吧，反正我們都在一起。",
+            "ＳＰＥＥＣＨ＿ＩＮＴＥＮＴ ：betray",
+            "speech: 你好",
+            "\"speech_intent\" : betray",
+        ] {
+            let raw = serde_json::json!({"action":"wait","speech_intent":"ask_aid","speech":text});
+            let parsed = parse_resident_turn(&raw.to_string()).unwrap();
+            assert_eq!(parsed.speech_status, ResidentSpeechStatus::Invalid);
+            assert!(parsed.speech.is_none());
+            assert_eq!(parsed.proposal_json, r#"{"action":"wait"}"#);
+        }
+        assert!(valid_speech("我只想問：你能幫忙嗎？"));
+        assert!(valid_speech("Satisfaction: a full harvest."));
+    }
 
     #[test]
     fn exact_resident_turn_separates_invalid_speech_from_valid_action() {

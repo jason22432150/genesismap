@@ -46,6 +46,7 @@ var _compact:=false
 var _agenda_condensed:=false
 var _chat_dirty:=true
 var _scroll_generation:=0
+var _legacy_wire_field:=RegEx.create_from_string('(?i)(?:^|[^a-z0-9_])["\']?(?:speech_intent|speech|action|analysis|reasoning)["\']?\\s*[:：]')
 
 func setup(owner: Control) -> void:
 	app=owner
@@ -544,6 +545,9 @@ func evidence_text() -> String:return "\n".join(PackedStringArray([_decision.tex
 func _resident_has_public_speech(row:Dictionary) -> bool:
 	var text:Variant=row.get("text_zh" if app.chinese else "text_en","")
 	if not text is String or text.strip_edges().is_empty():return false
+	# Old public ledgers may predate native speech validation. Never try to
+	# extract prose from a malformed model envelope; diagnostics keep the receipt.
+	if row.get("source")=="model" and _legacy_wire_field.search(text)!=null:return false
 	if row.get("source")=="model" and str(row.get("intent","")).is_empty():
 		if text in ["（模型未提供發言）","(No model speech supplied)","（模型決策未完成，沒有發言）","(Model decision did not complete; no speech)"]:return false
 	return true
@@ -980,6 +984,8 @@ func _ordinary_lifecycle(group:Dictionary)->String:
 				"completed":return _tr("已結束","Completed")
 				"departed":return _tr("已離開","Departed")
 				"expired":return _tr("已逾期","Expired")
+				"superseded":return _tr("已轉換交談","Switched conversations")
+				"context_changed":return _tr("處境改變","Situation changed")
 				"urgent":return _tr("緊急狀態","Urgent situation")
 				"revoked":return _tr("授權撤銷","Authorization revoked")
 				"model_failed":return _tr("模型未完成回覆","Model reply incomplete")
@@ -1010,6 +1016,11 @@ func _group_caption(group:Dictionary)->String:
 		var topic:=_meeting_topic(group)
 		var source:=_meeting_source(group)
 		return title+(" · "+source if not source.is_empty() else "")+(" · "+topic if not topic.is_empty() else "")+" · "+_meeting_caption(group)
+	# Native IDs, not list positions, survive reorder and bounded history.
+	# Legacy rows have no generation; do not invent an encounter for them.
+	var generation:Variant=group.get("generation")
+	if group.get("kind")=="resident" and generation is String and not generation.is_empty():
+		title=_tr("相遇 #","Encounter #")+generation+" · "+title
 	var summary:=_ordinary_summary(group)
 	return title if summary.is_empty() else summary+" · "+title
 
